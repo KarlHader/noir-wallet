@@ -221,3 +221,198 @@ export function isZecToken(token: SwapToken | null): boolean {
   if (!token) return false
   return token.blockchain === 'zec' || token.blockchain === 'zcash'
 }
+
+function getSwapQuoteErrorMessage(error: unknown): string {
+  if (error instanceof FetchTimeoutError) return 'Swap quote request timed out. Please try again.'
+  if (error instanceof FetchResponseTooLargeError)
+    return 'Swap quotes are temporarily unavailable. Please try again.'
+  if (error instanceof FetchHttpError) {
+    if (error.status === 429) return 'Swap service is busy. Please try again shortly.'
+    if (error.status >= 500) return 'Swap quotes are temporarily unavailable. Please try again.'
+    return error.detail || 'Unable to get a swap quote. Please try again.'
+  }
+  if (error instanceof TypeError) return 'Unable to connect to the swap service. Please try again.'
+  return error instanceof Error ? error.message : 'Unable to get a swap quote. Please try again.'
+}
+
+/**
+ * Fetches cross-chain swap quote from the API
+ */
+/**
+ * Posts a quote body unchanged. Callers must build that body with the private
+ * NEAR route so the asset, deposit mode, and referral are not rewritten here.
+ */
+export async function postExactNearIntentsQuote(
+  body: object,
+  signal?: AbortSignal
+): Promise<unknown> {
+  assertMainnetProtocolFeature('Swap')
+  const response = await fetchWithTimeout(`${INTENTS_API_BASE}/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    timeoutMs: 20000,
+    maxBytes: 1024 * 1024,
+    signal
+  })
+  return response.json() as unknown
+}
+
+export async function fetchQuote(params: QuoteParams): Promise<QuoteResult> {
+  assertMainnetProtocolFeature('Swap')
+  try {
+    const requestBody = {
+      originAsset: params.originAsset,
+      destinationAsset: params.destinationAsset,
+      amount: params.amount,
+      refundTo: params.refundTo,
+      recipient: params.recipient,
+      dry: false,
+      swapType: 'EXACT_INPUT',
+      refundType: 'ORIGIN_CHAIN',
+      recipientType: 'DESTINATION_CHAIN',
+      depositType: 'ORIGIN_CHAIN',
+      deadline: new Date(Date.now() + 1 * 60 * 60 * 1000).toISOString(),
+      referral: NOIR_SWAP_REFERRAL,
+      quoteWaitingTimeMs: 3000,
+      slippageTolerance: params.slippageTolerance ?? 50,
+      appFees: NOIR_SWAP_APP_FEES
+    }
+
+    const response = await fetchWithTimeout(`${INTENTS_API_BASE}/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+      timeoutMs: 20000,
+      maxBytes: 1024 * 1024,
+      signal: params.signal
+    })
+
+    const data = await response.json()
+
+    if (data?.quote) {
+      if (params.validateQuoteRequest) {
+        const echoed = data.quoteRequest
+        const sameAddress = (left: unknown, right: string) =>
+          typeof left === 'string' &&
+          (/^0x[0-9a-fA-F]{40}$/.test(right)
+            ? left.toLowerCase() === right.toLowerCase()
+            : left === right)
+        if (
+          !isRecord(echoed) ||
+          [
+            'originAsset',
+            'destinationAsset',
+            'amount',
+            'swapType',
+            'refundType',
+            'recipientType',
+            'depositType'
+          ].some(key => echoed[key] !== requestBody[key as keyof typeof requestBody]) ||
+          !sameAddress(echoed.refundTo, requestBody.refundTo) ||
+          !sameAddress(echoed.recipient, requestBody.recipient) ||
+          Number(echoed.slippageTolerance) !== requestBody.slippageTolerance
+        ) {
+          throw new Error('Near Intents quote changed its request')
+        }
+      }
+      return parseQuoteSuccessResponse(data)
+    } else {
+      return {
+        quoteStatus: 'error',
+        message: data?.message || 'Failed to get quote'
+      }
+    }
+  } catch (error) {
+    return {
+      quoteStatus: 'error',
+      message: getSwapQuoteErrorMessage(error)
+    }
+  }
+}
+
+/**
+ * Fetches the current swap status for a deposit address
+ */
+export async function fetchSwapStatus(depositAddress: string): Promise<SwapStatus | null> {
+  assertMainnetProtocolFeature('Swap')
+  const encodedDepositAddress = encodeURIComponent(depositAddress)
+  const endpoints = Object.freeze([
+    `${INTENTS_API_BASE}/status?depositAddress=${encodedDepositAddress}`,
+    `${ONECLICK_STATUS_API}?depositAddress=${encodedDepositAddress}`
+  ])
+  let lastError: unknown
+
+  for (const endpoint of endpoints) {
+    try {
+      const response = await fetchWithTimeout(endpoint, { maxBytes: 1024 * 1024 })
+      return parseSwapStatusResponse(await response.json())
+    } catch (error) {
+      lastError = error
+    }
+  }
+
+  console.error(
+    'Error fetching swap status from RHEA and 1Click:',
+    lastError instanceof Error ? lastError.name : 'UnknownError'
+  )
+  return null
+}
+
+/**
+ * Polls swap status until completion (SUCCESS, REFUNDED, or FAILED)
+ */
+export async function pollingSwapStatus(
+  depositAddress: string,
+  onStatusChange?: (status: SwapStatus) => void,
+  options?: { interval?: number; maxRetries?: number; signal?: AbortSignal }
+): Promise<SwapStatus> {
+  assertMainnetProtocolFeature('Swap')
+  const interval = options?.interval ?? 5000
+  const maxRetries = options?.maxRetries ?? 360
+  const signal = options?.signal
+
+  return new Promise((resolve, reject) => {
+    let retries = 0
+
+    const poll = async () => {
+      if (signal?.aborted) {
+        reject(new DOMException('Swap polling aborted', 'AbortError'))
+        return
+      }
+
+      retries++
+      const status = await fetchSwapStatus(depositAddress)
+
+      if (status) {
+        onStatusChange?.(status)
+
+        if (
+          status.status === 'SUCCESS' ||
+          status.status === 'REFUNDED' ||
+          status.status === 'FAILED'
+        ) {
+          resolve(status)
+          return
+        }
+      }
+
+      if (retries >= maxRetries) {
+        reject(new Error(`Swap polling timed out after ${retries} attempts`))
+        return
+      }
+
+      const timeoutId = setTimeout(poll, interval)
+      signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timeoutId)
+          reject(new DOMException('Swap polling aborted', 'AbortError'))
+        },
+        { once: true }
+      )
+    }
+
+    poll()
+  })
+}
