@@ -19,6 +19,10 @@ import {
 } from '@/config/asset-market-assets'
 import { NOIR_MOVE_REFERRAL, NOIR_PRIVATELY_REFERRAL, NOIR_SWAP_REFERRAL } from '@/config/intents'
 import { createInitialProductChainRegistry, getZcashChainId } from '@/core/chains/registry'
+import {
+  getEvmRouteAssetIdentity,
+  getPrivateCrossChainTransferAssetGroup
+} from '@/core/chains/cross-chain-asset-group'
 import { assertNearPrivateQuoteRoute } from './rhea-swap-near-private-route'
 
 const RAW_AMOUNT_PATTERN = /^(0|[1-9][0-9]{0,77})$/

@@ -41,6 +41,7 @@ import { useDAppExecutionMode } from '@/popup/hooks/useDAppExecutionMode'
 import { useIncognitoSetup } from '@/popup/hooks/useIncognitoSetup'
 import { IncognitoSetupButton } from '@/popup/components/account/IncognitoSetupButton'
 import { supportsEvmPrivateExecution } from '@/core/chains/evm'
+import type { ActiveAccountIdentity } from '@/popup/lib/effective-active-account'
 import {
   nearIncognitoReceiveUnavailableMessage,
   selectNearReceiveAddress,
@@ -483,8 +484,11 @@ export function AddressesList({
   const [searchParams] = useSearchParams()
   const currentWalletId = useWalletStore(state => state.currentWalletId)
   const currentAccountId = useWalletStore(state => state.currentAccountId)
-  const walletId = searchParams.get('walletId') ?? (receive ? currentWalletId : null)
-  const accountId = searchParams.get('accountId') ?? (receive ? currentAccountId : null)
+  const walletId =
+    searchParams.get('walletId') ?? (receive ? (receiveAccount?.walletId ?? currentWalletId) : null)
+  const accountId =
+    searchParams.get('accountId') ??
+    (receive ? (receiveAccount?.accountId ?? currentAccountId) : null)
   const requestedIncognito =
     searchParams.get('mode') === 'incognito' || searchParams.get('mode') === 'private'
   const currentShieldedAddress = useWalletStore(state =>

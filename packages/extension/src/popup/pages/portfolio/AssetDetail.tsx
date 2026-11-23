@@ -51,6 +51,10 @@ import {
 } from '@/popup/services/private-balance-transfer'
 import { resolveNearConfidentialZecHolding } from '@/popup/services/near-confidential-holdings'
 import {
+  resolveNearConfidentialZecDetail,
+  resolveNearConfidentialZecHolding
+} from '@/popup/services/near-confidential-holdings'
+import {
   nearIncognitoReceiveUnavailableMessage,
   selectNearReceiveAddress
 } from '@/popup/services/near-send-receive-page'

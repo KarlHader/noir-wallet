@@ -1635,7 +1635,9 @@ async function reloadMultichainRuntime(
     bitcoinRpcUrl,
     settings,
     (scope, chainId) =>
-      readDirectoryNearPrivateExecutionAddress(scope.keyDomainId, scope.accountId, chainId)
+      readDirectoryNearPrivateExecutionAddress(scope.keyDomainId, scope.accountId, chainId),
+    (scope, chainId, mode) =>
+      activityNotifications.historyRead({ ...scope, network: DEFAULT_NETWORK }, chainId, mode)
   )
   additionalReceiveTargetsCoordinator =
     createBackgroundAdditionalReceiveTargetsCoordinator(customEvmNetworks)
@@ -2680,14 +2682,10 @@ async function checkOffscreenHealth(): Promise<void> {
   }
 }
 
-const routineTipProbes = new Map<string, DedupPromise<number>>()
-let routineTip: { key: string; height: number; observedAt: number } | undefined
-
-async function requestPeriodicBalanceSync(
-  homeSignal?: AbortSignal
-): Promise<'scheduled' | 'idle' | 'skipped' | 'probe-failed'> {
-  if (homeSignal?.aborted || syncScheduler.isRunning() || syncScheduler.isTxPaused())
-    return 'skipped'
+async function requestPeriodicBalanceSync(): Promise<
+  'scheduled' | 'idle' | 'skipped' | 'probe-failed'
+> {
+  if (syncScheduler.isRunning()) return 'skipped'
   await Promise.all([rehydrateWalletStore(), useAccountDataStore.persist.rehydrate()])
   const { currentWalletId, currentNetwork, currentAccountId } = useWalletStore.getState()
   if (!currentWalletId || homeSignal?.aborted) return 'skipped'

@@ -1243,6 +1243,7 @@ export class ConfidentialFundingCoordinator {
           : existing.amountMode === 'minimum' ||
             existing.source.amountRaw !== input.source.amountRaw) ||
         existing.refundAddress !== refundAddress ||
+        existing.slippageBps !== slippageBps ||
         existing.signerId !== identity.address
       ) {
         throw new Error('External Shield deposit request ID was reused with different details')
@@ -1257,7 +1258,8 @@ export class ConfidentialFundingCoordinator {
       ? await this.options.api.quoteFlexibleDeposit({
           originAsset: input.source.protocolAssetId,
           signerId: identity.address,
-          refundTo: refundAddress
+          refundTo: refundAddress,
+          slippageBps
         })
       : await this.quoteBound({
           referral: NOIR_RECEIVE_REFERRAL,

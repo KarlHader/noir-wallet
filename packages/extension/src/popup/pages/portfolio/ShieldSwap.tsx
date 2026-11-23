@@ -21,8 +21,7 @@ import type { RheaSwapToken } from '@/core/services/rhea-swap'
 import { confidentialDestinationFormToken } from '@/popup/services/swap-page-model'
 import { formatBaseUnitAmount, formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import { classifyError } from '@/lib/errors'
-import { formatSortAddress, formatShieldSymbol } from '@/lib/format'
-import { resolveChainIconAlias } from '@/lib/chain-icon'
+import { formatShieldSymbol } from '@/lib/format'
 import { useWalletStore } from '@/store/wallet-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { useSwapPreferences, type SavedSwapTokenSelection } from '@/store/swap-store'
@@ -1087,7 +1086,8 @@ function ShieldSwapForm({
                 asset: {
                   assetId: prepared.from.asset.asset.id,
                   symbol: formatShieldSymbol(prepared.from.asset.metadata.symbol),
-                  icon: prepared.from.asset.metadata.iconUrl
+                  icon: prepared.from.asset.metadata.iconUrl,
+                  blockchain: shieldSwapPickerChain(prepared.from).badgeBlockchain
                 },
                 amount: prepared.amount
               }}
@@ -1095,7 +1095,8 @@ function ShieldSwapForm({
                 asset: {
                   assetId: prepared.to.asset.asset.id,
                   symbol: formatShieldSymbol(prepared.to.asset.metadata.symbol),
-                  icon: prepared.to.asset.metadata.iconUrl
+                  icon: prepared.to.asset.metadata.iconUrl,
+                  blockchain: shieldSwapPickerChain(prepared.to).badgeBlockchain
                 },
                 amount: output
               }}

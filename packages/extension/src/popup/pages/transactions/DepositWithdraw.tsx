@@ -1436,6 +1436,24 @@ function DepositWithdrawForm({
       (selected?.chain.chain.family === 'near' &&
         nearMoveChainIds.includes(selected.chain.chain.id) &&
         selected.asset.asset.id === NEAR_CONFIDENTIAL_CHAIN_ASSET_ID))
+  const privateTransferOptions = useMemo(
+    () =>
+      supportedPair && selected
+        ? listPrivateTransferDestinationAssets({
+            source: selected,
+            assets,
+            catalogAssets: shieldAssets,
+            eligibleChainIds
+          })
+        : [],
+    [supportedPair, selected, assets, shieldAssets, eligibleChainIds]
+  )
+  const privateTransferDestination = supportedPair
+    ? destinationAssetId
+      ? (privateTransferOptions.find(item => item.asset.asset.id === destinationAssetId) ?? null)
+      : selected
+    : null
+  const crossChainPrivateTransfer = supportedPair && destinationAssetId !== null
   const clusterPair =
     isClusterTransferRoute(from, to) &&
     (selected?.chain.chain.family === 'evm' || nearPublicPrivate)
@@ -1599,8 +1617,13 @@ function DepositWithdrawForm({
     (selected?.chain.chain.family === 'evm' &&
       eligible &&
       supportedPair &&
+      (!crossChainPrivateTransfer ||
+        (privateTransferDestination &&
+          privateTransferDestination.chain.chain.id !== selected.chain.chain.id &&
+          mainAddress &&
+          targetAddress)) &&
       toWalletEvmQuoteToken(selected.asset)) ||
-    (nearPublicPrivate && nearDirectQuoteAsset(selected!.asset.asset))
+    (nearPublicPrivate && selected && nearDirectQuoteAsset(selected.asset.asset))
       ? 'supported'
       : 'unsupported'
   const methodAvailable = supportedPair && routeState === 'supported'
@@ -1803,7 +1826,6 @@ function DepositWithdrawForm({
     !directEstimate.loading
   const transferError =
     (nearMove && !nearMove.ok ? nearMove.error : null) ??
-    clusterMax.errorMessage ??
     amountError ??
     quoteMinimumError ??
     confidentialRouteError ??
@@ -2028,14 +2050,7 @@ function DepositWithdrawForm({
       void startNearDirect()
       return
     }
-    if (!canReview || !selected || !mainAddress) return
-    const wallet = useWalletStore.getState()
-    if (
-      wallet.currentWalletId !== currentWalletId ||
-      wallet.currentAccountId !== currentAccountId ||
-      wallet.currentNetwork !== currentNetwork
-    )
-      return
+    if (!canReview || !selected || !effective || !mainAddress || !scopeStillCurrent()) return
     const activityDomain = fixedSide === 'to' ? to : fixedSide === 'from' ? from : walletMode
     navigate(
       direction === 'main-to-private'

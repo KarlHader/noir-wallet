@@ -256,7 +256,8 @@ export function createBackgroundActivityCoordinator(
   readNearPrivateExecutionAddress?: (
     scope: ActivityScope,
     chainId: string
-  ) => Promise<string | null>
+  ) => Promise<string | null>,
+  onHistoryRead?: (scope: ActivityScope, chainId: string, mode?: 'main' | 'private') => void
 ): ActivityCoordinator {
   const storageRepository = new IndexedDbStorageV2Repository()
   const peaSigner = new EvmMultichainSigningClient({ credentials: credentialSession })
@@ -662,12 +663,14 @@ export function createBackgroundActivityCoordinator(
       : null
     try {
       const mainItems = await nearHistory.readAddressActivity({ scope, address })
+      onHistoryRead?.(scope, nearNetwork.chainId, 'main')
       let privateItems: readonly ActivityItem[] = []
       if (privateAddress) {
         try {
           privateItems = withNearPrivateAccountMode(
             await nearHistory.readAddressActivity({ scope, address: privateAddress })
           )
+          onHistoryRead?.(scope, nearNetwork.chainId, 'private')
         } catch (error) {
           logger.warn(
             `NEAR private activity refresh failed: ${error instanceof Error ? error.name : 'UnknownError'}`,

@@ -988,7 +988,7 @@ export class ConfidentialFundingApi {
     const request = {
       dry: true,
       swapType: 'FLEX_INPUT',
-      slippageTolerance: 0,
+      slippageTolerance: input.slippageBps,
       originAsset: normalized.originAsset,
       depositType: 'ORIGIN_CHAIN',
       destinationAsset: input.originAsset,

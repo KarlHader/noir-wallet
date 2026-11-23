@@ -991,7 +991,7 @@ export function buildShieldTransferRequest(
     destinationDomain: input.to,
     source: Object.freeze({ ...sourceRoute, amountRaw: input.amountRaw }),
     destination: destinationRoute,
-    slippageBps: 50,
+    slippageBps: input.slippageBps,
     ...(input.from === 'shield' || input.chain.chain.family === 'near' || !input.feeSelection
       ? {}
       : { feeSelection: input.feeSelection }),
