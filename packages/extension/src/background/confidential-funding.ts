@@ -376,25 +376,23 @@ export function createBackgroundConfidentialFundingCoordinator(
       signerClient,
       chainId => loadActiveEvmPortfolioContext(storage, chainId),
       operation => accountContextTransition.runActiveOperation(operation),
-      DEFAULT_NETWORK === 'mainnet'
-        ? {
-            resolve: chainAccount => hardware.resolve(chainAccount),
-            request: (vendor, request, binding, masterFingerprintHex) => {
-              if (vendor === 'ledger') return requestLedgerSignature(request, binding)
-              if (!masterFingerprintHex) throw new Error('Keystone account fingerprint unavailable')
-              if (request.kind === 'personal-sign') {
-                return requestKeystoneEvmPersonalSignature(
-                  { ...request, address: request.expectedAddress, masterFingerprintHex },
-                  binding
-                )
-              }
-              return requestKeystoneEvmTransactionSignature(
-                { ...request, address: request.expectedAddress, masterFingerprintHex },
-                binding
-              )
-            }
-          }
-        : undefined
+      {
+        client: new NearMultichainSigningClient({ credentials: credentialSession }),
+        rpc: createConfiguredNearRpcClient({ chainId: near.chainId, rpcUrl: near.rpcUrl }),
+        chainId: parseChainId(near.chainId).id,
+        loadContext: async chainId => {
+          const context = await loadActiveNearTransferContext(storage, chainId)
+          const pointer = await storage.getActivePointer()
+          if (!context || !pointer) return null
+          return Object.freeze({
+            generationId: pointer.generationId,
+            chainAccount: context.chainAccount,
+            keyDomainSource: context.keyDomainSource,
+            accountIndex: context.accountIndex,
+            publicKey: context.publicKey
+          })
+        }
+      }
     ),
     repository: new IndexedDbTransactionRepository(),
     assets,
