@@ -35,13 +35,10 @@ import {
   assertFlexibleExternalDepositQuoteBinding
 } from '@/core/services/confidential-funding'
 import {
-  ConfidentialFundingApiError,
-  isRecord,
-  optionalString,
-  requestJson
-} from './confidential-http'
-
-export { ConfidentialFundingApiError } from './confidential-http'
+  isNearConfidentialProtocolAsset,
+  NEAR_CONFIDENTIAL_DEPOSIT_MODE,
+  normalizeNearConfidentialQuote
+} from './confidential-near-quote'
 
 const MAX_CONFIDENTIAL_PROVIDER_FEE_BPS = 25
 const INTENTS_CONTRACT = 'intents.near'
@@ -862,20 +859,56 @@ export class ConfidentialFundingApi {
     ) {
       throw new Error('Confidential quote route is invalid')
     }
-    const request = createOneClickQuoteRequest({
-      dry: input.dry,
+    const normalized = normalizeNearConfidentialQuote(input)
+    const nearSource = isNearConfidentialProtocolAsset(normalized.originAsset)
+    const appFees = isWithdrawal || isInternalSwap ? await this.getConfidentialAppFees() : undefined
+    const request = {
+      dry: normalized.dry,
       swapType: 'EXACT_INPUT',
-      slippageTolerance: input.slippageBps,
-      originAsset: input.originAsset,
-      depositType: input.depositType,
-      destinationAsset: input.destinationAsset,
-      amount: input.amountRaw,
-      refundTo: input.refundTo ?? input.signerId,
-      refundType: input.refundType,
-      recipient: input.recipient,
-      recipientType: input.recipientType,
-      referral: input.referral,
+      slippageTolerance: normalized.slippageBps,
+      originAsset: normalized.originAsset,
+      depositType: normalized.depositType,
+      destinationAsset: normalized.destinationAsset,
+      amount: normalized.amountRaw,
+      refundTo: normalized.refundTo ?? normalized.signerId,
+      refundType: normalized.refundType,
+      recipient: normalized.recipient,
+      recipientType: normalized.recipientType,
+      ...(nearSource ? { depositMode: NEAR_CONFIDENTIAL_DEPOSIT_MODE } : {}),
+      deadline: new Date(Date.now() + 60 * 60_000).toISOString(),
+      referral: normalized.referral,
+      quoteWaitingTimeMs: 0,
+      ...(appFees ? { appFees } : {}),
       confidentiality: 'basic'
+    }
+    let providerFees: readonly ConfidentialAppFee[] = []
+    if (appFees || isDeposit) {
+      const baseline = parseQuote(
+        await requestJson(this.oneClickUrl('/quote'), {
+          method: 'POST',
+          body: JSON.stringify({ ...request, dry: true, appFees: undefined })
+        })
+      )
+      assertConfidentialQuoteBinding(baseline, normalized)
+      if (
+        Object.entries(request).some(
+          ([key, value]) =>
+            key !== 'appFees' && baseline.quoteRequest[key] !== (key === 'dry' ? true : value)
+        )
+      ) {
+        throw new Error('Confidential provider fee quote is invalid')
+      }
+      providerFees = readConfidentialQuoteAppFees(baseline)
+      if (
+        providerFees.length > 1 ||
+        providerFees.some(fee => fee.fee > MAX_CONFIDENTIAL_PROVIDER_FEE_BPS)
+      ) {
+        throw new Error('Confidential provider fee quote is invalid')
+      }
+    }
+    const value = await requestJson(this.oneClickUrl('/quote'), {
+      method: 'POST',
+      body: JSON.stringify(request)
     })
     const appFees = isClusterWithdrawal
       ? await this.loadClusterAppFees(async () =>
@@ -911,7 +944,10 @@ export class ConfidentialFundingApi {
     if (Object.entries(request).some(([key, value]) => quote.quoteRequest[key] !== value)) {
       throw new Error('Confidential quote does not match the requested funding route')
     }
-    assertConfidentialQuoteBinding(quote, input)
+    assertQuoteAppFees(quote, appFees, providerFees)
+    if (nearSource && quote.quote.depositMemo) {
+      throw new Error('NEAR Shield quote must not include a memo')
+    }
     return quote
   }
 
@@ -922,18 +958,28 @@ export class ConfidentialFundingApi {
     readonly slippageBps: number
     readonly viewer: OneClickViewer
   }): Promise<ConfidentialQuote> {
-    const request = createOneClickQuoteRequest({
+    const normalized = normalizeNearConfidentialQuote({
+      originAsset: input.originAsset,
+      recipient: input.signerId,
+      refundTo: input.refundTo,
+      recipientType: 'CONFIDENTIAL_INTENTS',
+      refundType: 'ORIGIN_CHAIN'
+    })
+    const nearSource = isNearConfidentialProtocolAsset(normalized.originAsset)
+    const request = {
       dry: true,
       swapType: 'FLEX_INPUT',
-      slippageTolerance: input.slippageBps,
-      originAsset: input.originAsset,
+      slippageTolerance: 0,
+      originAsset: normalized.originAsset,
       depositType: 'ORIGIN_CHAIN',
       destinationAsset: input.originAsset,
       amount: '1',
-      refundTo: input.refundTo,
+      refundTo: normalized.refundTo ?? input.refundTo,
       refundType: 'ORIGIN_CHAIN',
-      recipient: input.signerId,
+      recipient: normalized.recipient,
       recipientType: 'CONFIDENTIAL_INTENTS',
+      ...(nearSource ? { depositMode: NEAR_CONFIDENTIAL_DEPOSIT_MODE } : {}),
+      deadline: new Date(Date.now() + 60 * 60_000).toISOString(),
       referral: NOIR_RECEIVE_REFERRAL,
       confidentiality: 'basic'
     })
@@ -944,45 +990,14 @@ export class ConfidentialFundingApi {
       signerId: input.signerId,
       refundTo: input.refundTo,
       recipient: input.signerId,
-      depositType: 'ORIGIN_CHAIN' as const,
-      refundType: 'ORIGIN_CHAIN' as const,
-      recipientType: 'CONFIDENTIAL_INTENTS' as const,
-      slippageBps: input.slippageBps
+      depositType: 'ORIGIN_CHAIN',
+      refundType: 'ORIGIN_CHAIN',
+      recipientType: 'CONFIDENTIAL_INTENTS',
+      slippageBps: 0
+    })
+    if (nearSource && quote.quote.depositMemo) {
+      throw new Error('NEAR Shield quote must not include a memo')
     }
-    let minimumInputRaw: string
-    try {
-      const quote = parseQuote(
-        await requestOneClickQuote(this.config.oneClickApiUrl, request, requestJson, {
-          viewer: null
-        })
-      )
-      assertFlexibleExternalDepositQuoteBinding(quote, binding, Date.now(), true)
-      minimumInputRaw = quote.quote.minAmountIn!
-    } catch (error) {
-      const minimum =
-        error instanceof ConfidentialFundingApiError && error.status === 400
-          ? error.message.match(
-              /amount is too low for bridge,?\s*try at least ([1-9][0-9]*)\b/i
-            )?.[1]
-          : undefined
-      if (!minimum || minimum.length > 78 || BigInt(minimum) <= BigInt(request.amount)) throw error
-      minimumInputRaw = minimum
-    }
-    if (minimumInputRaw.length > 78) throw new Error('Confidential minimum input is invalid')
-    const minimum = BigInt(minimumInputRaw)
-    const amountRaw = (minimum + (minimum + 9n) / 10n).toString()
-    if (amountRaw.length > 78) throw new Error('Confidential input amount is invalid')
-    const pricedRequest = { ...request, dry: false, amount: amountRaw }
-    const pricedBinding = { ...binding, amountRaw }
-    const baseline = await this.quoteProviderFees(pricedRequest)
-    assertFlexibleExternalDepositQuoteBinding(baseline.quote, pricedBinding, Date.now(), true)
-    const quote = await this.requestQuoteWithFees(
-      pricedRequest,
-      NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES,
-      baseline.fees,
-      { viewer: input.viewer }
-    )
-    assertFlexibleExternalDepositQuoteBinding(quote, pricedBinding)
     return quote
   }
 
@@ -1134,10 +1149,11 @@ export class ConfidentialFundingApi {
     if (!this.rheaAccessToken) {
       throw new Error('RHEA Swap is unavailable')
     }
+    // router=nearintents rejects an attached chain id. The argument stays local.
+    if (chainId.length > 128) throw new Error('Confidential status chain is invalid')
     const query = new URLSearchParams({
       orderId: depositAddress,
-      router: 'nearintents',
-      chainId
+      router: 'nearintents'
     })
     const value = await requestJson(
       `${this.config.rheaSwapApiUrl}/api/swap/order-status?${query.toString()}`,
