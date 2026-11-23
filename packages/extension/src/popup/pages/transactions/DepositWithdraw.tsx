@@ -3112,56 +3112,29 @@ function DepositWithdrawForm({
                 No transferable assets
               </p>
             )}
-            {shieldPair && !clusterSelected && selected && shieldAmountState?.amountRaw && (
-              <div className="mt-3 flex justify-between gap-3 border-t border-border/60 pt-3 text-xs">
-                <span className="text-muted">Fee</span>
-                <span className="text-right">
-                  <QuoteFeeAmount
-                    sourceAmountRaw={shieldAmountState.amountRaw}
-                    decimals={selected.asset.metadata.decimals}
-                    symbol={symbol}
-                    bps={NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES[0]?.fee}
-                  />
-                </span>
-              </div>
-            )}
-            {selected?.chain.chain.family === 'evm' && clusterPair && (
-              <div
-                role="radiogroup"
-                aria-label="Transfer method"
-                className="mt-auto grid shrink-0 grid-cols-2 gap-2.5 pt-4"
-              >
-                <MethodCard
-                  title="Cluster"
-                  detail="Multiple transactions"
-                  recommended
-                  selected={clusterSelected}
-                  disabled={clusterUnavailable}
-                  unavailableReason={clusterMinimumError}
-                  estimate={clusterEstimate.value}
-                  loading={canEstimateMethods && clusterEstimate.loading}
-                  fee={formatBalanceTransferFee(clusterEstimateWithFee, selected.asset)}
-                  onClick={() => {
-                    userPickedMethod.current = true
-                    setMethod('cluster')
-                  }}
-                />
-                <MethodCard
-                  title="Directly"
-                  detail="One transaction"
-                  recommended={false}
-                  selected={!clusterSelected}
-                  disabled={!methodAvailable || directUnavailable}
-                  estimate={directEstimate.value}
-                  loading={canEstimateMethods && methodAvailable && directEstimate.loading}
-                  fee={formatBalanceTransferFee(directEstimate.value, selected.asset)}
-                  onClick={() => {
-                    userPickedMethod.current = true
-                    setMethod('directly')
-                  }}
-                />
-              </div>
-            )}
+            {loadState === 'error' && !portfolio ? (
+              <TransactionNotice
+                className="mt-2"
+                message="Assets could not be loaded."
+                onRetry={() => void refreshPortfolio(true, { forceDiscovery: true })}
+              />
+            ) : shieldPair && shieldConnection === 'required' && !shieldConnecting ? (
+              <TransactionNotice
+                className="mt-2"
+                message={shieldError ?? 'Shield balance unavailable.'}
+                onRetry={() => void refreshShield(shieldNeedsAuthorization)}
+              />
+            ) : transferError ? (
+              <TransactionNotice className="mt-2" message={transferError} tone="warning" />
+            ) : shieldError && !activeShieldReview && shieldConnection !== 'required' ? (
+              <TransactionNotice className="mt-2" message={shieldError} />
+            ) : showGenericEstimateError ? (
+              <TransactionNotice
+                className="mt-2"
+                message="Transfer estimate unavailable."
+                onRetry={() => setRetry(value => value + 1)}
+              />
+            ) : null}
             {(selected?.chain.chain.family === 'evm' || nearPublicPrivate) &&
               clusterPair &&
               (clusterAvailable || methodAvailable) && (

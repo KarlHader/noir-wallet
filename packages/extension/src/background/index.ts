@@ -295,7 +295,6 @@ import {
 import { CONFIDENTIAL_FUNDING_MONITOR_ALARM } from './confidential-funding'
 import type { ConfidentialFundingCoordinator } from './confidential-funding-coordinator'
 import type { NativeZecIntentsSwapReview } from '@/core/services/native-zec-intents-swap'
-import { markNativeZecIntentsSwapTerminal } from './native-zec-intents-swap'
 import { ChromeConfidentialFundingStore } from './confidential-funding-store'
 import { createEvmWalletRuntimeError, supportsEvmPrivateExecution } from '@/core/chains/evm'
 import {
@@ -1679,7 +1678,7 @@ async function reloadMultichainRuntime(
         protocolTokens: intentsFullCatalogTokens,
         endpointSettings: settings,
         store: confidentialFundingStore,
-        balanceStore
+        getPortfolioCoordinator: () => portfolioCoordinator
       })
     : null
   attachShieldFundingRuntime(confidentialFundingCoordinator, {

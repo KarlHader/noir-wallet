@@ -165,7 +165,7 @@ import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
 import { supportsEvmPrivateExecution } from '@/core/chains/evm'
 import { NEAR_INCOGNITO_UNFUNDED_ERROR } from '@/core/services/rhea-swap/rhea-swap-near-private-route'
 import { nearPrivateSwapExecutionAvailable } from '@/popup/services/near-quote-asset-execution'
-import { InlineError } from '../../components/common/InlineError'
+import { TransactionNotice } from '../../components/transaction/TransactionNotice'
 import { ZcashSyncProgress } from '../../components/zcash/ZcashSyncProgress'
 import { useZcashBalance, useZcashSyncReadStatus } from '@/popup/hooks/usePortfolioSnapshot'
 import { AmountDisplay } from '../../components/common/AmountDisplay'
@@ -7572,66 +7572,81 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         quoteError={
           nearIncognitoFundingError
             ? nearIncognitoFundingError
-            : shieldSwapSelected &&
-                !accountNetworksLoading &&
-                !(shieldNativeZecSwap
-                  ? nativeZecConfidentialAvailable
-                  : confidentialShieldAvailable)
-              ? 'Shield Swap is unavailable for this account.'
-              : shieldNativeZecSwap && !nativeZecShieldAvailable
-                ? 'Zcash source is unavailable for this account.'
-                : crossChainPrivateSourceUnavailable
-                  ? 'Confidential source is unavailable for this asset.'
-                  : ordinarySwapRequested &&
-                      !shieldNativeZecSwap &&
-                      swap.tokenOut &&
-                      !resolvedRecipientAddress &&
-                      !swap.destinationTokensLoading &&
-                      !walletSourcesLoading &&
-                      swap.selectionReady
-                    ? recipientNetworkSupported
-                      ? 'Receive account unavailable for this asset.'
-                      : 'This destination network is unavailable in this wallet.'
-                    : unsupportedPrivateDestination
-                      ? privateSwapRequested &&
-                        destinationMode === 'private' &&
+            : activeSharedPair &&
+                safeBig(swap.amountIn).gt(0) &&
+                swap.selectionReady &&
+                !swap.catalogError &&
+                !swap.areTokensLoading &&
+                !walletSourcesLoading &&
+                (shieldNativeZecSwap
+                  ? nativeIntentsCatalogSettled
+                  : !swap.destinationTokensLoading) &&
+                (!swap.tokenIn ||
+                  !swap.tokenOut ||
+                  unsupportedPrivateDestination ||
+                  !sharedPairMatches)
+              ? SWAP_QUOTE_DISPLAY_ERROR
+              : shieldSwapSelected &&
+                  !accountNetworksLoading &&
+                  !(shieldNativeZecSwap
+                    ? nativeZecConfidentialAvailable
+                    : confidentialShieldAvailable)
+                ? 'Shield Swap is unavailable for this account.'
+                : shieldNativeZecSwap && !nativeZecShieldAvailable
+                  ? 'Zcash source is unavailable for this account.'
+                  : crossChainPrivateSourceUnavailable
+                    ? 'Confidential source is unavailable for this asset.'
+                    : ordinarySwapRequested &&
+                        !shieldNativeZecSwap &&
                         swap.tokenOut &&
-                        supportsPrivateDestination(swap.tokenOut, 'main')
-                        ? 'Incognito account unavailable for this destination.'
-                        : 'Select a supported destination asset.'
-                      : crossChainSendRequested &&
+                        !resolvedRecipientAddress &&
+                        !swap.destinationTokensLoading &&
+                        !walletSourcesLoading &&
+                        swap.selectionReady
+                      ? recipientNetworkSupported
+                        ? 'Receive account unavailable for this asset.'
+                        : 'This destination network is unavailable in this wallet.'
+                      : unsupportedPrivateDestination
+                        ? privateSwapRequested &&
+                          destinationMode === 'private' &&
                           swap.tokenOut &&
-                          resolvedRecipientAddress &&
-                          !crossChainSendRecipientReady
-                        ? 'Enter a valid address on the destination network.'
-                        : isPrivateFunding &&
-                            !swap.destinationTokensLoading &&
-                            !privateFundingDestinationToken
-                          ? 'This asset is not available for Confidential funding.'
-                          : shieldNativeZecSwap &&
-                              swap.tokenOut &&
-                              !walletSourcesLoading &&
-                              nativeIntentsCatalogSettled &&
-                              !awaitingNativeDestinationRestore &&
-                              (nativeConfidentialDestinationTokens.length === 0 ||
-                                initializedNativeDestinationScope.current ===
-                                  swapPreferenceScope) &&
-                              !resolveNativeZecIntentsDestination(
-                                swap.tokenOut,
-                                portfolio,
-                                currentNetwork,
-                                nativeIntentsManagedAssets,
-                                nativeIntentsCatalog,
-                                nativeConfidentialDestinations
-                              )
-                            ? SWAP_QUOTE_DISPLAY_ERROR
-                            : isPrivateFunding &&
-                                quoteResult &&
-                                privateFundingMinimumRaw &&
-                                /^\d+$/.test(privateFundingMinimumRaw) &&
-                                BigInt(quoteResult.minAmountOut) < BigInt(privateFundingMinimumRaw)
-                              ? `Increase the amount to receive enough ${swap.tokenOut?.symbol ?? 'Gas'}`
-                              : (reverseError ?? swap.quoteError)
+                          supportsPrivateDestination(swap.tokenOut, 'main')
+                          ? 'Incognito account unavailable for this destination.'
+                          : 'Select a supported destination asset.'
+                        : crossChainSendRequested &&
+                            swap.tokenOut &&
+                            resolvedRecipientAddress &&
+                            !crossChainSendRecipientReady
+                          ? 'Enter a valid address on the destination network.'
+                          : isPrivateFunding &&
+                              !swap.destinationTokensLoading &&
+                              !privateFundingDestinationToken
+                            ? 'This asset is not available for Confidential funding.'
+                            : shieldNativeZecSwap &&
+                                swap.tokenOut &&
+                                !walletSourcesLoading &&
+                                nativeIntentsCatalogSettled &&
+                                !awaitingNativeDestinationRestore &&
+                                (nativeConfidentialDestinationTokens.length === 0 ||
+                                  initializedNativeDestinationScope.current ===
+                                    swapPreferenceScope) &&
+                                !resolveNativeZecIntentsDestination(
+                                  swap.tokenOut,
+                                  portfolio,
+                                  currentNetwork,
+                                  nativeIntentsManagedAssets,
+                                  nativeIntentsCatalog,
+                                  nativeConfidentialDestinations
+                                )
+                              ? SWAP_QUOTE_DISPLAY_ERROR
+                              : isPrivateFunding &&
+                                  quoteResult &&
+                                  privateFundingMinimumRaw &&
+                                  /^\d+$/.test(privateFundingMinimumRaw) &&
+                                  BigInt(quoteResult.minAmountOut) <
+                                    BigInt(privateFundingMinimumRaw)
+                                ? `Increase the amount to receive enough ${swap.tokenOut?.symbol ?? 'Gas'}`
+                                : (reverseError ?? swap.quoteError)
         }
         onEnableReceiveNetwork={
           ordinarySwapRequested &&

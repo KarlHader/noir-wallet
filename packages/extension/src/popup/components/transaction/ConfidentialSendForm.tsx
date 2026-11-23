@@ -1203,8 +1203,34 @@ export function ConfidentialSendForm({
           }
         />
       </div>
-      {!error && !balanceErrorCode && !previewLoading && previewError && (
-        <InlineError
+      {balanceErrorCode ? (
+        <TransactionNotice
+          message={balanceErrorMessage}
+          tone="warning"
+          onRetry={() => void refreshBalances()}
+          retrying={connecting || recoveryPending}
+          retryLabel={balanceAuthorizationRequired ? 'Connect' : 'Refresh balances'}
+        />
+      ) : recipient && !recipientValid ? (
+        <TransactionNotice
+          message={`Enter a valid ${
+            destinationNetwork?.family === 'zcash'
+              ? 'Zcash'
+              : destinationNetwork?.family === 'near'
+                ? 'NEAR'
+                : 'EVM'
+          } address`}
+        />
+      ) : amountState?.error ? (
+        <TransactionNotice message={amountState.error} tone="warning" />
+      ) : error ? (
+        <TransactionNotice
+          message={error}
+          onRetry={() => void refreshBalances()}
+          retrying={connecting || recoveryPending}
+        />
+      ) : !previewLoading && previewError ? (
+        <TransactionNotice
           message={
             previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
               ? 'Shield balances need to be updated.'
