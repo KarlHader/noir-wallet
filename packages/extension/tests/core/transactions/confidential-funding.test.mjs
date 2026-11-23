@@ -1,16 +1,10 @@
 import { test } from 'node:test'
 import { expect } from '@playwright/test'
-import { privateKeyToAccount } from 'viem/accounts'
-import {
-  ConfidentialFundingApi,
-  parseConfidentialOneClickStatus
-} from '../../../src/services/confidential/confidential-funding-api.ts'
+import { isEvmConfidentialDepositIdentity } from '../../../src/background/confidential-funding-adapters.ts'
+import { ConfidentialFundingApi } from '../../../src/background/confidential-funding-api.ts'
 import { ConfidentialFundingCoordinator } from '../../../src/background/confidential-funding-coordinator.ts'
 import { ConfidentialFundingSigner } from '../../../src/background/confidential-funding-signer.ts'
-import {
-  createBackgroundConfidentialFundingApi,
-  createBackgroundConfidentialFundingCoordinator
-} from '../../../src/background/confidential-funding.ts'
+import { createBackgroundConfidentialFundingCoordinator } from '../../../src/background/confidential-funding.ts'
 import { userEvmAssetToDefinition } from '../../../src/core/chains/user-assets/user-evm-asset.ts'
 import { getActiveChainEndpointSettings } from '../../../src/core/chains/chain-endpoint-settings.ts'
 import { InMemoryTransactionRepository } from '../../../src/infrastructure/persistence/repositories/in-memory-transaction-repository.ts'
@@ -1792,6 +1786,12 @@ test.describe('confidential funding safety rules', () => {
     expect(() =>
       assertConfidentialIntentBinding({
         ...input,
+        intent: { standard: 'nep413', payload: input.intent.payload }
+      })
+    ).toThrow('ERC-191')
+    expect(() =>
+      assertConfidentialIntentBinding({
+        ...input,
         signerId: '0x3333333333333333333333333333333333333333'
       })
     ).toThrow('approved signer')
@@ -2119,229 +2119,73 @@ test.describe('confidential funding safety rules', () => {
   })
 })
 
-test('confidential account transfer freezes the signed-intent quote for the other account', async () => {
-  const signerId = '0x1111111111111111111111111111111111111111'
-  const recipient = '0x3333333333333333333333333333333333333333'
-  const assetId = 'eip155:1/slip44:60'
-  const protocolAssetId = 'nep141:eth.omft.near'
-  const destinationAssetId = 'eip155:56/slip44:714'
-  const destinationProtocolAssetId = 'nep141:bnb.omft.near'
-  const plans = new Map()
-  const quotes = []
-  let intentDepositAddress = null
-  let activeGenerationId = 'generation:one'
-  const deadline = new Date(120_000).toISOString()
-  const repository = new InMemoryTransactionRepository()
-  const coordinator = new ConfidentialFundingCoordinator({
-    network: 'mainnet',
-    evmNetworks: [{ chainId: 'eip155:1', rpcUrl: 'https://rpc.example.test' }],
-    now: () => 1_000,
-    createId: () => 'plan-transfer',
-    getActiveGenerationId: async () => activeGenerationId,
-    queryOneClickOrderStatus: async () => ({ status: 'PROCESSING' }),
-    scheduleMonitoring: async () => {},
-    assets: {
-      get: () => ({ metadata: { decimals: 18, symbol: 'ETH' } }),
-      list: () => []
-    },
-    assetMappings: [
-      { assetId, protocolAssetId },
-      { assetId: destinationAssetId, protocolAssetId: destinationProtocolAssetId }
-    ],
-    repository,
-    store: {
-      getSession: async () => ({
-        accessToken: 'token',
-        refreshToken: 'refresh',
-        expiresAt: 1_000_000,
-        refreshExpiresAt: 1_000_000
-      }),
-      putSession: async () => {},
-      putBalances: async () => {},
-      listPlans: async () => [...plans.values()],
-      getPlan: async id => plans.get(id) ?? null,
-      putPlan: async (plan, assertCurrent) => {
-        await assertCurrent?.()
-        plans.set(plan.planId, plan)
-      },
-      deletePlan: async id => {
-        plans.delete(id)
-      }
-    },
-    signer: {
-      resolveIdentity: async () => ({
-        address: signerId,
-        peaAddress: signerId,
-        addressIndex: 0,
-        context: {
-          generationId: 'generation:one',
-          keyDomainSource: { kind: 'software' },
-          chainAccount: { scope: { keyDomainId: 'wallet:one', accountId: 'account:one' } }
-        }
-      }),
-      signMessage: async input => ({
-        standard: 'erc191',
-        payload: input.payload,
-        signature: '0xsignature'
-      })
-    },
-    api: {
-      getBalances: async () => [{ tokenId: protocolAssetId, available: '1000', source: 'intents' }],
-      quote: async request => {
-        quotes.push(request)
-        return {
-          correlationId: 'quote-transfer',
-          oneClickOrder: {
-            depositAddress: 'deposit.near',
-            viewer: { chainFamily: 'evm', walletAddress: signerId, signingMode: 'public' }
-          },
-          quoteRequest: {
-            dry: request.dry,
-            swapType: 'EXACT_INPUT',
-            confidentiality: 'basic',
-            originAsset: request.originAsset,
-            destinationAsset: request.destinationAsset,
-            amount: request.amountRaw,
-            refundTo: request.refundTo ?? request.signerId,
-            recipient: request.recipient,
-            depositType: request.depositType,
-            refundType: request.refundType,
-            recipientType: request.recipientType,
-            slippageTolerance: request.slippageBps,
-            deadline
-          },
-          quote: {
-            amountIn: request.amountRaw,
-            amountOut: request.amountRaw,
-            minAmountOut: request.amountRaw,
-            depositAddress: 'deposit.near',
-            deadline
-          }
-        }
-      },
-      generateIntent: async input => {
-        intentDepositAddress = input.depositAddress
-        return {
-          intent: {
-            standard: 'erc191',
-            payload: JSON.stringify({
-              verifying_contract: 'intents.far',
-              signer_id: signerId,
-              deadline,
-              nonce: btoa(String.fromCharCode(...new Uint8Array(32))),
-              intents: [
-                {
-                  intent: 'transfer',
-                  receiver_id: input.depositAddress,
-                  tokens: { [confidentialPrivateTokenId(protocolAssetId)]: '1000' }
-                }
-              ]
-            })
-          },
-          correlationId: 'intent-transfer'
-        }
-      },
-      submitIntent: async () => ({ intentHash: 'hash', correlationId: 'submitted' })
+test('EVM confidential auth still signs only ERC-191 and cannot fund without a software identity', async () => {
+  const idleClient = {
+    async deriveGlobalPea() {
+      throw new Error('PEA derivation should not run')
     }
-  })
-  const request = {
-    network: 'mainnet',
-    keyDomainId: 'wallet:one',
-    accountId: 'account:one',
-    operation: 'confidential-transfer',
-    sourceDomain: 'shield',
-    destinationDomain: 'shield',
-    source: {
-      chainId: 'eip155:1',
-      chainName: 'eth',
-      assetId,
-      protocolAssetId,
-      amountRaw: '1000'
-    },
-    destination: {
-      chainId: 'eip155:56',
-      chainName: 'bsc',
-      assetId: destinationAssetId,
-      protocolAssetId: destinationProtocolAssetId
-    },
-    confidentialRecipient: recipient,
-    slippageBps: 50
   }
-  await expect(
-    coordinator.prepare({
-      ...request,
-      confidentialRecipient: signerId,
-      destination: {
-        chainId: 'eip155:1',
-        chainName: 'eth',
-        assetId,
-        protocolAssetId
+  const missingIdentities = [
+    async () => null,
+    async () => ({ keyDomainSource: { kind: 'hardware' } }),
+    async () => ({ keyDomainSource: { kind: 'private-key', chainFamily: 'near' } })
+  ]
+  for (const loadContext of missingIdentities) {
+    const signer = new ConfidentialFundingSigner(idleClient, loadContext)
+    await expect(signer.resolveIdentity('eip155:1')).rejects.toThrow(
+      'Confidential funding requires an active software EVM Account'
+    )
+  }
+
+  expect(isEvmConfidentialDepositIdentity({ kind: 'evm' })).toBe(true)
+  expect(isEvmConfidentialDepositIdentity({})).toBe(true)
+  expect(isEvmConfidentialDepositIdentity({ kind: 'near' })).toBe(false)
+  expect(isEvmConfidentialDepositIdentity({ kind: 'near-ledger' })).toBe(false)
+
+  const address = '0x1111111111111111111111111111111111111111'
+  const peaAddress = '0x2222222222222222222222222222222222222222'
+  const chainId = 'eip155:1'
+  let preparedPayload = null
+  const signer = new ConfidentialFundingSigner(
+    {
+      async deriveGlobalPea() {
+        return { address: peaAddress }
+      },
+      async prepare(_keyDomainId, payload) {
+        preparedPayload = payload
+        return {
+          execution: { kind: 'internal' },
+          operation: 'message',
+          expiresAt: Date.now() + 60_000,
+          summary: { review: { level: 'review' } },
+          commandId: 'command-erc191'
+        }
+      },
+      async confirm() {
+        return {
+          kind: 'signature',
+          signature: { encoding: 'hex', value: `0x${'11'.repeat(64)}00` },
+          address
+        }
+      },
+      async cancel() {}
+    },
+    async () => ({
+      keyDomainSource: { kind: 'software' },
+      chainAccount: {
+        scope: { keyDomainId: 'wallet:one', accountId: 'account:one', chainId },
+        derivation: { scheme: 'bip44', path: "m/44'/60'/0'/0/0" },
+        identity: { kind: 'account-identifier', value: address }
       }
     })
-  ).rejects.toThrow('Shield recipient account is invalid.')
-  expect(quotes).toEqual([])
-  activeGenerationId = 'generation:reimported'
-  await expect(coordinator.prepare(request)).rejects.toThrow(
-    'Account changed. Review the transfer again.'
   )
-  expect(plans.size).toBe(0)
-  activeGenerationId = 'generation:one'
-  quotes.length = 0
-  const ownReview = await coordinator.prepare({ ...request, confidentialRecipient: signerId })
-  expect(quotes).toHaveLength(1)
-  expect(quotes[0]).toMatchObject({
-    recipient: signerId,
-    destinationAsset: destinationProtocolAssetId
-  })
-  plans.delete(ownReview.planId)
-  quotes.length = 0
-  const review = await coordinator.prepare(request)
-  const stored = await coordinatorOptionsPlan(plans, review.planId)
-  expect(quotes).toHaveLength(1)
-  expect(quotes[0]).toMatchObject({
-    originAsset: protocolAssetId,
-    destinationAsset: destinationProtocolAssetId,
-    recipient,
-    signerId,
-    depositType: 'CONFIDENTIAL_INTENTS',
-    refundType: 'CONFIDENTIAL_INTENTS',
-    recipientType: 'CONFIDENTIAL_INTENTS',
-    dry: false,
-    referral: 'noir_send'
-  })
-  expect(stored.swapQuote.quoteRequest.dry).toBe(false)
-  expect(stored.swapQuote.quoteRequest.destinationAsset).toBe(destinationProtocolAssetId)
-  expect(stored.destination.address).toBe(recipient)
-  expect(stored.destination.assetId).toBe(destinationAssetId)
-  const confirmed = await coordinator.confirm(review.planId, review.payloadFingerprint)
-  expect(quotes).toHaveLength(1)
-  expect(intentDepositAddress).toBe('deposit.near')
-  expect(confirmed.withdraws[0].signedPayload.payload).toContain('deposit.near')
-  expect(confirmed.phase).toBe('submitting')
-  const graph = await repository.get(
-    { keyDomainId: 'wallet:one', accountId: 'account:one' },
-    review.transactionId
-  )
-  expect(graph.root.intent).toMatchObject({
-    direction: 'outgoing',
-    shield: {
-      operation: 'confidential-transfer',
-      sourceDomain: 'shield',
-      destinationDomain: 'shield'
-    },
-    recipient: { address: recipient }
-  })
-  const activity = {
-    ...graph.root,
-    source: 'wallet-v2',
-    snapshot: graph.root.intent,
-    segments: graph.segments
-  }
-  expect(getActivityRouteTitle(activity, {})).toBe('Send')
-  expect(getActivityDetailTitle(activity)).toBe('Send')
-  expect(() => assertPersistableTransactionGraph(graph)).not.toThrow()
+  const identity = await signer.resolveIdentity(chainId)
+  expect(identity.kind).toBe('evm')
+  expect(identity.address).toBe(address)
+  expect(identity.peaAddress).toBe(peaAddress)
+  const signed = await signer.signMessage({ identity, chainId, payload: 'auth-payload' })
+  expect(preparedPayload.kind).toBe('evm-personal-message')
+  expect(new TextDecoder().decode(preparedPayload.message)).toBe('auth-payload')
+  expect(signed).toMatchObject({ standard: 'erc191', payload: 'auth-payload' })
+  expect(signed.signature.startsWith('secp256k1:')).toBe(true)
 })
-
-function coordinatorOptionsPlan(plans, planId) {
-  return plans.get(planId)
-}

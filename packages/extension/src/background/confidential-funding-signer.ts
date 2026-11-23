@@ -61,47 +61,46 @@ function encodeSignature(bytes: Uint8Array): string {
   return `secp256k1:${encodeBase58(bytes)}`
 }
 
+export type ConfidentialAuthIdentityKind = 'evm'
+
 export interface ConfidentialSigningIdentity {
+  readonly kind: ConfidentialAuthIdentityKind
   readonly context: ActiveEvmPortfolioContext
   readonly address: string
   readonly addressIndex: number
   readonly peaAddress?: string
 }
 
-export function requireConfidentialPea(identity: ConfidentialSigningIdentity): string {
-  if (!identity.peaAddress) throw new Error('Incognito is unavailable for this account')
-  return identity.peaAddress
+export interface ConfidentialAuthSigner {
+  readonly kind: 'evm'
+  resolveIdentity(chainId: ChainId): Promise<ConfidentialSigningIdentity>
+  signMessage(input: {
+    readonly identity: ConfidentialSigningIdentity
+    readonly chainId: ChainId
+    readonly payload: string
+  }): Promise<ConfidentialSignedPayload>
 }
 
-type ShieldDeviceRequest = Extract<
-  LedgerEvmSigningRequest,
-  { kind: 'personal-sign' | 'transaction' }
->
-
-export interface ConfidentialHardwareMessageReview {
-  readonly purpose: NonNullable<LedgerSigningBinding['purpose']>
-  readonly validate: () => Promise<void>
+async function assertCurrentEvmIdentity(
+  resolveIdentity: (chainId: ChainId) => Promise<ConfidentialSigningIdentity>,
+  identity: ConfidentialSigningIdentity,
+  chainId: ChainId
+): Promise<void> {
+  const current = await resolveIdentity(chainId)
+  if (
+    current.context.chainAccount.scope.keyDomainId !==
+      identity.context.chainAccount.scope.keyDomainId ||
+    current.context.chainAccount.scope.accountId !==
+      identity.context.chainAccount.scope.accountId ||
+    current.address !== identity.address ||
+    current.peaAddress.toLowerCase() !== identity.peaAddress.toLowerCase() ||
+    current.addressIndex !== identity.addressIndex
+  )
+    throw new Error('Active Wallet Account changed before confidential signing')
 }
 
-type DeviceSigner = Readonly<{
-  resolve: HardwareEvmSigningContextResolver['resolve']
-  request: (
-    vendor: 'ledger' | 'keystone',
-    request: ShieldDeviceRequest,
-    binding: LedgerSigningBinding,
-    masterFingerprintHex?: string
-  ) => Promise<LedgerEvmSigningResponse>
-}>
-
-type HardwareDepositReview = Readonly<{
-  identity: ConfidentialSigningIdentity
-  serialized: string
-  payloadFingerprint: string
-  expiresAt: number
-}>
-
-export class ConfidentialFundingSigner {
-  private readonly hardwareDeposits = new Map<string, HardwareDepositReview>()
+export class EvmConfidentialAuthSigner implements ConfidentialAuthSigner {
+  readonly kind = 'evm' as const
 
   constructor(
     private readonly signer: EvmMultichainSigningClient,
@@ -116,25 +115,7 @@ export class ConfidentialFundingSigner {
     identity: ConfidentialSigningIdentity,
     chainId: ChainId
   ): Promise<void> {
-    const current = await this.resolveIdentity(chainId)
-    if (
-      current.context.chainAccount.scope.keyDomainId !==
-        identity.context.chainAccount.scope.keyDomainId ||
-      current.context.chainAccount.scope.accountId !==
-        identity.context.chainAccount.scope.accountId ||
-      current.address !== identity.address ||
-      current.peaAddress?.toLowerCase() !== identity.peaAddress?.toLowerCase() ||
-      current.addressIndex !== identity.addressIndex ||
-      (chainId === identity.context.chainAccount.scope.chainId &&
-        (current.context.chainAccount.id !== identity.context.chainAccount.id ||
-          current.context.chainAccount.derivation.path !==
-            identity.context.chainAccount.derivation.path)) ||
-      (identity.context.keyDomainSource.kind === 'hardware' &&
-        (current.context.generationId !== identity.context.generationId ||
-          current.context.keyDomainSource.kind !== 'hardware' ||
-          current.context.keyDomainSource.vendor !== identity.context.keyDomainSource.vendor))
-    )
-      throw new Error('Active Wallet Account changed before confidential signing')
+    await assertCurrentEvmIdentity(chainId => this.resolveIdentity(chainId), identity, chainId)
   }
 
   async resolveIdentity(chainId: ChainId): Promise<ConfidentialSigningIdentity> {
@@ -159,6 +140,7 @@ export class ConfidentialFundingSigner {
       throw new Error('Confidential address must be distinct from the Main address')
     }
     return Object.freeze({
+      kind: 'evm' as const,
       context,
       address: binding.address.toLowerCase(),
       addressIndex: binding.addressIndex,
@@ -227,6 +209,40 @@ export class ConfidentialFundingSigner {
         }
       }
     })
+  }
+}
+
+export class ConfidentialFundingSigner implements ConfidentialAuthSigner {
+  readonly kind = 'evm' as const
+  private readonly evmAuth: EvmConfidentialAuthSigner
+
+  constructor(
+    private readonly signer: EvmMultichainSigningClient,
+    loadContext: (chainId: ChainId) => Promise<ActiveEvmPortfolioContext | null>,
+    private readonly runActiveOperation: <T>(
+      operation: () => Promise<T>
+    ) => Promise<T> = operation => operation()
+  ) {
+    this.evmAuth = new EvmConfidentialAuthSigner(signer, loadContext, runActiveOperation)
+  }
+
+  private async assertCurrentIdentity(
+    identity: ConfidentialSigningIdentity,
+    chainId: ChainId
+  ): Promise<void> {
+    await assertCurrentEvmIdentity(chainId => this.resolveIdentity(chainId), identity, chainId)
+  }
+
+  resolveIdentity(chainId: ChainId): Promise<ConfidentialSigningIdentity> {
+    return this.evmAuth.resolveIdentity(chainId)
+  }
+
+  signMessage(input: {
+    readonly identity: ConfidentialSigningIdentity
+    readonly chainId: ChainId
+    readonly payload: string
+  }): Promise<ConfidentialSignedPayload> {
+    return this.evmAuth.signMessage(input)
   }
 
   async prepareTransaction(input: {
