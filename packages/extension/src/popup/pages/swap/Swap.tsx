@@ -163,7 +163,9 @@ import {
 } from '@/popup/services/private-balance-transfer'
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
 import { supportsEvmPrivateExecution } from '@/core/chains/evm'
-import { TransactionNotice } from '../../components/transaction/TransactionNotice'
+import { NEAR_INCOGNITO_UNFUNDED_ERROR } from '@/core/services/rhea-swap/rhea-swap-near-private-route'
+import { nearPrivateSwapExecutionAvailable } from '@/popup/services/near-quote-asset-execution'
+import { InlineError } from '../../components/common/InlineError'
 import { ZcashSyncProgress } from '../../components/zcash/ZcashSyncProgress'
 import { useZcashBalance, useZcashSyncReadStatus } from '@/popup/hooks/usePortfolioSnapshot'
 import { AmountDisplay } from '../../components/common/AmountDisplay'
@@ -641,12 +643,32 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
     !publicPrivacySendRequested || (currentNetwork === 'mainnet' && publicPrivacySendRoute !== null)
   const publicPrivacySendRecipient = publicPrivacySendRoute?.recipient
 
-  const privateExecutionSupported = Boolean(
-    supportsEvmPrivateExecution(storageV2Account?.walletSource) &&
-    storageV2Account?.networks.some(
-      network => network.chain.family === 'evm' && network.privateExecutionAddress
-    )
+  const nearAccountNetwork = storageV2Account?.networks.find(
+    network => network.chain.family === 'near'
   )
+  const nearPrivateExecutionSupported = nearPrivateSwapExecutionAvailable({
+    enabledFlags: __ENABLED_CHAIN_FEATURE_FLAGS__,
+    walletSource:
+      storageV2Account?.walletSource.kind === 'hardware'
+        ? { kind: 'hardware' }
+        : storageV2Account?.walletSource.kind === 'private-key'
+          ? {
+              kind: 'private-key',
+              chainFamily: storageV2Account.walletSource.chainFamily,
+              accountIndex: storageV2Account.accountIndex
+            }
+          : storageV2Account?.walletSource,
+    privateExecutionAddress: nearAccountNetwork?.privateExecutionAddress,
+    mainAddresses: nearAccountNetwork?.addresses.map(address => address.value)
+  })
+  const privateExecutionSupported =
+    nearPrivateExecutionSupported ||
+    Boolean(
+      supportsEvmPrivateExecution(storageV2Account?.walletSource) &&
+      storageV2Account?.networks.some(
+        network => network.chain.family === 'evm' && network.privateExecutionAddress
+      )
+    )
   const confidentialShieldAvailable =
     getShieldTransferChainIds(storageV2Account, currentNetwork === 'mainnet').length > 0
   const nativeZecConfidentialAvailable = hasNativeZecConfidentialSwapRoute(
@@ -1592,7 +1614,8 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
   )
   const sourcePrivateExecutionAddress = useMemo(
     () =>
-      privateExecutionSupported && walletSourceQuoteTarget?.kind === 'evm'
+      privateExecutionSupported &&
+      (walletSourceQuoteTarget?.kind === 'evm' || walletSourceQuoteTarget?.kind === 'near')
         ? storageV2Account?.networks.find(
             network => network.chain.id === walletSourceQuoteTarget.chain.id
           )?.privateExecutionAddress
@@ -1629,7 +1652,9 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       ? 'private'
       : !isPrivateFunding &&
           sourceMode === 'private' &&
-          (walletOwnedSourceBase?.family === 'evm' || swap.isZecSource)
+          (walletOwnedSourceBase?.family === 'evm' ||
+            walletOwnedSourceBase?.family === 'near' ||
+            swap.isZecSource)
         ? 'private'
         : resolveSwapExecutionSourceMode({
             requestedMode: sourceMode,
@@ -1703,10 +1728,17 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
     walletOwnedSourceBase?.family === 'evm' &&
     !privateWalletOwnedSource &&
     !walletSourcesLoading
+  const nearIncognitoFundingError =
+    (privateSwapRequested || (crossChainSendRequested && sourceMode === 'private')) &&
+    walletOwnedSourceBase?.family === 'near' &&
+    !privateWalletOwnedSource &&
+    !walletSourcesLoading
+      ? NEAR_INCOGNITO_UNFUNDED_ERROR
+      : null
   const walletOwnedSource =
     crossChainSendRequested &&
     sourceMode === 'private' &&
-    walletOwnedSourceBase?.family === 'evm' &&
+    (walletOwnedSourceBase?.family === 'evm' || walletOwnedSourceBase?.family === 'near') &&
     !privateWalletOwnedSource
       ? null
       : executionSourceMode === 'private'
@@ -1795,9 +1827,11 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
   const privateSwapDestinationCatalogs = useMemo(() => {
     if (!privateSwapRequested) return { sameChain: [], crossChain: [] }
     const eligible = (tokens: readonly RheaSwapToken[]) =>
-      filterSwapDestinationTokens(tokens, 'basic').filter(
+      tokens.filter(
         token =>
-          (isZecToken(token) || /^[1-9]\d*$/.test(token.rheaChainId)) &&
+          (token.rheaChainId === 'near' ||
+            ((isZecToken(token) || /^[1-9]\d*$/.test(token.rheaChainId)) &&
+              isConfidentialSwapDestinationSupported(token))) &&
           (supportsPrivateDestination(token, 'main') ||
             supportsPrivateDestination(token, 'private'))
       )
@@ -1826,6 +1860,18 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       if (!portfolio) return false
       const source = resolveWalletOwnedQuoteAsset(token, portfolio, receiveTargets)
       const target = resolveWalletQuoteReceiveTarget(token, portfolio, receiveTargets)
+      if (target?.kind === 'near') {
+        const privateAddress = privateExecutionAddresses.get(target.chain.id)
+        if (
+          !privateAddress ||
+          !/^[0-9a-f]{64}$/.test(privateAddress) ||
+          privateAddress === target.address ||
+          !source
+        ) {
+          return false
+        }
+        return Boolean(selectWalletOwnedQuoteAssetExecution(source, 'private', privateAddress))
+      }
       const privateAddress =
         target?.kind === 'evm' ? privateExecutionAddresses.get(target.chain.id) : undefined
       if (
@@ -1979,7 +2025,8 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
   )
   const destinationPrivateExecutionAddress = useMemo(
     () =>
-      privateExecutionSupported && walletDestinationTarget?.kind === 'evm'
+      privateExecutionSupported &&
+      (walletDestinationTarget?.kind === 'evm' || walletDestinationTarget?.kind === 'near')
         ? storageV2Account?.networks.find(
             network => network.chain.id === walletDestinationTarget.chain.id
           )?.privateExecutionAddress
@@ -2023,7 +2070,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
   const managedDestinationAddress = isZecDestination
     ? currentAccount?.addresses[zecDestinationType]
     : ordinarySwapRequested && destinationMode === 'private'
-      ? walletDestinationTarget?.kind === 'evm' &&
+      ? (walletDestinationTarget?.kind === 'evm' || walletDestinationTarget?.kind === 'near') &&
         swap.tokenOut &&
         supportsPrivateDestination(swap.tokenOut, 'private')
         ? destinationPrivateExecutionAddress
@@ -2043,7 +2090,9 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
   const unsupportedPrivateDestination = Boolean(
     swap.tokenOut &&
     (privateSwapRequested
-      ? (!isZecDestination && !/^[1-9]\d*$/.test(swap.tokenOut.rheaChainId)) ||
+      ? (swap.tokenOut.rheaChainId !== 'near' &&
+          !isZecDestination &&
+          !/^[1-9]\d*$/.test(swap.tokenOut.rheaChainId)) ||
         !supportsPrivateDestination(swap.tokenOut, destinationMode)
       : !useCustomRecipient &&
         destinationWalletActionMode.mode === 'private' &&
@@ -7352,18 +7401,20 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
           onSelectSourceAsset={() => returnFromCrossChainSend('asset')}
           isQuoting={swap.isQuoting}
           quoteError={
-            crossChainPrivateSourceUnavailable
-              ? 'Confidential source is unavailable for this asset.'
-              : requestedSourceAssetId &&
-                  !lockedSourceToken &&
-                  !walletSourcesLoading &&
-                  !swap.areTokensLoading
-                ? 'Source asset is unavailable for cross-chain Send.'
-                : destinationCatalogError
-                  ? destinationCatalogError
-                  : destinationTokenMissing
-                    ? `${formatSymbol(lockedSourceToken?.symbol ?? '')} is not available on ${destinationChain?.chain.displayName ?? 'this network'}. Choose another network.`
-                    : swap.quoteError
+            nearIncognitoFundingError
+              ? nearIncognitoFundingError
+              : crossChainPrivateSourceUnavailable
+                ? 'Confidential source is unavailable for this asset.'
+                : requestedSourceAssetId &&
+                    !lockedSourceToken &&
+                    !walletSourcesLoading &&
+                    !swap.areTokensLoading
+                  ? 'Source asset is unavailable for cross-chain Send.'
+                  : destinationCatalogError
+                    ? destinationCatalogError
+                    : destinationTokenMissing
+                      ? `${formatSymbol(lockedSourceToken?.symbol ?? '')} is not available on ${destinationChain?.chain.displayName ?? 'this network'}. Choose another network.`
+                      : swap.quoteError
           }
           recipientError={
             recipientError ??
@@ -7519,21 +7570,14 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         }
         isQuoting={swap.isQuoting}
         quoteError={
-          activeSharedPair &&
-          safeBig(swap.amountIn).gt(0) &&
-          swap.selectionReady &&
-          !swap.catalogError &&
-          !swap.areTokensLoading &&
-          !walletSourcesLoading &&
-          (shieldNativeZecSwap ? nativeIntentsCatalogSettled : !swap.destinationTokensLoading) &&
-          (!swap.tokenIn || !swap.tokenOut || unsupportedPrivateDestination || !sharedPairMatches)
-            ? SWAP_QUOTE_DISPLAY_ERROR
+          nearIncognitoFundingError
+            ? nearIncognitoFundingError
             : shieldSwapSelected &&
                 !accountNetworksLoading &&
                 !(shieldNativeZecSwap
                   ? nativeZecConfidentialAvailable
                   : confidentialShieldAvailable)
-              ? `${swapModeLabels.shield} is unavailable for this account.`
+              ? 'Shield Swap is unavailable for this account.'
               : shieldNativeZecSwap && !nativeZecShieldAvailable
                 ? 'Zcash source is unavailable for this account.'
                 : crossChainPrivateSourceUnavailable
@@ -7587,7 +7631,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                                 /^\d+$/.test(privateFundingMinimumRaw) &&
                                 BigInt(quoteResult.minAmountOut) < BigInt(privateFundingMinimumRaw)
                               ? `Increase the amount to receive enough ${swap.tokenOut?.symbol ?? 'Gas'}`
-                              : (reverseError ?? currentSwapFeeError?.message ?? swap.quoteError)
+                              : (reverseError ?? swap.quoteError)
         }
         onEnableReceiveNetwork={
           ordinarySwapRequested &&
