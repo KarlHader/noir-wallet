@@ -5,7 +5,7 @@ import { fullHeightTransactionDialogClassName, TransactionResult } from './Trans
 import { AmountDisplay } from '../common/AmountDisplay'
 import { openModal } from '@/popup/provider/ModalManager'
 import { evmWalletClient } from '@/popup/services/evm-wallet-client'
-import { formatSymbol } from '@/lib/format'
+import { formatShieldSymbol } from '@/lib/format'
 import { getOwnExtensionSenderContext } from '@/lib/runtime-message-security'
 import { useWalletStore } from '@/store/wallet-store'
 import { useSettingsStore } from '@/store/settings-store'
@@ -259,12 +259,12 @@ export function ConfidentialActivityView({
         ...(refunded ? { statusLabel: 'Refunded', statusTone: 'neutral' as const } : {}),
         fallback: display
           ? {
-              source: { value: display.amount, symbol: formatSymbol(display.symbol) },
+              source: { value: display.amount, symbol: formatShieldSymbol(display.symbol) },
               ...(display.receiveAmount && display.receiveSymbol
                 ? {
                     destination: {
                       value: display.receiveAmount,
-                      symbol: formatSymbol(display.receiveSymbol)
+                      symbol: formatShieldSymbol(display.receiveSymbol)
                     }
                   }
                 : {}),
@@ -383,18 +383,23 @@ export function ConfidentialActivityView({
             {display && (
               <div className="flex justify-between gap-4 py-4">
                 <span className="text-muted">Amount</span>
-                <AmountDisplay
-                  value={display.amount}
-                  symbol={formatSymbol(display.symbol)}
-                  prefix={display.operation === 'swap' || display.operation === 'send' ? '−' : ''}
-                  className="min-w-0 justify-end text-sm font-medium"
-                />
-              </div>
-            )}
-            {!refunded && display?.receiveAmount && display.receiveSymbol && (
-              <div className="flex justify-between gap-4 py-4">
-                <span className="text-muted">
-                  {display.operation === 'send' ? 'Recipient receives' : 'Expected receive'}
+                <span className="min-w-0 text-right font-medium">
+                  <AmountDisplay
+                    value={display.amount}
+                    symbol={formatShieldSymbol(display.symbol)}
+                    prefix={display.operation === 'swap' ? '-' : ''}
+                  />
+                  {display.operation === 'swap' &&
+                    display.receiveAmount &&
+                    display.receiveSymbol && (
+                      <span className="block">
+                        <AmountDisplay
+                          value={display.receiveAmount}
+                          symbol={formatShieldSymbol(display.receiveSymbol)}
+                          prefix="+"
+                        />
+                      </span>
+                    )}
                 </span>
                 <AmountDisplay
                   value={display.receiveAmount}

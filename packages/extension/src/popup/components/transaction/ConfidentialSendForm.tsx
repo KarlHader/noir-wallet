@@ -7,7 +7,7 @@ import type { ConfidentialFundingReview } from '@/core/services/confidential-fun
 import { formatBaseUnitAmount, formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import { classifyError } from '@/lib/errors'
 import { resolveChainIconAlias } from '@/lib/chain-icon'
-import { formatSymbol } from '@/lib/format'
+import { formatShieldSymbol } from '@/lib/format'
 import { useWalletStore } from '@/store/wallet-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { useActiveAccountNetworks } from '@/popup/hooks/useActiveAccountNetworks'
@@ -622,7 +622,7 @@ export function ConfidentialSendForm({
               shieldProvider: 'near-confidential'
             },
             amount: prepared.amount,
-            symbol: formatSymbol(prepared.source.asset.metadata.symbol),
+            symbol: formatShieldSymbol(prepared.source.asset.metadata.symbol),
             from: 'Shield · NEAR Confidential',
             recipient: prepared.review.destinationAddress,
             network: prepared.destination.chain.chain.displayName
@@ -1004,7 +1004,7 @@ export function ConfidentialSendForm({
           title={`Confirm ${actionLabel}`}
           asset={{
             assetId: prepared.source.asset.asset.id,
-            symbol: formatSymbol(prepared.source.asset.metadata.symbol),
+            symbol: formatShieldSymbol(prepared.source.asset.metadata.symbol),
             icon: prepared.source.asset.metadata.iconUrl,
             blockchain: withdrawChainIconAlias(prepared.source.chain.chain)
           }}
@@ -1012,6 +1012,31 @@ export function ConfidentialSendForm({
           amountPrefix="-"
           fiatValue={formatSendFiatValue(prepared.amount, prepared.sourcePriceUsd)}
           network={prepared.destination.chain.chain.displayName}
+          summary={
+            <TransactionReviewExchangeSummary
+              presentation="single"
+              destinationLabel="Recipient receives"
+              destinationPrefix=""
+              source={{
+                asset: {
+                  assetId: prepared.source.asset.asset.id,
+                  symbol: formatShieldSymbol(prepared.source.asset.metadata.symbol),
+                  icon: prepared.source.asset.metadata.iconUrl,
+                  blockchain: withdrawChainIconAlias(prepared.source.chain.chain)
+                },
+                amount: prepared.amount
+              }}
+              destination={{
+                asset: {
+                  assetId: prepared.destination.asset.asset.id,
+                  symbol: formatShieldSymbol(prepared.destination.asset.metadata.symbol),
+                  icon: prepared.destination.asset.metadata.iconUrl,
+                  blockchain: withdrawChainIconAlias(prepared.destination.chain.chain)
+                },
+                amount: output
+              }}
+            />
+          }
           rows={[
             {
               label: 'From',
@@ -1038,7 +1063,7 @@ export function ConfidentialSendForm({
               content: (
                 <AmountDisplay
                   value={output}
-                  symbol={formatSymbol(prepared.destination.asset.metadata.symbol)}
+                  symbol={formatShieldSymbol(prepared.destination.asset.metadata.symbol)}
                 />
               )
             },
@@ -1047,7 +1072,7 @@ export function ConfidentialSendForm({
               content: (
                 <AmountDisplay
                   value={minimum}
-                  symbol={formatSymbol(prepared.destination.asset.metadata.symbol)}
+                  symbol={formatShieldSymbol(prepared.destination.asset.metadata.symbol)}
                 />
               )
             },
@@ -1072,7 +1097,7 @@ export function ConfidentialSendForm({
                           prepared.review.sourceNetworkFee.raw,
                           prepared.review.sourceNetworkFee.decimals
                         )}
-                        symbol={formatSymbol(prepared.review.sourceNetworkFee.symbol)}
+                        symbol={formatShieldSymbol(prepared.review.sourceNetworkFee.symbol)}
                         profile="fee"
                       />
                     )
@@ -1088,13 +1113,11 @@ export function ConfidentialSendForm({
                   prepared.request.source.amountRaw,
                   prepared.review.expectedOutputRaw
                 )
-                return fee || prepared.review.quoteAppFeeBps ? (
-                  <QuoteFeeAmount
-                    sourceAmountRaw={prepared.review.sourceAmountRaw}
-                    decimals={prepared.source.asset.metadata.decimals}
-                    symbol={prepared.source.asset.metadata.symbol}
-                    bps={prepared.review.quoteAppFeeBps}
-                    fallbackAmount={fee && formatBaseUnitDecimalAmount(fee.raw, fee.decimals)}
+                return fee ? (
+                  <AmountDisplay
+                    value={formatBaseUnitDecimalAmount(fee.raw, fee.decimals)}
+                    symbol={formatShieldSymbol(prepared.source.asset.metadata.symbol)}
+                    profile="fee"
                   />
                 ) : (
                   'Unavailable'
@@ -1108,7 +1131,7 @@ export function ConfidentialSendForm({
                 changes={reviewDescription.changes}
                 output={{
                   decimals: prepared.destination.asset.metadata.decimals,
-                  symbol: formatSymbol(prepared.destination.asset.metadata.symbol)
+                  symbol: formatShieldSymbol(prepared.destination.asset.metadata.symbol)
                 }}
               />
             ) : undefined
@@ -1133,36 +1156,100 @@ export function ConfidentialSendForm({
   }
 
   const routeDetails = (
-    <SendRouteInfoCard
-      fee={
-        preview && previewRequest && !previewLoading && !previewError ? (
-          source && previewRequest && (previewFee || preview.appFeeBps) ? (
-            <QuoteFeeAmount
-              sourceAmountRaw={previewRequest.source.amountRaw}
-              decimals={source.asset.metadata.decimals}
-              symbol={source.asset.metadata.symbol}
-              bps={preview.appFeeBps}
-              fallbackAmount={
-                previewFee && formatBaseUnitDecimalAmount(previewFee.raw, previewFee.decimals)
-              }
-            />
-          ) : (
-            'Unavailable'
-          )
-        ) : undefined
-      }
-      provider={
-        <span className="inline-flex items-center gap-2">
-          <img src={nearLogo} alt="" className="size-5 rounded" />
-          Confidential
-        </span>
-      }
-      time={
-        previewRequest && destination && !previewError && preview?.timeEstimateSeconds ? (
-          <span>{estimateConfidentialSendTime(preview?.timeEstimateSeconds, undefined)}</span>
-        ) : undefined
-      }
-    />
+    <>
+      <div>
+        <SendRouteInfoCard
+          feeLabel="Fee (est.)"
+          fee={
+            preview && previewRequest && !previewLoading && !previewError ? (
+              previewFee ? (
+                <AmountDisplay
+                  value={formatBaseUnitDecimalAmount(previewFee.raw, previewFee.decimals)}
+                  symbol={formatShieldSymbol(source?.asset.metadata.symbol)}
+                  profile="fee"
+                />
+              ) : (
+                'Unavailable'
+              )
+            ) : undefined
+          }
+          provider={
+            <span className="inline-flex items-center gap-2">
+              <img src={nearLogo} alt="" className="size-5 rounded" />
+              Confidential
+            </span>
+          }
+          extra={
+            <div className="flex min-h-5 items-center justify-between gap-3">
+              <span className="text-muted">Slippage</span>
+              <button
+                type="button"
+                aria-label={`Slippage settings, currently ${slippage}%`}
+                disabled={busy}
+                onClick={() => setPicker('slippage')}
+                className="wallet-interactive inline-flex items-center gap-2 rounded text-foreground hover:text-primary disabled:opacity-45"
+              >
+                {slippage}%
+                <Icon icon="lucide:settings-2" width={15} height={15} />
+              </button>
+            </div>
+          }
+          time={
+            previewRequest && destination && !previewError && preview?.timeEstimateSeconds ? (
+              <span>{estimateConfidentialSendTime(preview?.timeEstimateSeconds, undefined)}</span>
+            ) : undefined
+          }
+        />
+      </div>
+      {!error && !balanceErrorCode && !previewLoading && previewError && (
+        <InlineError
+          message={
+            previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
+              ? 'Shield balances need to be updated.'
+              : (previewNotice ?? previewError)
+          }
+          tone={previewNotice ? 'muted' : 'error'}
+          onRetry={
+            previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
+              ? () => void refreshBalances()
+              : retryPreview
+          }
+          retrying={connecting || recoveryPending}
+          retryLabel={
+            previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR ? 'Refresh balances' : 'Retry'
+          }
+        />
+      )}
+      {amountState?.error && (
+        <p role="alert" className="text-xs text-warning">
+          {amountState.error}
+        </p>
+      )}
+      {recipient && !recipientValid && (
+        <p role="alert" className="text-xs text-warning">
+          Enter a valid {destinationNetwork?.family === 'zcash' ? 'Zcash' : 'EVM'} address
+        </p>
+      )}
+      {balanceErrorCode ? (
+        <InlineError
+          message={balanceErrorMessage}
+          tone="warning"
+          onRetry={() => void refreshBalances()}
+          retrying={connecting || recoveryPending}
+          retryLabel={balanceAuthorizationRequired ? 'Connect' : 'Refresh balances'}
+        />
+      ) : (
+        error &&
+        !amountState?.error && (
+          <InlineError
+            message={error}
+            tone="warning"
+            onRetry={() => void refreshBalances()}
+            retrying={connecting || recoveryPending}
+          />
+        )
+      )}
+    </>
   )
   const retryingBalance = connecting || recoveryPending
   let globalNotice: TransactionNoticeContent | null = null
@@ -1244,13 +1331,13 @@ export function ConfidentialSendForm({
           },
           asset: {
             assetId: displayedAsset?.asset.id,
-            symbol: displayedAsset ? formatSymbol(displayedAsset.metadata.symbol) : 'Token',
+            symbol: displayedAsset ? formatShieldSymbol(displayedAsset.metadata.symbol) : 'Token',
             icon: displayedAsset?.metadata.iconUrl,
             networkName: source?.chain.chain.displayName ?? '',
             blockchain: source ? withdrawChainIconAlias(source.chain.chain) : undefined,
             onSelectAsset: onOpenSourcePicker,
             disabled: busy,
-            ariaLabel: `Select Confidential ${formatSymbol(displayedAsset?.metadata.symbol)} asset`
+            ariaLabel: `Select Confidential ${formatShieldSymbol(displayedAsset?.metadata.symbol)} asset`
           },
           balance: {
             value:
