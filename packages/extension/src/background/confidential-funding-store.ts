@@ -272,8 +272,7 @@ function parsePlan(value: unknown): ConfidentialFundingPlan {
       (plan.sourceDomain !== 'shield' ||
         plan.destinationDomain !== 'shield' ||
         plan.source.address.toLowerCase() !== plan.signerId.toLowerCase() ||
-        (plan.source.chainId === plan.destination.chainId &&
-          plan.destination.address.toLowerCase() === plan.signerId.toLowerCase()) ||
+        plan.destination.address.toLowerCase() === plan.signerId.toLowerCase() ||
         !/^0x[0-9a-fA-F]{40}$/.test(plan.destination.address) ||
         /^0x0{40}$/i.test(plan.destination.address) ||
         plan.requiresDeposit ||
@@ -298,7 +297,6 @@ function parsePlan(value: unknown): ConfidentialFundingPlan {
         plan.reviewedAppFeesFingerprint !== undefined)) ||
     (plan.operation !== 'swap' &&
       plan.operation !== 'confidential-transfer' &&
-      plan.operation !== 'withdraw' &&
       plan.purpose !== 'native-zec-swap' &&
       plan.swapQuote !== undefined) ||
     (plan.reviewedAppFeesFingerprint !== undefined &&

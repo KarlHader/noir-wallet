@@ -178,7 +178,7 @@ export function projectShieldDepositSettlement(
 export function createConfidentialFundingGraph(input: {
   readonly planId: string
   readonly operation?: 'deposit' | 'withdraw' | 'cluster' | 'swap' | 'confidential-transfer'
-  readonly purpose?: ConfidentialFundingPlan['purpose']
+  readonly purpose?: 'native-zec-swap'
   readonly sourceDomain?: 'public' | 'private' | 'shield'
   readonly destinationDomain?: 'public' | 'private' | 'shield'
   readonly scope: TransactionAccountScope

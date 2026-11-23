@@ -13,8 +13,7 @@ import {
   mergeShieldSiteGrants,
   type WalletConnectedDApp
 } from '@/core/dapp/shield-site-connections'
-import { syncScheduler, withSyncPriority, withTxSyncPause } from './sync-scheduler'
-import type { ZcashWalletCore } from '@/core/zcash/wallet-core'
+import { syncScheduler } from './sync-scheduler'
 import type {
   AccountData,
   FundingSource,

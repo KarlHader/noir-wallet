@@ -925,9 +925,7 @@ test('projects Shield operation details and omits unresolved amounts or referenc
 })
 
 test('projects Shield operation phases without exposing internal signing names', () => {
-  expect(projectShieldDappPlanStatus({ phase: 'prepared' })).toEqual({
-    status: 'awaiting-approval'
-  })
+  expect(projectShieldDappPlanStatus({ phase: 'prepared' })).toEqual({ status: 'awaiting-approval' })
   expect(projectShieldDappPlanStatus({ phase: 'deposit-signed' })).toEqual({ status: 'signing' })
   expect(projectShieldDappPlanStatus({ phase: 'needs-auth' })).toEqual({ status: 'needs-auth' })
   expect(
@@ -1111,9 +1109,7 @@ test('reads a Shield operation only for the active account and refreshes an in-f
   expect(await coordinator.readShieldDappStatus({ scope, operationId: 'detailed-plan' })).toEqual(
     detailed
   )
-  expect(
-    await coordinator.readShieldDappStatus({ scope, operationId: 'deposit-detailed' })
-  ).toEqual({
+  expect(await coordinator.readShieldDappStatus({ scope, operationId: 'deposit-detailed' })).toEqual({
     id: 'deposit-detailed',
     layer: 'near-confidential',
     action: 'receive',

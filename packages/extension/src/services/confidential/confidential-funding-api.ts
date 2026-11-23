@@ -848,21 +848,14 @@ export class ConfidentialFundingApi {
       input.recipientType === 'CONFIDENTIAL_INTENTS' &&
       input.recipient.toLowerCase() !== input.signerId.toLowerCase() &&
       input.refundTo === undefined
-    if (
-      (isClusterWithdrawal && !isWithdrawal) ||
-      (isOnchainTransfer && (!isOnchainRoute || input.referral !== NOIR_SWAP_REFERRAL)) ||
-      (input.settlement === 'private-withdrawal' && !isPrivateWithdrawal) ||
-      (!isWithdrawal &&
-        !isDeposit &&
-        !isInternalSwap &&
-        !isConfidentialAccountTransfer &&
-        !isPublicTransfer &&
-        !isOnchainTransfer &&
-        !isPrivateWithdrawal)
-    ) {
+    if (!isWithdrawal && !isDeposit && !isInternalSwap && !isConfidentialAccountTransfer) {
       throw new Error('Confidential quote route is invalid')
     }
-    const request = createOneClickQuoteRequest({
+    const appFees =
+      isWithdrawal || isInternalSwap || isConfidentialAccountTransfer
+        ? await this.getConfidentialAppFees()
+        : undefined
+    const request = {
       dry: input.dry,
       swapType: 'EXACT_INPUT',
       slippageTolerance: input.slippageBps,
