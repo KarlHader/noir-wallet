@@ -234,8 +234,28 @@ export class RheaSwapService {
       }
     }
     await Promise.all(Array.from({ length: Math.min(4, chainIds.length) }, worker))
+    const unique = new Map<string, RheaSwapToken>()
+    for (const token of tokens) {
+      if (isDeprecatedIntentsToken(token)) continue
+      const key = token.isNative
+        ? `${token.rheaChainId}:native:${token.assetId}`
+        : `${token.rheaChainId}:${token.rheaAddress}`
+      const previous = unique.get(key)
+      unique.set(
+        key,
+        previous
+          ? Object.freeze({
+              ...previous,
+              sources: Object.freeze([...new Set([...previous.sources, ...token.sources])])
+            })
+          : token
+      )
+    }
+    // One row per chain address. A second native NEAR row would share wrap.near with
+    // wNEAR and make the persisted NEAR catalog fail to parse, hiding its balances.
+    const catalogTokens = [...unique.values()]
     return Object.freeze({
-      tokens: mergeCatalogTokens(tokens),
+      tokens: Object.freeze(catalogTokens),
       failedChainIds: Object.freeze(failedChainIds.sort((left, right) => left - right))
     })
   }

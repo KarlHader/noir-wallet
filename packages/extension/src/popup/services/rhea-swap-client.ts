@@ -27,7 +27,7 @@ import {
 } from '@/core/services/rhea-swap'
 import type { RheaSwapTransactionBinding } from '@/core/transactions/domain'
 import { classifyError, isRpcEndpointError } from '@/lib/errors'
-import { EvmWalletClientError } from './evm-wallet-client'
+import { withNearNativeCatalogToken } from '@/core/services/rhea-swap/rhea-swap-near-wrap'
 import {
   getSwapQuoteFailureMessage,
   isSwapQuotePriceMoved,
@@ -115,6 +115,19 @@ function tokenCatalogKey(input: {
   ])
 }
 
+function presentFromCatalog(
+  direction: 'from' | 'cross-chain-to',
+  result: RheaSwapCatalogResult
+): RheaSwapCatalogResult {
+  if (direction !== 'from') return result
+  const tokens = withNearNativeCatalogToken(result.tokens)
+  if (tokens === result.tokens) return result
+  return Object.freeze({
+    tokens: Object.freeze(tokens),
+    failedChainIds: result.failedChainIds
+  })
+}
+
 function unwrap<T>(value: unknown, parse: (input: unknown) => T): T {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new RheaSwapClientError('RHEA Swap returned an invalid response')
@@ -150,7 +163,45 @@ export function createRheaSwapClient(send: RuntimeMessenger) {
         failedChainIds: Object.freeze([])
       })
     }
-    return tokenCatalog.get(tokenCatalogKey(input)) ?? null
+    const key = tokenCatalogKey(input)
+    const cached = tokenCatalog.get(key)
+    if (!cached || cached.expiresAt <= now()) {
+      tokenCatalog.delete(key)
+      return null
+    }
+    return presentFromCatalog(input.direction, cached.value)
+  }
+  const hydrateCachedTokens = (input: {
+    readonly direction: 'from' | 'cross-chain-to'
+    readonly tokenListChainIds: readonly number[]
+  }): Promise<RheaSwapCatalogResult | null> => {
+    const cached = readCachedTokens(input)
+    if (cached) return Promise.resolve(cached)
+    const key = tokenCatalogKey(input)
+    const pending = hydrationRequests.get(key)
+    if (pending) return pending
+    const hydrate = (async () => {
+      const snapshot = await readPersistentCatalog(input)
+      if (!snapshot || snapshot.expiresAt <= now()) return null
+      for (const chainId of input.tokenListChainIds) {
+        const chainInput = { direction: input.direction, tokenListChainIds: [chainId] }
+        const chainKey = tokenCatalogKey(chainInput)
+        const existing = tokenCatalog.get(chainKey)
+        if (existing && existing.expiresAt >= snapshot.expiresAt) continue
+        tokenCatalog.set(chainKey, {
+          value: Object.freeze({
+            tokens: Object.freeze(
+              snapshot.result.tokens.filter(token => token.tokenListChainId === chainId)
+            ),
+            failedChainIds: Object.freeze([])
+          }),
+          expiresAt: snapshot.expiresAt
+        })
+      }
+      return readCachedTokens(input)
+    })().finally(() => hydrationRequests.delete(key))
+    hydrationRequests.set(key, hydrate)
+    return hydrate
   }
   const listTokens = async (
     input: {
@@ -178,7 +229,7 @@ export function createRheaSwapClient(send: RuntimeMessenger) {
         tokenCatalog.delete(oldest)
       }
     }
-    return request
+    return presentFromCatalog(input.direction, request)
   }
 
   const getTokens = (

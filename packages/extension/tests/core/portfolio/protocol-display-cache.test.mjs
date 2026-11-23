@@ -109,27 +109,40 @@ test('hydrates the persisted Swap catalog before a network refresh', async () =>
   }
 })
 
-test('reclaims the retired production RHEA catalog cache and preserves active snapshots', async () => {
-  const now = Date.now()
-  const attempt = { nextAttemptAt: now + 1_000, failures: 0 }
-  const cacheKey = 'swap_token_catalog_cache_v1'
-  const coinIcon = 'https://coin-images.coingecko.com/coins/images/1/large/token.png'
-  const oneClickIcon = 'https://example.test/sol.png'
-  const originalCaches = globalThis.caches
-  const names = new Set(['noir-public-rhea-token-catalog-v1', 'unrelated-cache'])
-  globalThis.caches = { delete: async name => names.delete(name) }
-  const storage = installChromeStorage({
-    'asset-prices:mainnet:active': { quote: 1 },
-    [cacheKey]: {
-      version: 1,
-      fetchedAt: now,
-      tokens: [
-        {
-          ...swapToken(),
-          priceUpdatedAt: new Date(now).toISOString(),
-          icon: 'https://assets.zknoir.com/icons/token.svg',
-          coingeckoId: 'ethereum',
-          coingeckoIcon: coinIcon
+function publicCatalog(chainId = 1) {
+  return {
+    tokens: [
+      {
+        assetId: 'nep141:eth.omft.near',
+        blockchain: chainId === 1 ? 'eth' : 'base',
+        contractAddress: null,
+        decimals: 18,
+        icon: null,
+        price: 2500,
+        priceUpdatedAt: new Date(NOW).toISOString(),
+        symbol: 'ETH',
+        rheaChainId: String(chainId),
+        tokenListChainId: chainId,
+        rheaAddress: '0x0000000000000000000000000000000000000000',
+        isNative: true,
+        sources: ['nearIntents']
+      }
+    ],
+    failedChainIds: []
+  }
+}
+
+function publicCatalogStorage() {
+  const responses = new Map()
+  const names = []
+  return {
+    responses,
+    names,
+    async open(name) {
+      names.push(name)
+      return {
+        async match(key) {
+          return responses.get(key)?.clone()
         },
         {
           ...swapToken('nep141:sol.omft.near'),
@@ -140,6 +153,32 @@ test('reclaims the retired production RHEA catalog cache and preserves active sn
       ],
       iconRefreshState: { 'rhea:eth': attempt, 'coingecko:ethereum': attempt }
     }
+  }
+}
+
+test('shares public RHEA catalogs across callers and Background lifetimes, keeping chain and direction separate', async () => {
+  expect(RHEA_SWAP_TOKEN_CATALOG_TTL_MS).toBe(60 * 60 * 1_000)
+  const storage = publicCatalogStorage()
+  let now = NOW
+  const calls = []
+  const load = async input => {
+    calls.push(input)
+    return publicCatalog(input.tokenListChainIds[0])
+  }
+  const request = { direction: 'from', tokenListChainIds: [1] }
+  const first = new PersistentRheaSwapCatalogCache(load, storage, () => now)
+  const [a, b] = await Promise.all([first.read(request), first.read(request)])
+  expect(a.tokens).toEqual(b.tokens)
+  expect(calls).toHaveLength(1)
+  expect(storage.names.length).toBeGreaterThan(0)
+  expect(storage.names.every(name => name === 'noir-public-rhea-token-catalog-v2')).toBe(true)
+  expect([...storage.responses.keys()]).toEqual([
+    'https://api.rhea.finance/noir-public-catalog/v2/from/1'
+  ])
+  expect((await storage.responses.values().next().value.clone().json()).version).toBe(1)
+  expect(await first.readFresh(request)).toEqual({
+    result: a,
+    expiresAt: NOW + RHEA_SWAP_TOKEN_CATALOG_TTL_MS
   })
   try {
     const cache = new ChromeSwapTokenCatalogCacheRepository()
