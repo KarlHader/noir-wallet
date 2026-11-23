@@ -125,6 +125,15 @@ export function filterActivityItems(input: {
               segment =>
                 segment.target.kind === 'onchain' && ZCASH_CHAIN_IDS.has(segment.target.chainId)
             )))
+    // Shield activity belongs to a separate asset domain, independent of EVM execution mode.
+    const modeMatches =
+      input.accountMode === undefined ||
+      !(chainId?.startsWith('eip155:') || chainId?.startsWith('near:')) ||
+      shieldActivity ||
+      (input.accountMode === 'private'
+        ? item.accountMode === 'private'
+        : item.accountMode !== 'private') ||
+      crossModeMove
     return (
       providerMatches &&
       (!input.confidentialIntentsOnly || hasConfidentialIntentsSegment) &&

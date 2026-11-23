@@ -203,8 +203,8 @@ import {
   EVM_TRANSACTION_MONITOR_ALARM
 } from './evm-transaction-monitor'
 import { createBackgroundEvmPortfolioCoordinator } from './evm-portfolio'
-import { BalanceStore } from '@/store/balance/background'
-import { notifyBalanceChanged } from '@/store/balance/updates'
+import { createBackgroundPortfolioCoordinator } from './portfolio'
+import { ChromeDetectedNearAssetCatalogRepository } from '@/infrastructure/chains/near/near-detected-asset-catalog'
 import { createBackgroundActivityCoordinator } from './activity'
 import {
   discoverZcashTransparentReceipts,
@@ -260,7 +260,9 @@ import {
   type RheaSwapNearCoordinator
 } from './rhea-swap-near'
 import { parseKeyDomainId } from '@/core/keyring/domain'
-import { parseAccountId } from '@/core/accounts/domain'
+import { parseAccountId, type ChainAccount } from '@/core/accounts/domain'
+import { isAssetMarketHistoryRange } from '@/core/prices'
+import { UnsupportedAssetMarketHistoryError } from '@/infrastructure/prices'
 import {
   createBuildFeatureGatedChainRegistry,
   createInitialProductChainRegistry,
@@ -815,15 +817,20 @@ let additionalReceiveTargetsCoordinator!: ReturnType<
 >
 let accountNetworksCoordinator!: ReturnType<typeof createBackgroundAccountNetworksCoordinator>
 
-async function resolvePrivateWithdrawRefundAddress(scope: {
-  readonly walletId: string
-  readonly accountId: string
-}) {
-  if (!confidentialFundingCoordinator) throw new Error('Shield refund account is unavailable')
-  return confidentialFundingCoordinator.resolveShieldAccountAddress({
-    keyDomainId: scope.walletId,
-    accountId: scope.accountId
-  })
+async function readDirectoryNearPrivateExecutionAddress(
+  keyDomainId: string,
+  accountId: string,
+  chainId: string
+): Promise<string | null> {
+  try {
+    const catalog = await accountNetworksCoordinator.readCatalog({ deriveMissingAddresses: true })
+    const address = catalog?.accounts
+      .find(item => item.walletId === keyDomainId && item.accountId === accountId)
+      ?.networks.find(network => network.chainId === chainId)?.privateExecutionAddress
+    return typeof address === 'string' && /^[0-9a-f]{64}$/.test(address) ? address : null
+  } catch {
+    return null
+  }
 }
 
 async function requireCurrentPrivateSwapQuote(
@@ -1566,7 +1573,37 @@ async function reloadMultichainRuntime(
   evmPortfolioConformanceCoordinator = __MULTICHAIN_CONFORMANCE_RPC_ENABLED__
     ? createBackgroundEvmPortfolioCoordinator(activeEvm)
     : null
-  balanceStore.configure(
+  portfolioCoordinator?.dispose()
+  const knownAssetIds = new Set(
+    [
+      ...getBundledInitialProductAssetDefinitions(DEFAULT_NETWORK, customEvmNetworks),
+      ...userAssets.definitions,
+      ...intentsProtocolAssets
+    ].map(asset => `${asset.chainId}/${asset.namespace}:${asset.reference.replace(/_/g, '%5F')}`)
+  )
+  const detectedNearAssets = nearOperationsEnabled
+    ? await new ChromeDetectedNearAssetCatalogRepository(DEFAULT_NETWORK)
+        .list()
+        .then(records =>
+          records.flatMap(record =>
+            knownAssetIds.has(record.assetId)
+              ? []
+              : [
+                  Object.freeze({
+                    chainId: record.chainId,
+                    namespace: 'nep141' as const,
+                    reference: record.contractId,
+                    kind: 'token' as const,
+                    metadata: record.metadata,
+                    source: 'discovered' as const,
+                    verification: 'unverified' as const
+                  })
+                ]
+          )
+        )
+        .catch(() => [])
+    : []
+  portfolioCoordinator = createBackgroundPortfolioCoordinator(
     catalog,
     customEvmNetworks,
     userAssets.definitions,
@@ -1576,31 +1613,32 @@ async function reloadMultichainRuntime(
   activityCoordinator = createBackgroundActivityCoordinator(
     bitcoinRpcUrl,
     settings,
-    (scope, chainId, mode) =>
-      activityNotifications.historyRead({ ...scope, network: DEFAULT_NETWORK }, chainId, mode),
-    async scope => {
-      await rehydrateWalletStore()
-      const network = DEFAULT_NETWORK
-      const zcashChainId = getZcashChainId(network)
-      const account = useWalletStore.getState().getAccount(scope.keyDomainId, scope.accountId)
-      if (
-        account &&
-        isAccountChainEnabled(account, network, 'zcash', zcashChainId) &&
-        (await discoverZcashTransparentReceipts(network, scope.keyDomainId, account))
-      ) {
-        activityNotifications.historyRead({ ...scope, network }, zcashChainId)
-      }
+    {
+      detectedAssets: detectedNearAssets,
+      resolvePrivateExecutionAddress: (chainAccount: ChainAccount) =>
+        readDirectoryNearPrivateExecutionAddress(
+          chainAccount.scope.keyDomainId,
+          chainAccount.scope.accountId,
+          chainAccount.scope.chainId
+        )
     },
-    () => {
-      if (!networkRestartRequired) {
-        void chrome.runtime.sendMessage({ type: 'TRANSACTION_STATUS_UPDATED' }).catch(() => {})
+    async (model, refresh) => {
+      try {
+        return (await confidentialFundingCoordinator?.enrichPortfolio(model, refresh)) ?? model
+      } catch (error) {
+        logger.warn('Confidential balance projection failed', undefined, undefined, error)
+        return model
       }
     }
   )
-  additionalReceiveTargetsCoordinator = createBackgroundAdditionalReceiveTargetsCoordinator(
-    customEvmNetworks,
-    () => balanceStore.readBitcoinAddressBalances()
+  activityCoordinator = createBackgroundActivityCoordinator(
+    bitcoinRpcUrl,
+    settings,
+    (scope, chainId) =>
+      readDirectoryNearPrivateExecutionAddress(scope.keyDomainId, scope.accountId, chainId)
   )
+  additionalReceiveTargetsCoordinator =
+    createBackgroundAdditionalReceiveTargetsCoordinator(customEvmNetworks)
   accountNetworksCoordinator = createBackgroundAccountNetworksCoordinator(
     customEvmNetworks,
     networkSwitchBitcoinDerivation,
