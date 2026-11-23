@@ -1,9 +1,20 @@
 import Big from 'big.js'
 import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import type { PortfolioAssetView, PortfolioReadModel } from '@/core/portfolio'
-import { findAssetPrice, type AssetPriceReadModel } from '@/core/prices'
-import { isBundledWalletAsset } from '@/core/prices/bundled-market-assets'
-import { summarizeNearConfidentialHoldings } from './near-confidential-holdings'
+import {
+  ASSET_PRICE_FRESH_MS,
+  ASSET_PRICE_QUOTE_SOURCES,
+  ASSET_PRICE_SOURCE,
+  findAssetPrice,
+  type AssetPriceReadModel,
+  type AssetPriceQuote
+} from '@/core/prices'
+import {
+  embeddedConfidentialRaw,
+  portfolioUsesIndependentConfidentialValuation
+} from '@/core/portfolio/domain-balance-policy'
+import { isBundledWalletAsset } from '@/popup/services/token-display-policy'
+import { summarizeNearConfidentialHoldings } from '@/popup/services/near-confidential-holdings'
 
 export const LOW_VALUE_USD_THRESHOLD = new Big('0.1')
 
@@ -73,16 +84,9 @@ export function summarizePortfolioFiat(
   let pricedAssetCount = 0
   let missingAssetCount = 0
   let staleAssetCount = 0
-  const independentConfidential =
-    portfolio.confidential !== undefined ||
-    portfolio.chains?.some(
-      chain => chain.chain.family === 'evm' && chain.chain.network?.kind === 'mainnet'
-    ) === true
+  const independentConfidential = portfolioUsesIndependentConfidentialValuation(portfolio)
   for (const asset of portfolio.assets) {
-    const embeddedConfidential =
-      independentConfidential && asset.asset.chainId.startsWith('eip155:')
-        ? BigInt(asset.balance.confidentialRaw ?? '0')
-        : 0n
+    const embeddedConfidential = embeddedConfidentialRaw(asset, independentConfidential)
     const onchainRaw = BigInt(asset.balance.totalRaw) - embeddedConfidential
     if (onchainRaw < 0n) {
       missingAssetCount += 1
