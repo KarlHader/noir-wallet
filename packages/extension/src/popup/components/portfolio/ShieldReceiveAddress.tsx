@@ -453,7 +453,7 @@ export function ShieldReceiveAddress({
               {currentRecord ? (
                 <TokenIcon
                   assetId={currentRecord.source.assetId}
-                  symbol={formatSymbol(symbol)}
+                  symbol={formatShieldSymbol(symbol)}
                   icon={asset ? resolveSwapTokenIconUrl(asset.token) : undefined}
                   blockchain={sourceChain ? chainIcon(sourceChain) : undefined}
                   size={40}

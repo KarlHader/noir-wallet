@@ -336,13 +336,15 @@ export function resolvePrivateBalanceTransferSource(input: {
         availableRaw: input.mainBalanceRaw,
         sender: input.mainAddress,
         recipient: input.privateAddress,
-        executionMode: 'main' as const
+        executionMode: 'main' as const,
+        sourceLabel: 'Public' as const
       }
     : {
         availableRaw: input.privateBalanceRaw,
         sender: input.privateAddress,
         recipient: input.mainAddress,
-        executionMode: 'private' as const
+        executionMode: 'private' as const,
+        sourceLabel: 'Incognito' as const
       }
 }
 

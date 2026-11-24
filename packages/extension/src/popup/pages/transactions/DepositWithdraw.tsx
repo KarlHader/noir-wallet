@@ -921,7 +921,12 @@ function DepositWithdrawForm({
       ...publicAssets,
       ...fallbackAssets
         .filter(
-          item => moveChainIds.includes(item.chain.chain.id) && !existing.has(item.asset.asset.id)
+          item =>
+            (moveChainIds.includes(item.chain.chain.id) ||
+              (fixedDirection === 'unshield' &&
+                item.chain.chain.id === getZcashChainId(currentNetwork) &&
+                eligibleChainIds.length > 0)) &&
+            !existing.has(item.asset.asset.id)
         )
         .map(({ asset, chain }) => ({ asset, chain }))
     ]
@@ -932,7 +937,9 @@ function DepositWithdrawForm({
     eligibleChainIds,
     nearMoveChainIds,
     moveChainIds,
-    shieldEntry
+    shieldEntry,
+    fixedDirection,
+    currentNetwork
   ])
   const defaultAssetId = useMemo(
     () =>
@@ -1349,7 +1356,13 @@ function DepositWithdrawForm({
   const mainAddress =
     accountNetwork?.addresses.find(address => address.preferredForReceive)?.value ?? ''
   const privateAddress = accountNetwork?.privateExecutionAddress ?? ''
-  const eligible = Boolean(selected && moveChainIds.includes(selected.chain.chain.id))
+  const fixedNearZecWithdraw = Boolean(
+    fixedNearZecAsset && fixedZec && fixedProvider === 'near-confidential'
+  )
+  const eligible = Boolean(
+    selected &&
+    (moveChainIds.includes(selected.chain.chain.id) || (fixedNearZecWithdraw && canLoadShield))
+  )
   const direction: PrivateBalanceTransferDirection =
     from === 'private' ? 'private-to-main' : 'main-to-private'
   const publicRaw = selected ? getTransferDomainBalanceRaw(selected.asset, 'public') : null
@@ -1423,6 +1436,7 @@ function DepositWithdrawForm({
     !externalReceive &&
     isShieldTransferRoute(from, to) &&
     (selected?.chain.chain.family === 'evm' ||
+      fixedNearZecWithdraw ||
       (selected?.chain.chain.family === 'near' &&
         nearMoveChainIds.includes(selected.chain.chain.id) &&
         selected.asset.asset.id === NEAR_CONFIDENTIAL_CHAIN_ASSET_ID))
@@ -1453,25 +1467,36 @@ function DepositWithdrawForm({
     !shieldPair || (from === 'shield' ? shieldConnection === 'connected' : canLoadShield)
   const managedAsset = useMemo(
     () =>
-      selected
-        ? (resolveShieldManagedAsset(
-            selected.asset,
-            managedAssets,
-            catalogTokens,
-            currentNetwork
-          ) ??
-          (nearPublicPrivate && !receiveEntry
-            ? nearWrappedClusterAsset(
-                {
-                  id: selected.asset.asset.id,
-                  chainId: selected.asset.asset.chainId,
-                  decimals: selected.asset.metadata.decimals
-                },
-                catalogTokens
-              )
-            : null))
-        : null,
-    [selected?.asset, managedAssets, catalogTokens, currentNetwork, nearPublicPrivate, receiveEntry]
+      fixedNearZecWithdraw
+        ? (fixedNearZecAsset?.managed ?? null)
+        : selected
+          ? (resolveShieldManagedAsset(
+              selected.asset,
+              managedAssets,
+              catalogTokens,
+              currentNetwork
+            ) ??
+            (nearPublicPrivate && !receiveEntry
+              ? nearWrappedClusterAsset(
+                  {
+                    id: selected.asset.asset.id,
+                    chainId: selected.asset.asset.chainId,
+                    decimals: selected.asset.metadata.decimals
+                  },
+                  catalogTokens
+                )
+              : null))
+          : null,
+    [
+      fixedNearZecWithdraw,
+      fixedNearZecAsset,
+      selected?.asset,
+      managedAssets,
+      catalogTokens,
+      currentNetwork,
+      nearPublicPrivate,
+      receiveEntry
+    ]
   )
   const { available: receiveProviders, selected: receiveProvider } = resolveShieldReceiveProvider({
     nativeZec: receiveZec,
@@ -3097,29 +3122,6 @@ function DepositWithdrawForm({
                 No transferable assets
               </p>
             )}
-            {loadState === 'error' && !portfolio ? (
-              <TransactionNotice
-                className="mt-2"
-                message="Assets could not be loaded."
-                onRetry={() => void refreshPortfolio(true, { forceDiscovery: true })}
-              />
-            ) : shieldPair && shieldConnection === 'required' && !shieldConnecting ? (
-              <TransactionNotice
-                className="mt-2"
-                message={shieldError ?? 'Shield balance unavailable.'}
-                onRetry={() => void refreshShield(shieldNeedsAuthorization)}
-              />
-            ) : transferError ? (
-              <TransactionNotice className="mt-2" message={transferError} tone="warning" />
-            ) : shieldError && !activeShieldReview && shieldConnection !== 'required' ? (
-              <TransactionNotice className="mt-2" message={shieldError} />
-            ) : showGenericEstimateError ? (
-              <TransactionNotice
-                className="mt-2"
-                message="Transfer estimate unavailable."
-                onRetry={() => setRetry(value => value + 1)}
-              />
-            ) : null}
             {(selected?.chain.chain.family === 'evm' || nearPublicPrivate) &&
               clusterPair &&
               (clusterAvailable || methodAvailable) && (

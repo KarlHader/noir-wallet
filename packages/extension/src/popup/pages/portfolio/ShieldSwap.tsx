@@ -1159,11 +1159,17 @@ function ShieldSwapForm({
                         {
                           label: 'Fee',
                           content: (
-                            <AmountDisplay
-                              value={feeAmount}
-                              symbol={formatShieldSymbol(prepared.to.asset.metadata.symbol)}
-                              profile="fee"
-                            />
+                            <>
+                              {feePercent > 0 && `${feePercent}%`}
+                              {feePercent > 0 && feeAmount !== null && ' + '}
+                              {feeAmount !== null && (
+                                <AmountDisplay
+                                  value={feeAmount}
+                                  symbol={formatShieldSymbol(prepared.to.asset.metadata.symbol)}
+                                  profile="fee"
+                                />
+                              )}
+                            </>
                           )
                         }
                       ]
@@ -1193,7 +1199,7 @@ function ShieldSwapForm({
                 changes={reviewDescription.changes}
                 output={{
                   decimals: prepared.to.asset.metadata.decimals,
-                  symbol: formatSymbol(prepared.to.asset.metadata.symbol)
+                  symbol: formatShieldSymbol(prepared.to.asset.metadata.symbol)
                 }}
               />
             ) : undefined

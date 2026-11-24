@@ -869,10 +869,11 @@ export class ConfidentialFundingApi {
     }
     const normalized = normalizeNearConfidentialQuote(input)
     const nearSource = isNearChainConfidentialProtocolAsset(normalized.originAsset)
-    const appFees =
-      isWithdrawal || isInternalSwap || isConfidentialAccountTransfer
-        ? await this.getConfidentialAppFees()
-        : undefined
+    const appFees = isPublicTransfer
+      ? NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES
+      : !isDeposit && input.referral === NOIR_SWAP_REFERRAL
+        ? NOIR_SWAP_APP_FEES
+        : []
     const request = {
       dry: input.dry,
       swapType: 'EXACT_INPUT',
@@ -892,30 +893,14 @@ export class ConfidentialFundingApi {
       ...(appFees ? { appFees } : {}),
       confidentiality: 'basic'
     }
-    let providerFees: readonly ConfidentialAppFee[] = []
-    if (appFees || isDeposit) {
-      const baseline = parseQuote(
-        await requestJson(this.oneClickUrl('/quote'), {
-          method: 'POST',
-          body: JSON.stringify({ ...request, dry: true, appFees: undefined })
-        })
-      )
-      assertConfidentialQuoteBinding(baseline, normalized)
-      if (
-        Object.entries(request).some(
-          ([key, value]) =>
-            key !== 'appFees' && baseline.quoteRequest[key] !== (key === 'dry' ? true : value)
-        )
-      ) {
-        throw new Error('Confidential provider fee quote is invalid')
-      }
-      providerFees = readConfidentialQuoteAppFees(baseline)
-      if (
-        providerFees.length > 1 ||
-        providerFees.some(fee => fee.fee > MAX_CONFIDENTIAL_PROVIDER_FEE_BPS)
-      ) {
-        throw new Error('Confidential provider fee quote is invalid')
-      }
+    const { quote: baseline, fees: providerFees } = await this.quoteProviderFees(request, signal)
+    assertConfidentialQuoteBinding(baseline, normalized)
+    if (nearSource && baseline.quote.depositMemo) {
+      throw new Error('NEAR Shield quote must not include a memo')
+    }
+    if (input.dry && appFees.length === 0) return baseline
+    if (appFees.some(appFee => providerFees.some(fee => fee.recipient === appFee.recipient))) {
+      throw new Error('Confidential provider fee quote already includes the wallet fee recipient')
     }
     const value = await requestJson(this.oneClickUrl('/quote'), {
       method: 'POST',
@@ -959,6 +944,7 @@ export class ConfidentialFundingApi {
     if (nearSource && quote.quote.depositMemo) {
       throw new Error('NEAR Shield quote must not include a memo')
     }
+    if (isPublicTransfer) assertConfidentialQuoteBinding(quote, normalized)
     return quote
   }
 
@@ -984,7 +970,7 @@ export class ConfidentialFundingApi {
       originAsset: normalized.originAsset,
       depositType: 'ORIGIN_CHAIN',
       destinationAsset: input.originAsset,
-      amount: '1',
+      amount: input.quoteAmountRaw ?? '1',
       refundTo: normalized.refundTo ?? input.refundTo,
       refundType: 'ORIGIN_CHAIN',
       recipient: normalized.recipient,
@@ -1006,6 +992,40 @@ export class ConfidentialFundingApi {
       recipientType: 'CONFIDENTIAL_INTENTS',
       slippageBps: 0
     })
+    if (nearSource && quote.quote.depositMemo) {
+      throw new Error('NEAR Shield quote must not include a memo')
+    }
+    let amountRaw: string
+    try {
+      const quote = parseQuote(
+        await requestJson(this.oneClickUrl('/quote'), {
+          method: 'POST',
+          body: JSON.stringify(request)
+        })
+      )
+      assertFlexibleExternalDepositQuoteBinding(quote, binding, Date.now(), request.dry)
+      if (nearSource && quote.quote.depositMemo) {
+        throw new Error('NEAR Shield quote must not include a memo')
+      }
+      if (!request.dry) return quote
+      amountRaw = quote.quote.minAmountIn!
+    } catch (error) {
+      const minimum =
+        error instanceof ConfidentialFundingApiError && error.status === 400
+          ? error.message.match(
+              /amount is too low for bridge,?\s*try at least ([1-9][0-9]*)\b/i
+            )?.[1]
+          : undefined
+      if (!minimum || minimum.length > 78 || BigInt(minimum) <= BigInt(request.amount)) throw error
+      amountRaw = minimum
+    }
+    const quote = parseQuote(
+      await requestJson(this.oneClickUrl('/quote'), {
+        method: 'POST',
+        body: JSON.stringify({ ...request, dry: false, amount: amountRaw })
+      })
+    )
+    assertFlexibleExternalDepositQuoteBinding(quote, { ...binding, amountRaw })
     if (nearSource && quote.quote.depositMemo) {
       throw new Error('NEAR Shield quote must not include a memo')
     }
