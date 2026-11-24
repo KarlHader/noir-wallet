@@ -1,5 +1,5 @@
 import Big from '@/lib/big'
-import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
+import { formatBaseUnitDecimalAmount, formatFiatAmount } from '@/lib/number-format'
 import type { PortfolioAssetView, PortfolioChainView, PortfolioReadModel } from '@/core/portfolio'
 import { findAssetPrice, type AssetPriceReadModel } from '@/core/prices'
 import {
@@ -12,6 +12,7 @@ import {
   selectDomainBalanceRaw,
   type PortfolioDomain
 } from '@/core/portfolio/domain-balance-policy'
+import { withConfidentialAssetPrices } from './portfolio-prices'
 import {
   summarizeNearConfidentialHoldings,
   type NearConfidentialSummary
@@ -228,6 +229,7 @@ export function summarizeAssetDomainsUsd(
   model: PortfolioReadModel,
   prices: AssetPriceReadModel | null
 ): AssetDomainFiatSummary {
+  const onchainPrices = withConfidentialAssetPrices(model, prices)
   const independentConfidential = portfolioUsesIndependentConfidentialValuation(model)
   const sums = { public: new Big(0), shield: new Big(0), private: new Big(0) }
   const unknown = { public: false, shield: false, private: false }

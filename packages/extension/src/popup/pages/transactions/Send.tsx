@@ -63,7 +63,6 @@ import { offerSaveRecipient } from '@/popup/services/save-recipient-prompt'
 import {
   buildSendAssetSelectionModel,
   resolveSendAssetSelection,
-  sortSendNetworks,
   type SendAsset
 } from '@/popup/services/send-asset-order'
 import { isSelectableChainFamily } from '@/popup/services/chain-selection-availability'

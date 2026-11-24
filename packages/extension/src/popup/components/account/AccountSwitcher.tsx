@@ -236,12 +236,23 @@ function AccountAddressPopover({
   const canToggleAddressMode =
     Boolean(evmAddresses.privateAddress) || hasNearIncognitoAddress(account.networks, keySource)
   const addressMode = canToggleAddressMode ? (selectedAddressMode ?? defaultEvmMode) : 'public'
+  const network = useWalletStore(state => state.currentNetwork)
+  const incognitoSetup = useIncognitoSetup(
+    network,
+    account.walletId,
+    account.accountId,
+    addressMode === 'private' && Boolean(evmAddresses.privateAddress)
+  )
   const otherAddresses = otherChainPreviews(account.networks, addressMode, keySource)
   const zcashAddresses = [...(zcash?.addresses ?? [])].sort(
     (left, right) => Number(left.privacy === 'shielded') - Number(right.privacy === 'shielded')
   )
   const evmAddress =
-    addressMode === 'private' ? evmAddresses.privateAddress : evmAddresses.mainAddress
+    addressMode === 'public'
+      ? evmAddresses.mainAddress
+      : incognitoSetup.status === 'complete'
+        ? evmAddresses.privateAddress
+        : undefined
   const showEvmRow =
     evm.length > 0 && (addressMode === 'public' || Boolean(evmAddresses.privateAddress))
   const showOtherChainsHeader = evm.length > 0 || canToggleAddressMode
@@ -366,9 +377,34 @@ function AccountAddressPopover({
                 <br />
                 &amp; EVM
               </span>
-              <span className="whitespace-nowrap font-mono text-xs leading-[18px] text-muted @max-[240px]:col-start-2 @max-[240px]:row-start-2">
-                {evmAddress ? formatSortAddress(evmAddress) : '—'}
-              </span>
+              {(evmAddress || addressMode === 'public') && (
+                <span className="whitespace-nowrap font-mono text-xs leading-[18px] text-muted @max-[240px]:col-start-2 @max-[240px]:row-start-2">
+                  {evmAddress ? formatSortAddress(evmAddress) : '—'}
+                </span>
+              )}
+              {addressMode === 'private' && incognitoSetup.status !== 'complete' && (
+                <div className="col-span-2 col-start-3 row-start-1 justify-self-end @max-[240px]:col-start-2 @max-[240px]:row-start-2">
+                  {incognitoSetup.status === 'available' && (
+                    <IncognitoSetupButton
+                      complete={incognitoSetup.complete}
+                      onOpen={onSetupOpen}
+                      className="px-2 text-xs"
+                    />
+                  )}
+                  {incognitoSetup.status === 'loading' && (
+                    <Skeleton className="h-7 w-20" aria-label="Loading Incognito setup" />
+                  )}
+                  {incognitoSetup.status === 'error' && (
+                    <button
+                      type="button"
+                      className="text-xs text-primary"
+                      onClick={incognitoSetup.retry}
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
               {evmAddress && (
                 <button
                   type="button"

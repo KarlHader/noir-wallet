@@ -42,6 +42,7 @@ import {
   nearConfidentialPortfolioAssetId
 } from '@/core/chains/near/near-portfolio-assets'
 import { getTransferDomainBalanceRaw, type TransferDomain } from './private-balance-transfer'
+import type { TokenPickerBalance } from './token-selector-visibility'
 import { getCrossChainSendAssetGroup } from './cross-chain-send-assets'
 import { formatIntentsConfirmationTime } from './confirmation-time-format'
 import type { AccountNetworksView } from './account-networks-client'

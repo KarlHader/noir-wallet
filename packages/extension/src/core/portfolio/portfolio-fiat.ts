@@ -84,6 +84,7 @@ export function summarizePortfolioFiat(
   let pricedAssetCount = 0
   let missingAssetCount = 0
   let staleAssetCount = 0
+  const onchainPrices = withConfidentialAssetPrices(portfolio, prices)
   const independentConfidential = portfolioUsesIndependentConfidentialValuation(portfolio)
   for (const asset of portfolio.assets) {
     const embeddedConfidential = embeddedConfidentialRaw(asset, independentConfidential)

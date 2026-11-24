@@ -1786,6 +1786,87 @@ test.describe('confidential funding safety rules', () => {
     }
   })
 
+  test('binds Cluster quotes to the application fees required by batch submission', async () => {
+    const originalFetch = globalThis.fetch
+    const observedFee = { recipient: 'cross_confidential.near', fee: 50 }
+    let providerFee
+    const requests = []
+    globalThis.fetch = async (url, init) => {
+      expect(url).toBe('https://example.test/1click/quote')
+      const request = JSON.parse(init.body)
+      requests.push(request)
+      const echoed = [
+        ...(request.appFees ?? []),
+        ...(providerFee &&
+        !(request.appFees ?? []).some(fee => fee.recipient === providerFee.recipient)
+          ? [providerFee]
+          : [])
+      ]
+      return Response.json({
+        correlationId: 'withdraw-fee',
+        quoteRequest: {
+          ...request,
+          ...(echoed.length > 0 ? { appFees: echoed } : {})
+        },
+        quote: {
+          amountIn: request.amount,
+          amountOut: echoed.length > 0 ? String(BigInt(request.amount) - 1n) : request.amount,
+          deadline: request.deadline
+        }
+      })
+    }
+    try {
+      const api = new ConfidentialFundingApi(apiConfig, 'https://near.example.test', '')
+      const withdrawal = {
+        referral: 'noir_send',
+        originAsset: 'nep141:eth.omft.near',
+        destinationAsset: 'nep141:eth.omft.near',
+        amountRaw: '1000000',
+        signerId: '0x1111111111111111111111111111111111111111',
+        recipient: '0x2222222222222222222222222222222222222222',
+        depositType: 'CONFIDENTIAL_INTENTS',
+        refundType: 'CONFIDENTIAL_INTENTS',
+        recipientType: 'DESTINATION_CHAIN',
+        slippageBps: 50,
+        dry: false
+      }
+      for (const dry of [true, false]) {
+        requests.length = 0
+        const quote = await api.quote({ ...withdrawal, dry })
+        expect(requests.map(request => [request.dry, request.appFees])).toEqual([
+          [true, undefined],
+          [dry, [observedFee]]
+        ])
+        expect(quote.quoteRequest.appFees).toEqual([observedFee])
+        expect(BigInt(quote.quote.amountOut) < BigInt(quote.quote.amountIn)).toBe(true)
+      }
+
+      providerFee = observedFee
+      for (const dry of [true, false]) {
+        requests.length = 0
+        const quote = await api.quote({ ...withdrawal, dry })
+        expect(requests.every(request => request.appFees === undefined)).toBe(true)
+        expect(quote.quoteRequest.appFees).toEqual([observedFee])
+        expect(requests).toHaveLength(dry ? 1 : 2)
+      }
+
+      providerFee = undefined
+      requests.length = 0
+      const deposit = await api.quote({
+        ...withdrawal,
+        referral: 'noir_receive',
+        depositType: 'ORIGIN_CHAIN',
+        refundType: 'ORIGIN_CHAIN',
+        recipientType: 'CONFIDENTIAL_INTENTS',
+        dry: false
+      })
+      expect(requests.every(request => request.appFees === undefined)).toBe(true)
+      expect(deposit.quoteRequest.appFees).toBeUndefined()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   test('binds an external confidential deposit to the automatic 1Click fee', async () => {
     const originalFetch = globalThis.fetch
     const requests = []

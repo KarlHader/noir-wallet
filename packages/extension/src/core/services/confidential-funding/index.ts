@@ -36,6 +36,7 @@ export {
   createConfidentialFundingGraph,
   getConfidentialFundingPlanId,
   isLegacyShieldWithdrawActivityGraph,
+  isLegacyUnifiedZecMoveActivityGraph,
   projectConfidentialAppFeeRejection,
   projectLegacyShieldWithdrawActivityGraph,
   projectLegacyUnifiedZecSwapActivityGraph,

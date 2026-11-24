@@ -958,40 +958,60 @@ export class ConfidentialFundingApi {
             )
           )
         )
-      : isOnchainTransfer || isPrivateWithdrawal
-        ? []
-        : isInternalSwap
-          ? NOIR_SWAP_APP_FEES
-          : NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES
+      : walletAppFees
+    // Successful confidential withdrawals settle this provider fee. Request it only
+    // when the dry quote omitted every app fee, so it is never stacked to 100 bps.
+    const acceptObservedWithdrawFee =
+      !isClusterWithdrawal &&
+      isWithdrawal &&
+      input.referral === NOIR_SEND_REFERRAL &&
+      walletAppFees.length === 0
     let providerFees: readonly IntentsAppFee[] = []
+    let quotedAppFees = appFees
     if (!isClusterWithdrawal) {
-      const baseline = await this.quoteProviderFees(request, signal)
-      assertConfidentialQuoteBinding(baseline.quote, input)
-      if (input.dry && appFees.length === 0) return baseline.quote
-      providerFees = baseline.fees
+      const { quote: baseline, fees } = await this.quoteProviderFees(
+        request,
+        signal,
+        acceptObservedWithdrawFee
+      )
+      assertConfidentialQuoteBinding(baseline, normalized)
+      if (nearSource && baseline.quote.depositMemo) {
+        throw new Error('NEAR Shield quote must not include a memo')
+      }
+      providerFees = fees
+      quotedAppFees =
+        acceptObservedWithdrawFee && providerFees.length === 0
+          ? [CONFIDENTIAL_WITHDRAW_PROVIDER_APP_FEE]
+          : walletAppFees
+      if (input.dry && quotedAppFees.length === 0) return baseline
+      if (
+        quotedAppFees.some(appFee => providerFees.some(fee => fee.recipient === appFee.recipient))
+      ) {
+        throw new Error('Confidential provider fee quote already includes the wallet fee recipient')
+      }
     }
-    const viewer = input.dry
-      ? null
-      : input.refundType === 'CONFIDENTIAL_INTENTS'
-        ? ({ chainFamily: 'evm', walletAddress: input.signerId, signingMode: 'public' } as const)
-        : input.viewer
-    const quote = await this.requestQuoteWithFees(request, appFees, providerFees, {
-      viewer,
-      signal
+    const value = await requestJson(this.oneClickUrl('/quote'), {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({
+        ...request,
+        ...(quotedAppFees.length > 0 ? { appFees: quotedAppFees } : {})
+      })
     })
     if (Object.entries(request).some(([key, value]) => quote.quoteRequest[key] !== value)) {
       throw new Error('Confidential quote does not match the requested funding route')
     }
-    assertQuoteAppFees(quote, appFees, providerFees)
+    assertQuoteAppFees(quote, quotedAppFees, providerFees)
     if (nearSource && quote.quote.depositMemo) {
       throw new Error('NEAR Shield quote must not include a memo')
     }
-    if (isPublicTransfer) assertConfidentialQuoteBinding(quote, normalized)
+    if (isPublicTransfer || isClusterWithdrawal) assertConfidentialQuoteBinding(quote, normalized)
     return quote
   }
 
   async quoteFlexibleDeposit(input: {
     readonly originAsset: string
+    readonly quoteAmountRaw?: string
     readonly signerId: string
     readonly refundTo: string
     readonly slippageBps: number
@@ -1006,7 +1026,7 @@ export class ConfidentialFundingApi {
     })
     const nearSource = isNearChainConfidentialProtocolAsset(normalized.originAsset)
     const request = {
-      dry: true,
+      dry: input.quoteAmountRaw === undefined,
       swapType: 'FLEX_INPUT',
       slippageTolerance: input.slippageBps,
       originAsset: normalized.originAsset,
@@ -1050,7 +1070,7 @@ export class ConfidentialFundingApi {
         throw new Error('NEAR Shield quote must not include a memo')
       }
       if (!request.dry) return quote
-      amountRaw = quote.quote.minAmountIn!
+      minimumInputRaw = quote.quote.minAmountIn!
     } catch (error) {
       const minimum =
         error instanceof ConfidentialFundingApiError && error.status === 400
@@ -1061,6 +1081,10 @@ export class ConfidentialFundingApi {
       if (!minimum || minimum.length > 78 || BigInt(minimum) <= BigInt(request.amount)) throw error
       amountRaw = minimum
     }
+    if (minimumInputRaw.length > 78) throw new Error('Confidential minimum input is invalid')
+    const minimum = BigInt(minimumInputRaw)
+    const amountRaw = request.dry ? (minimum + (minimum + 9n) / 10n).toString() : minimumInputRaw
+    if (amountRaw.length > 78) throw new Error('Confidential input amount is invalid')
     const quote = parseQuote(
       await requestJson(this.oneClickUrl('/quote'), {
         method: 'POST',

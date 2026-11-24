@@ -79,12 +79,6 @@ export function buildManagedNearTokens(
   ])
 }
 
-interface ManagedTokenNetwork {
-  readonly chainId: string
-  readonly iconChain: string
-  readonly usdcContract?: string
-}
-
 const TOKEN_ORDER = ['USDC', 'USDT'] as const
 
 export function buildManagedTokenRows(input: {
@@ -126,7 +120,24 @@ export function buildManagedTokenRows(input: {
       metadata: asset.metadata,
       source: asset.source,
       registered: true
-    }))
+    })),
+    ...input.networks.flatMap(network =>
+      getEvmAssetDefinitions(network).flatMap(asset => {
+        if (asset.namespace !== 'erc20') return []
+        const reference = asset.reference.toLowerCase()
+        return [
+          {
+            assetId: `${asset.chainId}/${asset.namespace}:${reference}`,
+            chainId: asset.chainId,
+            reference,
+            blockchain: network.iconChain,
+            metadata: asset.metadata,
+            source: 'bundled' as const,
+            registered: true
+          }
+        ]
+      })
+    )
   ]
   const localById = new Map(local.map(asset => [asset.assetId, asset]))
   const rows: ManagedTokenRow[] = input.catalogAssets

@@ -2,6 +2,7 @@ import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import {
   hasExternalShieldDepositFunding,
   isLegacyShieldWithdrawActivityGraph,
+  isLegacyUnifiedZecMoveActivityGraph,
   projectConfidentialAppFeeRejection,
   projectExternalShieldDepositActivityGraph,
   projectLegacyShieldWithdrawActivityGraph,
@@ -680,7 +681,11 @@ export function createBackgroundActivityCoordinator(
           privateItems = fallbackItems.filter(item => item.accountMode === 'private')
         }
       }
-      return mergeBoundedActivityItems(fallbackItems, [...mainItems, ...privateItems])
+      return mergeActivityHistoryItems(
+        fallbackItems,
+        [...mainItems, ...privateItems],
+        ACTIVITY_HISTORY_CACHE_ITEM_LIMIT
+      )
     } catch (error) {
       logger.warn(
         `NEAR activity refresh failed: ${formatLogError(error)}`,
@@ -886,6 +891,7 @@ export function createBackgroundActivityCoordinator(
         graph =>
           (graph.root.status === 'final' && graph.root.intent?.shield?.operation === 'deposit') ||
           (graph.root.status === 'failed' && graph.root.intent?.shield !== undefined) ||
+          isLegacyUnifiedZecMoveActivityGraph(graph) ||
           (privateExecutionAddresses.length > 0 && isLegacyShieldWithdrawActivityGraph(graph))
       )
       .map(graph => graph.root.id)
@@ -918,6 +924,10 @@ export function createBackgroundActivityCoordinator(
         continue
       }
       const plan = fundingPlans.get(graph.root.id)
+      if (isLegacyUnifiedZecMoveActivityGraph(graph)) {
+        projectedGraphs.push(projectLegacyUnifiedZecSwapActivityGraph(graph, plan, DEFAULT_NETWORK))
+        continue
+      }
       const routed =
         graph.root.intent?.shield?.operation === 'deposit'
           ? projectShieldDepositSettlement(graph, plan, DEFAULT_NETWORK)

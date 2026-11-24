@@ -16,6 +16,7 @@ import {
   projectExternalDepositResult
 } from '@/lib/analytics/operations'
 import {
+  externalShieldQuoteAmountRaw,
   hasExternalShieldDepositFunding,
   isExternalShieldDepositExpired,
   shouldAutoRefreshExternalShieldDeposit,
@@ -1301,6 +1302,7 @@ export class ConfidentialFundingCoordinator {
     const quote = minimumMode
       ? await this.options.api.quoteFlexibleDeposit({
           originAsset: input.source.protocolAssetId,
+          quoteAmountRaw: externalShieldQuoteAmountRaw(asset.metadata.decimals, token?.price),
           signerId: identity.address,
           refundTo: refundAddress,
           slippageBps
@@ -4649,8 +4651,27 @@ export class ConfidentialFundingCoordinator {
     try {
       return await attempt(CONFIDENTIAL_WITHDRAW_DEFAULT_COUNT)
     } catch (error) {
-      if (!minimumAmountError(error) && !quotedFeeTooSmall(error)) throw error
-      return attempt(2)
+      if (quotedFeeTooSmall(error)) return attempt(2)
+      if (!minimumAmountError(error)) throw error
+      try {
+        return await attempt(CONFIDENTIAL_WITHDRAW_MIN_COUNT)
+      } catch (fallbackError) {
+        if (minimumAmountError(fallbackError)) {
+          const match = /amount is too low for bridge,?\s*try at least ([0-9]+)/i.exec(
+            fallbackError.message
+          )
+          if (match?.[1]) {
+            const minimum = BigInt(match[1]) * BigInt(CONFIDENTIAL_WITHDRAW_MIN_COUNT)
+            throw new ConfidentialFundingApiError(
+              `Amount is too low for bridge, try at least ${minimum}`,
+              fallbackError.status,
+              fallbackError.ambiguous,
+              fallbackError.businessCode
+            )
+          }
+        }
+        throw fallbackError
+      }
     }
   }
 

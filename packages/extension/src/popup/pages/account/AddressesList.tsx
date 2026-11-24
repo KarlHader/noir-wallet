@@ -488,13 +488,31 @@ export function AddressesList({
     searchParams.get('walletId') ?? (receive ? (receiveAccount?.walletId ?? currentWalletId) : null)
   const accountId =
     searchParams.get('accountId') ??
-    (receive ? (receiveAccount?.accountId ?? currentAccountId) : null)
+    (receive ? (receiveAccount?.accountId ?? activeAccountId) : null)
   const requestedIncognito =
     searchParams.get('mode') === 'incognito' || searchParams.get('mode') === 'private'
-  const currentShieldedAddress = useWalletStore(state =>
-    walletId && accountId
-      ? state.getAccount(walletId, accountId)?.networkAddresses?.[DEFAULT_NETWORK]?.shielded
-      : undefined
+
+  if (!walletId || !accountId) {
+    return (
+      <div className="page-container">
+        <PageHeader title="Address" showBack />
+        <div className="flex flex-1 items-center justify-center px-5">
+          <p className="text-center text-muted">No account available</p>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <AccountAddressesList
+      key={JSON.stringify([network, walletId, accountId, location.key, requestedIncognito])}
+      network={network}
+      walletId={walletId}
+      accountId={accountId}
+      active={walletId === activeWalletId && accountId === activeAccountId}
+      receive={receive}
+      requestedIncognito={requestedIncognito}
+    />
   )
 }
 
@@ -503,13 +521,15 @@ function AccountAddressesList({
   accountId,
   network,
   active,
-  receive
+  receive,
+  requestedIncognito
 }: {
   readonly walletId: string
   readonly accountId: string
   readonly network: typeof DEFAULT_NETWORK
   readonly active: boolean
   readonly receive: boolean
+  readonly requestedIncognito: boolean
 }) {
   const { navigate } = useNavigate()
   const { copyToClipboard, showToast, isCopied, copyFailed } = useCopyToClipboard()
@@ -649,12 +669,7 @@ function AccountAddressesList({
   const hasNearIncognito = networks.some(
     network => nearReceiveSelection(network, 'private', accountKeySource)?.status === 'address'
   )
-  const hasPrivateAddresses =
-    hasNearIncognito ||
-    networks.some(
-      network => network.chain.family === 'evm' && Boolean(network.privateExecutionAddress)
-    )
-  const canOpenIncognito = hasPrivateAddresses || hasNearAccount
+  const canOpenIncognito = hasPrivateAddresses || hasNearIncognito || hasNearAccount
   const evmNetworks = filteredNetworks.filter(network => network.chain.family === 'evm')
   const otherNetworks = filteredNetworks.filter(network => network.chain.family !== 'evm')
   const otherChainNetworks = otherNetworks.filter(network => network.chain.family !== 'zcash')

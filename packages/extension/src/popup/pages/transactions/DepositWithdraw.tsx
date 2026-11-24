@@ -160,7 +160,6 @@ import {
   resolvePrivateBalanceTransferAmount,
   resolvePrivateBalanceTransferSource,
   resolveBalanceTransferIntent,
-  selectBalanceTransferMethod,
   selectDefaultTransferAssetId,
   type PrivateBalanceTransferDirection,
   type TransferDomain
@@ -206,6 +205,17 @@ import {
 } from '@/core/chains/near/near-incognito-move'
 
 type TransferAsset = { asset: PortfolioAssetView; chain: PortfolioChainView }
+
+function ConfidentialAssetBadge({ children, size }: { children: ReactNode; size: number }) {
+  return (
+    <span className="relative inline-flex shrink-0">
+      {children}
+      <span className="absolute -bottom-0.5 -right-0.5 overflow-hidden rounded-full border border-background">
+        <ShieldProviderLogo provider="near-confidential" size={size} />
+      </span>
+    </span>
+  )
+}
 
 type TransferPickerRow =
   | ReturnType<typeof listBalanceTransferAssetPickerRows>[number]
@@ -1481,6 +1491,7 @@ function DepositWithdrawForm({
     : null
   const crossChainPrivateTransfer = supportedPair && destinationAssetId !== null
   const clusterPair =
+    !crossChainPrivateTransfer &&
     isClusterTransferRoute(from, to) &&
     (selected?.chain.chain.family === 'evm' || nearPublicPrivate)
   const clusterSelected = method === 'cluster' && clusterPair
@@ -1688,22 +1699,44 @@ function DepositWithdrawForm({
         })()
       : null
 
-  const maximumBalanceRaw = fundingRoute ? shieldSourceRaw : source?.availableRaw
+  const nativeShieldMaxEstimate = Boolean(
+    maximumShield &&
+    selected?.chain.chain.family === 'evm' &&
+    selected.asset.asset.kind === 'native'
+  )
+  const maxSender = from === 'private' ? privateAddress : mainAddress
+  const shieldMaxEstimate = useBalanceTransferEstimate({
+    enabled: nativeShieldMaxEstimate && Boolean(maxSender && shieldSourceRaw),
+    requestKey: JSON.stringify([routeKey, shieldSourceRaw, evmMoveFee, maxRequestRevision]),
+    estimate: async () => {
+      const feeRaw = await estimateQuickShieldNativeFee(
+        selected!.asset.asset.id,
+        maxSender,
+        from,
+        evmMoveFee
+      )
+      const balance = BigInt(shieldSourceRaw!)
+      return quickShieldMaximum({ native: true, assetRaw: balance, gasRaw: balance }, feeRaw)
+    }
+  })
   const maximumRaw =
     nearDirectMaximumRaw !== null
       ? nearDirectMaximumRaw
-      : selected?.asset.asset.kind === 'native' &&
-          selected.chain.chain.family === 'evm' &&
-          source &&
-          from !== 'shield'
-        ? resolveNativeRouteMaximum({
-            family: 'evm',
-            chainId: selected.chain.chain.id,
-            availableRaw: source.availableRaw,
-            decimals: selected.asset.metadata.decimals,
-            priceUsd: findAssetPrice(assetPrices, selected.asset.asset.id)?.priceUsd
-          })
-        : null
+      : nativeShieldMaxEstimate
+        ? shieldMaxEstimate.value
+        : selected?.asset.asset.kind === 'native' &&
+            selected.chain.chain.family === 'evm' &&
+            source &&
+            from !== 'shield' &&
+            fixedDirection !== 'shield'
+          ? resolveNativeRouteMaximum({
+              family: 'evm',
+              chainId: selected.chain.chain.id,
+              availableRaw: source.availableRaw,
+              decimals: selected.asset.metadata.decimals,
+              priceUsd: findAssetPrice(assetPrices, selected.asset.asset.id)?.priceUsd
+            })
+          : null
   const available =
     selected && source
       ? resolvePortfolioTransferAvailability({
@@ -1920,17 +1953,14 @@ function DepositWithdrawForm({
     setMethod('cluster')
   }, [clusterPair, clusterAvailable, clusterUnavailable, method])
   useEffect(() => {
-    const next = selectBalanceTransferMethod({
-      family: selected?.chain.chain.family ?? 'evm',
-      method,
-      clusterUnavailable,
-      directUnavailable,
-      clusterQuoted,
-      directQuoted
-    })
-    if (next === method) return
-    userPickedMethod.current = false
-    setMethod(next)
+    if (selected?.chain.chain.family === 'near') return
+    if (method === 'cluster' && clusterUnavailable && methodAvailable) {
+      userPickedMethod.current = clusterEstimate.error
+      setMethod('directly')
+    } else if (method === 'directly' && directUnavailable && clusterQuoted) {
+      userPickedMethod.current = false
+      setMethod('cluster')
+    }
   }, [
     selected?.chain.chain.family,
     method,
@@ -2796,6 +2826,7 @@ function DepositWithdrawForm({
     receiveZec || fixedZec
       ? 'ZEC'
       : symbol || formatSymbol(externalAsset?.token.symbol ?? pendingAssetHint?.symbol)
+  const confidentialAssetSource = !receiveEntry && from === 'shield'
   const assetIcon = (
     <TokenIcon
       assetId={
@@ -3164,6 +3195,7 @@ function DepositWithdrawForm({
                       recommended
                       selected={method === 'cluster'}
                       disabled={clusterUnavailable}
+                      unavailableReason={clusterMinimumError}
                       estimate={clusterEstimate.value}
                       loading={canEstimateMethods && clusterEstimate.loading}
                       fee={formatBalanceTransferFee(
@@ -3355,7 +3387,19 @@ function DepositWithdrawForm({
               : undefined
           }
           toItem={item => {
-            if ('key' in item) return shieldTokenSelectionItem(item, balancesHidden)
+            if ('key' in item) {
+              if (!confidentialAssetSource || (fixedDirection && item.key === zcashAssetId)) {
+                return shieldTokenSelectionItem(item, balancesHidden)
+              }
+              const row = shieldTokenSelectionItem(
+                { ...item, badgeBlockchain: undefined },
+                balancesHidden
+              )
+              return {
+                ...row,
+                icon: <ConfidentialAssetBadge size={14}>{row.icon}</ConfidentialAssetBadge>
+              }
+            }
             return {
               key: item.asset.asset.id,
               symbol: formatSymbol(item.asset.metadata.symbol),
