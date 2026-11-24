@@ -487,6 +487,187 @@ test.describe('confidential funding safety rules', () => {
     expect(coordinator.hasExternalDepositAsset(source)).toBe(false)
   })
 
+  test('NEAR Shield receive quotes a NEP-141 deposit and rejects bridged assets', async () => {
+    const usdtProtocol = 'nep141:usdt.tether-token.near'
+    const usdtAssetId = 'near:mainnet/nep141:usdt.tether-token.near'
+    const nearAssetId = 'near:mainnet/slip44:397'
+    const wrapProtocol = 'nep141:wrap.near'
+    const refundAddress = '0x2222222222222222222222222222222222222222'
+    const signer = '0x1111111111111111111111111111111111111111'
+    const now = 1_000_000
+    const records = new Map()
+    const quotes = []
+    const usdtToken = {
+      assetId: usdtProtocol,
+      blockchain: 'near',
+      contractAddress: 'usdt.tether-token.near',
+      decimals: 6,
+      symbol: 'USDT',
+      price: 1
+    }
+    const wrapToken = {
+      assetId: wrapProtocol,
+      blockchain: 'near',
+      contractAddress: 'wrap.near',
+      decimals: 24,
+      symbol: 'wNEAR',
+      price: 1
+    }
+    let catalog = [usdtToken, wrapToken]
+    const assets = {
+      [usdtAssetId]: {
+        asset: { namespace: 'nep141' },
+        metadata: { symbol: 'USDT', decimals: 6 }
+      },
+      [nearAssetId]: {
+        asset: { namespace: 'slip44' },
+        metadata: { symbol: 'NEAR', decimals: 24 }
+      }
+    }
+    const coordinator = new ConfidentialFundingCoordinator({
+      network: 'mainnet',
+      evmNetworks: getEvmNetworkConfigs('mainnet').filter(network => network.chainId === 'eip155:1'),
+      assets: { get: id => assets[id] },
+      assetMappings: [{ assetId: nearAssetId, protocolAssetId: wrapProtocol }],
+      getProtocolTokens: () => catalog,
+      now: () => now,
+      createId: () => `external-${records.size + 1}`,
+      scheduleMonitoring: async () => {},
+      api: {
+        async quoteFlexibleDeposit(request) {
+          quotes.push(request)
+          return {
+            correlationId: `quote-${quotes.length}`,
+            quoteRequest: {
+              dry: false,
+              swapType: 'FLEX_INPUT',
+              confidentiality: 'basic',
+              originAsset: request.originAsset,
+              destinationAsset: request.originAsset,
+              amount: request.quoteAmountRaw,
+              refundTo: request.refundTo,
+              depositType: 'ORIGIN_CHAIN',
+              refundType: 'ORIGIN_CHAIN',
+              recipient: request.signerId,
+              recipientType: 'CONFIDENTIAL_INTENTS',
+              slippageTolerance: request.slippageBps
+            },
+            quote: {
+              amountIn: request.quoteAmountRaw,
+              minAmountIn: '1',
+              amountOut: request.quoteAmountRaw,
+              minAmountOut: request.quoteAmountRaw,
+              depositAddress: request.originAsset === usdtProtocol ? 'a'.repeat(64) : 'b'.repeat(64),
+              deadline: new Date(now + 60_000).toISOString()
+            }
+          }
+        }
+      },
+      store: {
+        async getSession() {
+          return { accessToken: 'synthetic', expiresAt: now + 1_000_000 }
+        },
+        async listExternalDeposits() {
+          return [...records.values()]
+        },
+        async putExternalDeposit(record) {
+          records.set(record.depositId, record)
+        }
+      },
+      signer: {
+        async resolveIdentity() {
+          return {
+            address: signer,
+            addressIndex: 0,
+            context: {
+              chainAccount: {
+                scope: {
+                  keyDomainId: 'wallet:one',
+                  accountId: 'account:one',
+                  chainId: 'eip155:1'
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+    const usdtSource = {
+      chainId: 'near:mainnet',
+      chainName: 'NEAR',
+      assetId: usdtAssetId,
+      protocolAssetId: usdtProtocol
+    }
+    expect(coordinator.hasExternalDepositAsset(usdtSource)).toBe(true)
+    catalog = [{ ...usdtToken, decimals: 18 }, wrapToken]
+    expect(coordinator.hasExternalDepositAsset(usdtSource)).toBe(false)
+    catalog = [{ ...usdtToken, symbol: 'USDT (DEPRECATED)' }, wrapToken]
+    expect(coordinator.hasExternalDepositAsset(usdtSource)).toBe(false)
+    catalog = [{ ...usdtToken, blockchain: 'eth' }, wrapToken]
+    expect(coordinator.hasExternalDepositAsset(usdtSource)).toBe(false)
+    catalog = [usdtToken, wrapToken]
+    expect(
+      coordinator.hasExternalDepositAsset({
+        chainId: 'near:mainnet',
+        assetId: nearAssetId,
+        protocolAssetId: wrapProtocol
+      })
+    ).toBe(true)
+
+    await expect(
+      coordinator.createExternalDeposit({
+        network: 'mainnet',
+        keyDomainId: 'wallet:one',
+        accountId: 'account:one',
+        refundAddress,
+        requestId: 'omft',
+        source: {
+          chainId: 'near:mainnet',
+          chainName: 'NEAR',
+          assetId: 'near:mainnet/nep141:eth-0xdac17f958d2ee523a2206206994597c13d831ec7.omft.near',
+          protocolAssetId: 'nep141:eth-0xdac17f958d2ee523a2206206994597c13d831ec7.omft.near'
+        }
+      })
+    ).rejects.toThrow('External Shield deposit request is invalid')
+    expect(quotes).toEqual([])
+
+    const created = await coordinator.createExternalDeposit({
+      network: 'mainnet',
+      keyDomainId: 'wallet:one',
+      accountId: 'account:one',
+      refundAddress,
+      requestId: 'usdt',
+      source: usdtSource
+    })
+    expect(quotes[0]).toMatchObject({
+      originAsset: usdtProtocol,
+      quoteAmountRaw: '20000000'
+    })
+    expect(created).toMatchObject({
+      source: { protocolAssetId: usdtProtocol, assetId: usdtAssetId },
+      depositAddress: 'a'.repeat(64),
+      sourceSymbol: 'USDT'
+    })
+    expect(created.depositMemo).toBeUndefined()
+
+    const wrapped = await coordinator.createExternalDeposit({
+      network: 'mainnet',
+      keyDomainId: 'wallet:one',
+      accountId: 'account:one',
+      refundAddress,
+      requestId: 'wnear',
+      source: {
+        chainId: 'near:mainnet',
+        chainName: 'NEAR',
+        assetId: nearAssetId,
+        protocolAssetId: wrapProtocol
+      }
+    })
+    expect(quotes[1]).toMatchObject({ originAsset: wrapProtocol })
+    expect(wrapped.source.assetId).toBe(nearAssetId)
+    expect(wrapped.depositAddress).toBe('b'.repeat(64))
+  })
+
   test('external Shield deposit is account-bound, idempotent and recovers from status without local signing', async () => {
     const address = '0x1111111111111111111111111111111111111111'
     const refundAddress = '0x2222222222222222222222222222222222222222'
@@ -1524,81 +1705,88 @@ test.describe('confidential funding safety rules', () => {
     }
   })
 
-  test('binds Cluster quotes to the application fees required by batch submission', async () => {
+  test('requests the observed withdraw fee when a noir_send quote omits it', async () => {
     const originalFetch = globalThis.fetch
-    const charges = [
-      { recipient: 'wallet.near', fee: 35 },
-      { recipient: 'platform.near', fee: 50 }
-    ]
+    const observedFee = { recipient: 'cross_confidential.near', fee: 50 }
+    let providerFee
     const requests = []
-    let feeReads = 0
-    let appliedCharges = charges
-    let echoCharges = true
     globalThis.fetch = async (url, init) => {
-      if (url === 'https://example.test/api/swap/confidential-app-fee') {
-        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer swap-jwt')
-        feeReads += 1
-        return Response.json({
-          code: 0,
-          data: {
-            confidentialAppFeeBps: appliedCharges[0]?.fee ?? 0,
-            confidentialAppFeeRecipient: appliedCharges[0]?.recipient ?? '',
-            confidentialPlatformFeeBps: appliedCharges[1]?.fee ?? 0,
-            confidentialPlatformFeeRecipient: appliedCharges[1]?.recipient ?? ''
-          }
-        })
-      }
       expect(url).toBe('https://example.test/1click/quote')
       const request = JSON.parse(init.body)
       requests.push(request)
+      const echoed = [
+        ...(request.appFees ?? []),
+        ...(providerFee &&
+        !(request.appFees ?? []).some(fee => fee.recipient === providerFee.recipient)
+          ? [providerFee]
+          : [])
+      ]
       return Response.json({
-        correlationId: 'cluster-quote',
-        quoteRequest: { ...request, ...(!echoCharges ? { appFees: [] } : {}) },
-        quote: { amountIn: request.amount, amountOut: '900' }
+        correlationId: 'withdraw-fee',
+        quoteRequest: {
+          ...request,
+          ...(echoed.length > 0 ? { appFees: echoed } : {})
+        },
+        quote: {
+          amountIn: request.amount,
+          amountOut: echoed.length > 0 ? String(BigInt(request.amount) - 1n) : request.amount,
+          deadline: request.deadline
+        }
       })
     }
     try {
-      const api = createBackgroundConfidentialFundingApi(
-        apiConfig,
-        'https://near.example.test',
-        'swap-jwt'
-      )
-      const cluster = {
+      const api = new ConfidentialFundingApi(apiConfig, 'https://near.example.test', '')
+      const withdrawal = {
         referral: 'noir_send',
         originAsset: 'nep141:eth.omft.near',
         destinationAsset: 'nep141:eth.omft.near',
-        amountRaw: '1000',
+        amountRaw: '1000000',
         signerId: '0x1111111111111111111111111111111111111111',
         recipient: '0x2222222222222222222222222222222222222222',
         depositType: 'CONFIDENTIAL_INTENTS',
         refundType: 'CONFIDENTIAL_INTENTS',
         recipientType: 'DESTINATION_CHAIN',
         slippageBps: 50,
-        settlement: 'cluster'
+        dry: false
       }
-      await Promise.all([
-        api.quote({ ...cluster, dry: true }),
-        api.quote({ ...cluster, dry: false })
-      ])
-      expect(feeReads).toBe(1)
-      expect(requests.map(({ dry, appFees }) => ({ dry, appFees }))).toEqual([
-        { dry: true, appFees: charges },
-        { dry: false, appFees: charges }
-      ])
+      for (const dry of [true, false]) {
+        requests.length = 0
+        const quote = await api.quote({ ...withdrawal, dry })
+        expect(requests.map(request => [request.dry, request.appFees])).toEqual([
+          [true, undefined],
+          [dry, [observedFee]]
+        ])
+        expect(quote.quoteRequest.appFees).toEqual([observedFee])
+        expect(BigInt(quote.quote.amountOut) < BigInt(quote.quote.amountIn)).toBe(true)
+      }
 
-      echoCharges = false
-      await expect(api.quote({ ...cluster, dry: false })).rejects.toThrow('app fees do not match')
+      providerFee = observedFee
+      for (const dry of [true, false]) {
+        requests.length = 0
+        const quote = await api.quote({ ...withdrawal, dry })
+        expect(requests.every(request => request.appFees === undefined)).toBe(true)
+        expect(quote.quoteRequest.appFees).toEqual([observedFee])
+        expect(requests).toHaveLength(dry ? 1 : 2)
+      }
 
-      appliedCharges = []
-      echoCharges = true
-      await api.quote({ ...cluster, dry: false })
-      expect(requests.at(-1)).not.toHaveProperty('appFees')
+      providerFee = undefined
+      requests.length = 0
+      const deposit = await api.quote({
+        ...withdrawal,
+        referral: 'noir_receive',
+        depositType: 'ORIGIN_CHAIN',
+        refundType: 'ORIGIN_CHAIN',
+        recipientType: 'CONFIDENTIAL_INTENTS',
+        dry: false
+      })
+      expect(requests.every(request => request.appFees === undefined)).toBe(true)
+      expect(deposit.quoteRequest.appFees).toBeUndefined()
     } finally {
       globalThis.fetch = originalFetch
     }
   })
 
-  test('binds native ZEC Shield Swap and external deposits to the transfer and provider fees', async () => {
+  test('binds an external confidential deposit to the automatic 1Click fee', async () => {
     const originalFetch = globalThis.fetch
     const requests = []
     const providerFee = { recipient: 'provider.near', fee: 25 }

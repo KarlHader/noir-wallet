@@ -36,7 +36,7 @@ export {
   createConfidentialFundingGraph,
   getConfidentialFundingPlanId,
   isLegacyShieldWithdrawActivityGraph,
-  isLegacyUnifiedZecMoveActivityGraph,
+  projectConfidentialAppFeeRejection,
   projectLegacyShieldWithdrawActivityGraph,
   projectLegacyUnifiedZecSwapActivityGraph,
   projectShieldDepositSettlement
@@ -55,6 +55,8 @@ export {
   CONFIDENTIAL_PRIVATE_TREASURY_ACCOUNT_ID,
   confidentialPrivateTokenId,
   buildConfidentialPortfolioView,
+  combineConfidentialSignerBalances,
+  confidentialAvailableByProtocolAsset,
   filterConfidentialPortfolioMappings,
   getConfidentialAvailableForAsset,
   mergeConfidentialBalancesIntoPortfolio,
