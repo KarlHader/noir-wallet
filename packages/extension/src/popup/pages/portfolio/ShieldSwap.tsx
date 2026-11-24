@@ -1075,7 +1075,7 @@ function ShieldSwapForm({
             content: (
               <AmountDisplay
                 value={output}
-                symbol={formatSymbol(prepared.to.asset.metadata.symbol)}
+                symbol={formatShieldSymbol(prepared.to.asset.metadata.symbol)}
               />
             )
           }}

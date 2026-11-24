@@ -1256,10 +1256,14 @@ export function AssetDetail() {
         {detailMode === 'all' &&
           (chain.chain.family === 'evm' || chain.chain.family === 'near') && (
             <section className="py-2" aria-label="Account balances">
-              {categories?.domains
-                .filter((domain): domain is 'public' | 'private' | 'shield' => domain !== 'all')
+              {detailModes
+                .map(({ value }) => value)
+                .filter(
+                  (domain): domain is 'public' | 'private' | 'shield' =>
+                    domain !== 'all' && Boolean(categories?.domains.includes(domain))
+                )
                 .map(domain => {
-                  const raw = categories.raw[domain]
+                  const raw = categories?.raw[domain] ?? null
                   return (
                     <AssetDetailBalanceRow
                       key={domain}
@@ -1305,7 +1309,7 @@ export function AssetDetail() {
                           `${formatDisplayTokenAmount(raw, asset.metadata.decimals)} ${formatSymbol(asset.metadata.symbol)}`
                         )
                       }
-                      fiat={formatBalanceFiat(categories.fiat[domain])}
+                      fiat={formatBalanceFiat(categories?.fiat[domain])}
                       actions={domain === 'shield' ? confidentialActions() : accountActions(domain)}
                     />
                   )
