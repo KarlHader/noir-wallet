@@ -1690,35 +1690,7 @@ function DepositWithdrawForm({
   } | null>(null)
   const nearDirectHoldRaw =
     nearDirectNative && nearDirectHold?.key === nearDirectHoldKey ? nearDirectHold.raw : null
-  const nearDirectMaximumRaw =
-    nearDirectHoldRaw !== null && source && /^(?:0|[1-9][0-9]*)$/.test(nearDirectHoldRaw)
-      ? (() => {
-          const available = BigInt(source.availableRaw)
-          const hold = BigInt(nearDirectHoldRaw)
-          return available > hold ? (available - hold).toString() : '0'
-        })()
-      : null
-
-  const nativeShieldMaxEstimate = Boolean(
-    maximumShield &&
-    selected?.chain.chain.family === 'evm' &&
-    selected.asset.asset.kind === 'native'
-  )
-  const maxSender = from === 'private' ? privateAddress : mainAddress
-  const shieldMaxEstimate = useBalanceTransferEstimate({
-    enabled: nativeShieldMaxEstimate && Boolean(maxSender && shieldSourceRaw),
-    requestKey: JSON.stringify([routeKey, shieldSourceRaw, evmMoveFee, maxRequestRevision]),
-    estimate: async () => {
-      const feeRaw = await estimateQuickShieldNativeFee(
-        selected!.asset.asset.id,
-        maxSender,
-        from,
-        evmMoveFee
-      )
-      const balance = BigInt(shieldSourceRaw!)
-      return quickShieldMaximum({ native: true, assetRaw: balance, gasRaw: balance }, feeRaw)
-    }
-  })
+  const maximumBalanceRaw = fundingRoute ? shieldSourceRaw : source?.availableRaw
   const maximumRaw =
     nearDirectMaximumRaw !== null
       ? nearDirectMaximumRaw

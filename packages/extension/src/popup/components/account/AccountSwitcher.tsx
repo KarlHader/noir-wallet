@@ -387,7 +387,7 @@ function AccountAddressPopover({
                   {incognitoSetup.status === 'available' && (
                     <IncognitoSetupButton
                       complete={incognitoSetup.complete}
-                      onOpen={onSetupOpen}
+                      onRequestSetup={onRequestSetup}
                       className="px-2 text-xs"
                     />
                   )}

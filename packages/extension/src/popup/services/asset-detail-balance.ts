@@ -90,11 +90,14 @@ export function getAssetDetailCategories(
   const raw: Record<AssetDomain, string | null> = { ...selectAssetDetailDomainRaw(asset) }
   let shieldPriceUsd: string | undefined
 
-  if (
+  const confidential =
     (evm || (near && asset.balance.mainRaw !== undefined)) &&
-    model.confidential?.status === 'ready'
-  ) {
-    const candidates = model.confidential.assets.filter(entry => entry.assetId === asset.asset.id)
+    model?.confidential?.status === 'ready'
+      ? model.confidential
+      : null
+
+  if (confidential) {
+    const candidates = confidential.assets.filter(entry => entry.assetId === asset.asset.id)
     if (
       candidates.length === 1 &&
       candidates[0]!.chainId === asset.asset.chainId &&
