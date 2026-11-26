@@ -83,6 +83,33 @@ function privateQuoteSourceFamily(fromChain: string): PrivateQuoteSourceFamily {
   }
 }
 
+export function publicConfidentialRefundViewer(
+  fromChain: ChainRef,
+  walletAddress: string,
+  purpose?: PrivateQuotePurpose
+): OneClickViewer | undefined {
+  if (fromChain === 'zcash') {
+    return parseZcashAddress(walletAddress, 'mainnet').scheme === 'zcash-transparent-p2pkh'
+      ? { chainFamily: 'zcash', walletAddress, signingMode: 'transparent' }
+      : undefined
+  }
+  if (fromChain === 'near') {
+    return { chainFamily: 'near', walletAddress }
+  }
+  if (/^0x[0-9a-f]{40}$/i.test(walletAddress)) {
+    const privateRefund =
+      purpose === 'private-transfer' ||
+      purpose === 'private-cross-chain-send' ||
+      purpose === 'private-cross-chain-withdraw' ||
+      purpose === 'private-dapp-transfer'
+    return {
+      chainFamily: 'evm',
+      walletAddress: walletAddress.toLowerCase(),
+      signingMode: privateRefund ? 'private' : 'public'
+    }
+  }
+}
+
 export function assertPrivateQuoteRoute(
   request: Pick<
     QuoteRequest,

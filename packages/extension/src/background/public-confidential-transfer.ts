@@ -69,27 +69,62 @@ function nearProtocolAssetId(address: string): string | null {
   }
 }
 
+function nearDepositContractId(address: string): string {
+  if (address === 'near' || address === 'native' || address === WRAP_NEAR_CONTRACT_ID) {
+    return WRAP_NEAR_CONTRACT_ID
+  }
+  const contractId = parseNearAccountId(address, 'Confidential NEAR token')
+  if (!isNearFungibleContractId(contractId)) {
+    throw new Error('Confidential transfer asset is unavailable')
+  }
+  return contractId
+}
+
+function nearProtocolAssetId(address: string): string | null {
+  try {
+    return `nep141:${nearDepositContractId(address)}`
+  } catch {
+    return null
+  }
+}
+
 function resolveAsset(asset: AssetRef, tokens: readonly SwapToken[]): SwapToken {
   const nearProtocolId = asset.chain === 'near' ? nearProtocolAssetId(asset.address) : null
-  const identity =
-    nearProtocolId === null
-      ? getEvmRouteAssetIdentity(
-          `eip155:${asset.chain}`,
-          asset.address,
-          isEvmNativeQuoteAddress(asset.chain, asset.address)
-        )
-      : null
+  const evm = /^[1-9]\d*$/.test(asset.chain)
+  const identity = evm
+    ? getEvmRouteAssetIdentity(
+        `eip155:${asset.chain}`,
+        asset.address,
+        isEvmNativeQuoteAddress(asset.chain, asset.address)
+      )
+    : null
   const canonicalId = identity && `${identity.chainId}/${identity.namespace}:${identity.reference}`
-  const matches = tokens.filter(
-    token =>
-      !isDeprecatedIntentsToken(token) &&
-      (asset.decimals === undefined || token.decimals === asset.decimals) &&
-      (asset.chain === 'zcash'
-        ? token.assetId === ZEC_ZCASH_ASSET && asset.address === 'zec'
-        : nearProtocolId !== null
-          ? token.assetId === nearProtocolId
-          : canonicalId !== null && resolveRheaSwapCanonicalAssetId(token.assetId) === canonicalId)
-  )
+  const blockchain = RHEA_SWAP_CHAIN_CATALOG.find(
+    chain => chain.apiChainId === asset.chain
+  )?.blockchain
+  const matches = tokens.filter(token => {
+    if (
+      isDeprecatedIntentsToken(token) ||
+      (asset.decimals !== undefined && token.decimals !== asset.decimals)
+    )
+      return false
+    if (asset.chain === 'zcash') return token.assetId === ZEC_ZCASH_ASSET && asset.address === 'zec'
+    if (nearProtocolId !== null) return token.assetId === nearProtocolId
+    if (evm)
+      return canonicalId !== null && resolveRheaSwapCanonicalAssetId(token.assetId) === canonicalId
+    return (
+      token.blockchain === blockchain &&
+      (asset.address === token.assetId ||
+        asset.address === token.contractAddress ||
+        (!token.contractAddress &&
+          asset.address ===
+            getRheaSwapTokenRouteAddress({
+              rheaChainId: asset.chain,
+              rheaAddress: token.assetId,
+              isNative: true
+            })))
+    )
+  })
   if (matches.length !== 1) throw new Error('Confidential transfer asset is unavailable')
   return matches[0]!
 }
@@ -134,14 +169,39 @@ function conservativeNearDepositActions(
 }
 
 export class PublicConfidentialTransfer {
+  private readonly queryStatus: typeof queryOneClickOrderStatus
+  private readonly getTokens: () => Promise<readonly SwapToken[]>
+  private readonly resolveZcashViewer?: typeof resolveZcashOneClickViewer
+
+  constructor(
+    api: Pick<ConfidentialFundingApi, 'quote'>,
+    getTokens: () => Promise<readonly SwapToken[]>
+  )
+  constructor(
+    api: Pick<ConfidentialFundingApi, 'quote'>,
+    queryStatus: typeof queryOneClickOrderStatus,
+    getTokens?: () => Promise<readonly SwapToken[]>,
+    resolveZcashViewer?: typeof resolveZcashOneClickViewer
+  )
   constructor(
     private readonly api: Pick<ConfidentialFundingApi, 'quote'>,
-    private readonly queryStatus: typeof queryOneClickOrderStatus,
-    private readonly getTokens: () => Promise<readonly SwapToken[]> = () =>
-      backgroundSwapTokenCatalog.refresh().catch(() => []),
-    private readonly resolveZcashViewer?: typeof resolveZcashOneClickViewer,
-    private readonly resolvePrivateWithdrawRefundAddress?: ResolvePrivateWithdrawRefundAddress
-  ) {}
+    queryStatusOrTokens: typeof queryOneClickOrderStatus | (() => Promise<readonly SwapToken[]>),
+    getTokens?: () => Promise<readonly SwapToken[]>,
+    resolveZcashViewer?: typeof resolveZcashOneClickViewer
+  ) {
+    // The two-argument form injects tokens; the scoped status reader is supplied separately in production.
+    const injectedTokens = arguments.length === 2
+    this.queryStatus = injectedTokens
+      ? input =>
+          import('./one-click-status').then(({ queryOneClickOrderStatus }) =>
+            queryOneClickOrderStatus(input)
+          )
+      : (queryStatusOrTokens as typeof queryOneClickOrderStatus)
+    this.getTokens = injectedTokens
+      ? (queryStatusOrTokens as () => Promise<readonly SwapToken[]>)
+      : (getTokens ?? fetchSwapTokens)
+    this.resolveZcashViewer = resolveZcashViewer
+  }
 
   async quote(
     request: QuoteRequest,
@@ -286,38 +346,17 @@ export class PublicConfidentialTransfer {
       (!isNoirPublicConfidentialTransferReferral(referral) && referral !== NOIR_SWAP_REFERRAL) ||
       request.confidentiality !== 'basic' ||
       !request.recipient ||
-      (!/^[1-9]\d*$/.test(request.fromChain) && request.fromChain !== 'zcash')
+      (!/^[1-9]\d*$/.test(request.fromChain) &&
+        request.fromChain !== 'zcash' &&
+        request.fromChain !== 'near')
     ) {
       throw new Error('Confidential transfer route is invalid')
     }
-    const binding = {
-      referral,
-      originAsset,
-      destinationAsset,
-      recipient: /^[1-9]\d*$/.test(request.toChain)
-        ? request.recipient.toLowerCase()
-        : request.recipient,
-      amountRaw: request.amountIn,
-      depositType: 'ORIGIN_CHAIN',
-      recipientType: 'DESTINATION_CHAIN',
-      slippageBps: request.slippageBps
-    } as const
-    if (scope && isPrivateWithdrawPurpose(scope.purpose)) {
-      const refundAddress = await this.resolvePrivateWithdrawRefundAddress?.(scope)
-      if (!refundAddress || refundAddress.toLowerCase() === request.sender.toLowerCase()) {
-        throw new Error('Shield refund account is unavailable')
-      }
-      signal?.throwIfAborted()
-      return this.api.quote(
-        {
-          ...binding,
-          signerId: refundAddress.toLowerCase(),
-          dry: ownership.dry,
-          refundType: 'CONFIDENTIAL_INTENTS',
-          settlement: 'private-withdrawal'
-        },
-        signal
-      )
+    if (
+      request.fromChain === 'near' &&
+      parseNearAccountId(request.sender, 'Confidential NEAR sender') !== request.sender
+    ) {
+      throw new Error('Confidential NEAR sender is invalid')
     }
     return this.api.quote(
       {
@@ -328,10 +367,9 @@ export class PublicConfidentialTransfer {
           request.fromChain === 'zcash' || request.fromChain === 'near'
             ? request.sender
             : request.sender.toLowerCase(),
-        recipient:
-          request.toChain === 'zcash' || request.toChain === 'near'
-            ? request.recipient
-            : request.recipient.toLowerCase(),
+        recipient: /^[1-9]\d*$/.test(request.toChain)
+          ? request.recipient.toLowerCase()
+          : request.recipient,
         amountRaw: request.amountIn,
         depositType: 'ORIGIN_CHAIN',
         refundType: 'ORIGIN_CHAIN',

@@ -1,6 +1,11 @@
 import Big from 'big.js'
 import type { QuoteBinding } from '@/types/wallet'
-import type { OneClickViewer } from './near-intents/one-click-order'
+import { parseOneClickDepositMemo, type OneClickViewer } from './near-intents/one-click-order'
+import { requestOneClickQuote } from './near-intents/one-click-quote'
+
+const INTENTS_API_BASE = 'https://api.rhea.finance/api/1click'
+const COINGECKO_MARKETS_API = 'https://api.coingecko.com/api/v3/coins/markets'
+const WALLET_TOKEN_BLOCKCHAINS = new Set(['sol', 'near'])
 
 export interface SwapToken {
   assetId: string

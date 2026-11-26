@@ -18,6 +18,8 @@ import { resolveEffectiveActiveAccountIdentity } from '@/popup/lib/effective-act
 import { useAssetPrices } from '@/popup/hooks/useAssetPrices'
 import { findAssetPrice } from '@/core/prices'
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
+import { getPrivateTransferChainIds } from '@/popup/services/private-balance-transfer'
+import { formatSendFiatValue } from '@/popup/services/send-transfer-model'
 import { useNavigate } from '@/popup/provider/Router'
 import { useSwapPreferences } from '@/store/swap-store'
 import {
@@ -33,8 +35,10 @@ import type { ShieldTokenPickerItem } from '@/popup/services/shield-transfer'
 import { resolveTransferMaximum } from '@/popup/services/transfer-maximum'
 import { sortSendAssetsByBalanceValue, sortSendNetworks } from '@/popup/services/send-asset-order'
 import { RecipientSelector } from '@/popup/components/transaction/RecipientSelector'
-import { TransactionReviewView } from '@/popup/components/transaction/TransactionReviewView'
-import { formatSendFiatValue } from '@/popup/services/send-transfer-model'
+import {
+  TransactionReviewExchangeSummary,
+  TransactionReviewView
+} from '@/popup/components/transaction/TransactionReviewView'
 import { TransactionReviewParty } from '@/popup/components/transaction/TransactionReviewParty'
 import { QuoteReviewChanges } from '@/popup/components/transaction/QuoteReviewChanges'
 import { openConfidentialActivity } from '@/popup/components/transaction/ConfidentialActivitySheet'
@@ -145,7 +149,9 @@ export function ConfidentialSendForm({
     nativeAccount: activeAccount
   })
   const canManageNear =
-    providerIsNear && getShieldTransferChainIds(activeAccount, network === 'mainnet').length > 0
+    providerIsNear &&
+    (getShieldTransferChainIds(activeAccount, network === 'mainnet').length > 0 ||
+      getPrivateTransferChainIds(activeAccount, network === 'mainnet').length > 0)
   const scopeKey = `${network}:${account?.walletId ?? ''}:${account?.accountId ?? ''}`
   const latestScope = useRef(scopeKey)
   latestScope.current = scopeKey
@@ -478,7 +484,7 @@ export function ConfidentialSendForm({
     if (!catalogSettled || !awaitingCatalog || !source) return
     applyRouteSelection(source.asset.asset.id, destination?.chain.chain.id ?? source.chain.chain.id)
   }, [catalogSettled, awaitingCatalog, source, destination, applyRouteSelection])
-  const availableRaw = shieldFundingAvailableRaw(source, displayBalances)
+  const availableRaw = shieldFundingAvailableRaw(source, spendableBalances ?? displayBalances)
   const balanceAuthorizationRequired = balanceErrorCode === 'authorization_required'
   const balanceErrorMessage = balanceAuthorizationRequired
     ? 'Connect your Shield account to load balances.'
@@ -487,7 +493,7 @@ export function ConfidentialSendForm({
       : 'Unable to load Shield balances.'
   const displayedAsset = source?.asset ?? initialAsset
   const amountState =
-    source && displayBalances
+    source && (spendableBalances ?? displayBalances)
       ? resolvePrivateBalanceTransferAmount({
           amount,
           decimals: source.asset.metadata.decimals,
@@ -1017,7 +1023,7 @@ export function ConfidentialSendForm({
           summary={
             <TransactionReviewExchangeSummary
               presentation="single"
-              destinationLabel="Recipient receives"
+              destinationLabel="Recipient receive"
               destinationPrefix=""
               source={{
                 asset: {

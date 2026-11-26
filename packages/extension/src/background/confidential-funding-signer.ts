@@ -1,5 +1,5 @@
 import type { ChainId } from '@/core/chains/domain'
-import { supportsEvmPrivateExecution } from '@/core/chains/evm'
+import { supportsEvmConfidentialShield } from '@/core/chains/evm'
 import {
   parseNearAccountId,
   supportsNearPrivateExecution,
@@ -10,6 +10,9 @@ import type { KeyDomainSource } from '@/core/keyring/domain'
 import type { ConfidentialSignedPayload } from '@/core/services/confidential-funding'
 import { base64ToBytes } from '@/lib/bytes'
 import { encodeNearFunctionArgs } from '@/infrastructure/chains/near/near-rpc-codecs'
+import { secp256k1 } from '@noble/curves/secp256k1'
+import { hashMessage, hexToBytes, toHex, type Hex } from 'viem'
+import { publicKeyToAddress } from 'viem/accounts'
 import { parseEvmAccountBinding, type ActiveEvmPortfolioContext } from '@/infrastructure/chains/evm'
 import type { NearMultichainSigningClient } from '@/infrastructure/keyring/multichain/near-signing-client'
 import type {
@@ -130,8 +133,27 @@ async function assertCurrentEvmIdentity(
     throw new Error('Active Wallet Account changed before confidential signing')
 }
 
-export class EvmConfidentialAuthSigner implements ConfidentialAuthSigner {
-  readonly kind = 'evm' as const
+type DeviceSigner = Readonly<{
+  resolve: HardwareEvmSigningContextResolver['resolve']
+  request: (
+    vendor: 'ledger' | 'keystone',
+    request: ShieldDeviceRequest,
+    binding: LedgerSigningBinding,
+    masterFingerprintHex?: string
+  ) => Promise<LedgerEvmSigningResponse>
+}>
+
+type HardwareDepositReview = Readonly<{
+  identity: ConfidentialSigningIdentity
+  serialized: string
+  payloadFingerprint: string
+  expiresAt: number
+}>
+
+export class ConfidentialFundingSigner {
+  private readonly hardwareDeposits = new Map<string, HardwareDepositReview>()
+  private readonly nearChain: ConfidentialNearChain | null
+  private readonly device?: DeviceSigner
 
   constructor(
     private readonly signer: EvmMultichainSigningClient,
@@ -139,8 +161,14 @@ export class EvmConfidentialAuthSigner implements ConfidentialAuthSigner {
     private readonly runActiveOperation: <T>(
       operation: () => Promise<T>
     ) => Promise<T> = operation => operation(),
-    private readonly device?: DeviceSigner
-  ) {}
+    nearChainOrDevice: ConfidentialNearChain | DeviceSigner | null = null,
+    device?: DeviceSigner
+  ) {
+    this.nearChain = nearChainOrDevice && 'chainId' in nearChainOrDevice ? nearChainOrDevice : null
+    this.device =
+      device ??
+      (nearChainOrDevice && 'request' in nearChainOrDevice ? nearChainOrDevice : undefined)
+  }
 
   private async assertCurrentIdentity(
     identity: ConfidentialSigningIdentity,
@@ -150,6 +178,11 @@ export class EvmConfidentialAuthSigner implements ConfidentialAuthSigner {
   }
 
   async resolveIdentity(chainId: ChainId): Promise<ConfidentialSigningIdentity> {
+    if (parseChainId(chainId).namespace === 'near') return this.resolveNearIdentity(chainId)
+    return this.resolveEvmIdentity(chainId)
+  }
+
+  private async resolveEvmIdentity(chainId: ChainId): Promise<ConfidentialSigningIdentity> {
     const context = await this.loadContext(chainId)
     if (!context || !supportsEvmConfidentialShield(context.keyDomainSource)) {
       throw new Error('Confidential funding requires a supported active EVM Account')
@@ -158,6 +191,7 @@ export class EvmConfidentialAuthSigner implements ConfidentialAuthSigner {
     if (context.keyDomainSource.kind === 'hardware') {
       if (!this.device) throw new Error('Confidential hardware signing is unavailable')
       return Object.freeze({
+        kind: 'evm' as const,
         context,
         address: binding.address.toLowerCase(),
         addressIndex: binding.addressIndex
@@ -185,6 +219,16 @@ export class EvmConfidentialAuthSigner implements ConfidentialAuthSigner {
     readonly payload: string
     readonly expiresAt?: number
     readonly hardwareReview?: ConfidentialHardwareMessageReview
+  }): Promise<ConfidentialSignedPayload> {
+    if (parseChainId(input.chainId).namespace === 'near') return this.signNearMessage(input)
+    return this.signEvmMessage(input)
+  }
+
+  private async signEvmMessage(input: {
+    readonly identity: ConfidentialSigningIdentity
+    readonly chainId: ChainId
+    readonly payload: string
+    readonly expiresAt?: number
   }): Promise<ConfidentialSignedPayload> {
     if (input.identity.context.keyDomainSource.kind === 'hardware') {
       const signature = await this.signHardwarePersonalMessage(input)
@@ -241,43 +285,6 @@ export class EvmConfidentialAuthSigner implements ConfidentialAuthSigner {
       }
     })
   }
-}
-
-export class ConfidentialFundingSigner implements ConfidentialAuthSigner {
-  readonly kind = 'evm' as const
-  private readonly evmAuth: EvmConfidentialAuthSigner
-
-  constructor(
-    private readonly signer: EvmMultichainSigningClient,
-    loadContext: (chainId: ChainId) => Promise<ActiveEvmPortfolioContext | null>,
-    private readonly runActiveOperation: <T>(
-      operation: () => Promise<T>
-    ) => Promise<T> = operation => operation(),
-    private readonly nearChain: ConfidentialNearChain | null = null
-  ) {
-    this.evmAuth = new EvmConfidentialAuthSigner(signer, loadContext, runActiveOperation)
-  }
-
-  private async assertCurrentIdentity(
-    identity: ConfidentialSigningIdentity,
-    chainId: ChainId
-  ): Promise<void> {
-    await assertCurrentEvmIdentity(chainId => this.resolveIdentity(chainId), identity, chainId)
-  }
-
-  async resolveIdentity(chainId: ChainId): Promise<ConfidentialSigningIdentity> {
-    if (parseChainId(chainId).namespace === 'near') return this.resolveNearIdentity(chainId)
-    return this.evmAuth.resolveIdentity(chainId)
-  }
-
-  async signMessage(input: {
-    readonly identity: ConfidentialSigningIdentity
-    readonly chainId: ChainId
-    readonly payload: string
-  }): Promise<ConfidentialSignedPayload> {
-    if (parseChainId(input.chainId).namespace === 'near') return this.signNearMessage(input)
-    return this.evmAuth.signMessage(input)
-  }
 
   private async resolveNearIdentity(chainId: ChainId): Promise<ConfidentialSigningIdentity> {
     const near = this.nearChain
@@ -332,7 +339,10 @@ export class ConfidentialFundingSigner implements ConfidentialAuthSigner {
         current.context.chainAccount.scope.accountId !==
           input.identity.context.chainAccount.scope.accountId ||
         !sameConfidentialAddress(current.address, input.identity.address) ||
-        !sameConfidentialAddress(current.peaAddress, input.identity.peaAddress) ||
+        !sameConfidentialAddress(
+          requireConfidentialPea(current),
+          requireConfidentialPea(input.identity)
+        ) ||
         current.addressIndex !== input.identity.addressIndex
       ) {
         throw new Error('Active Wallet Account changed before confidential signing')

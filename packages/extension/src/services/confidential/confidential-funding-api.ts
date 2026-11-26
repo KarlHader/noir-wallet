@@ -719,7 +719,7 @@ export class ConfidentialFundingApi {
   async createAuthPayload(
     signerId: string,
     signerChainFamily: 'evm' | 'near' = 'evm'
-  ): Promise<Readonly<{ standard: 'erc191' | 'nep413'; payload: string }>> {
+  ): Promise<Readonly<{ standard: 'erc191' | 'nep413'; payload: string; expiresAt: number }>> {
     const response = await requestJson(this.nearRpcUrl, {
       method: 'POST',
       json: {
@@ -766,6 +766,7 @@ export class ConfidentialFundingApi {
     if (signerChainFamily === 'near') {
       return Object.freeze({
         standard: 'nep413' as const,
+        expiresAt: deadline.getTime(),
         payload: JSON.stringify({
           message: JSON.stringify({
             signer_id: signerId,
@@ -899,11 +900,6 @@ export class ConfidentialFundingApi {
     }
     const normalized = normalizeNearConfidentialQuote(input)
     const nearSource = isNearChainConfidentialProtocolAsset(normalized.originAsset)
-    const walletAppFees = isPublicTransfer
-      ? NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES
-      : !isDeposit && input.referral === NOIR_SWAP_REFERRAL
-        ? NOIR_SWAP_APP_FEES
-        : []
     const request = {
       dry: input.dry,
       swapType: 'EXACT_INPUT',
@@ -958,14 +954,20 @@ export class ConfidentialFundingApi {
             )
           )
         )
-      : walletAppFees
+      : isOnchainTransfer
+        ? []
+        : isInternalSwap
+          ? NOIR_SWAP_APP_FEES
+          : isWithdrawal && input.referral === NOIR_SEND_REFERRAL
+            ? []
+            : NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES
     // Successful confidential withdrawals settle this provider fee. Request it only
     // when the dry quote omitted every app fee, so it is never stacked to 100 bps.
     const acceptObservedWithdrawFee =
       !isClusterWithdrawal &&
       isWithdrawal &&
       input.referral === NOIR_SEND_REFERRAL &&
-      walletAppFees.length === 0
+      appFees.length === 0
     let providerFees: readonly IntentsAppFee[] = []
     let quotedAppFees = appFees
     if (!isClusterWithdrawal) {
@@ -982,21 +984,18 @@ export class ConfidentialFundingApi {
       quotedAppFees =
         acceptObservedWithdrawFee && providerFees.length === 0
           ? [CONFIDENTIAL_WITHDRAW_PROVIDER_APP_FEE]
-          : walletAppFees
+          : appFees
       if (input.dry && quotedAppFees.length === 0) return baseline
-      if (
-        quotedAppFees.some(appFee => providerFees.some(fee => fee.recipient === appFee.recipient))
-      ) {
-        throw new Error('Confidential provider fee quote already includes the wallet fee recipient')
-      }
     }
-    const value = await requestJson(this.oneClickUrl('/quote'), {
-      method: 'POST',
-      signal,
-      body: JSON.stringify({
-        ...request,
-        ...(quotedAppFees.length > 0 ? { appFees: quotedAppFees } : {})
-      })
+    const viewer = input.dry
+      ? undefined
+      : (input.viewer ??
+        (input.refundType === 'CONFIDENTIAL_INTENTS' && !nearSource
+          ? ({ chainFamily: 'evm', walletAddress: input.signerId, signingMode: 'public' } as const)
+          : undefined))
+    const quote = await this.requestQuoteWithFees(request, quotedAppFees, providerFees, {
+      viewer,
+      signal
     })
     if (Object.entries(request).some(([key, value]) => quote.quoteRequest[key] !== value)) {
       throw new Error('Confidential quote does not match the requested funding route')
@@ -1005,7 +1004,7 @@ export class ConfidentialFundingApi {
     if (nearSource && quote.quote.depositMemo) {
       throw new Error('NEAR Shield quote must not include a memo')
     }
-    if (isPublicTransfer || isClusterWithdrawal) assertConfidentialQuoteBinding(quote, normalized)
+    assertConfidentialQuoteBinding(quote, normalized)
     return quote
   }
 
@@ -1091,7 +1090,7 @@ export class ConfidentialFundingApi {
         body: JSON.stringify({ ...request, dry: false, amount: amountRaw })
       })
     )
-    assertFlexibleExternalDepositQuoteBinding(quote, { ...binding, amountRaw })
+    assertFlexibleExternalDepositQuoteBinding(quote, pricedBinding)
     if (nearSource && quote.quote.depositMemo) {
       throw new Error('NEAR Shield quote must not include a memo')
     }
@@ -1161,8 +1160,30 @@ export class ConfidentialFundingApi {
     return Object.freeze({ ...quote, minimumInputRaw, expiresAt })
   }
 
+  private async requestQuoteWithFees(
+    request: ConfidentialQuoteRequest,
+    appFees: readonly IntentsAppFee[],
+    providerFees: readonly IntentsAppFee[],
+    options: { viewer?: OneClickViewer; signal?: AbortSignal }
+  ): Promise<ConfidentialQuote> {
+    if (appFees.some(appFee => providerFees.some(fee => fee.recipient === appFee.recipient))) {
+      throw new Error('Confidential provider fee quote already includes the wallet fee recipient')
+    }
+    const quote = parseQuote(
+      await requestOneClickQuote(
+        this.config.oneClickApiUrl,
+        { ...request, ...(appFees.length > 0 ? { appFees } : {}) },
+        requestJson,
+        options
+      ),
+      options.viewer
+    )
+    assertQuoteAppFees(quote, appFees, providerFees)
+    return quote
+  }
+
   private async quoteProviderFees(
-    request: Readonly<Record<string, string | number | boolean>>,
+    request: ConfidentialQuoteRequest,
     signal?: AbortSignal,
     acceptObservedWithdrawFee = false
   ) {

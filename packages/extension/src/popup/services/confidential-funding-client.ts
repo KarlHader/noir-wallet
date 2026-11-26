@@ -243,6 +243,10 @@ function parseReview(value: unknown): ConfidentialFundingReview {
     !/^\d+$/.test(review.sourceAmountRaw) ||
     !/^\d+$/.test(review.expectedOutputRaw) ||
     !/^\d+$/.test(review.minimumOutputRaw) ||
+    (review.quoteAppFeeBps !== undefined &&
+      (!Number.isSafeInteger(review.quoteAppFeeBps) ||
+        review.quoteAppFeeBps < 0 ||
+        review.quoteAppFeeBps > 10_000)) ||
     !isConfidentialRouteAddress(review.sourceAddress) ||
     (review.externalRecipient === undefined &&
       !isConfidentialRouteAddress(review.destinationAddress)) ||

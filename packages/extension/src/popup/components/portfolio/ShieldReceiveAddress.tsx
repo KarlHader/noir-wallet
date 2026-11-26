@@ -151,7 +151,12 @@ export function ShieldReceiveAddress({
       : null
   const payment = currentRecord ? depositPaymentProgress(currentRecord, now) : null
   const canPay = payment?.canPay ?? false
-  const appFeeBps = currentRecord?.quoteAppFeeBps ?? 0
+  const appFeeBps =
+    currentRecord &&
+    'quoteAppFeeBps' in currentRecord &&
+    typeof currentRecord.quoteAppFeeBps === 'number'
+      ? currentRecord.quoteAppFeeBps
+      : 0
   const refundAddress = defaultDepositRefundAddress(asset?.chain ?? null, account?.networks ?? [])
   const sourceAssetId = asset ? depositSourceAssetId(asset.token, asset.chain) : null
   const nearReady =

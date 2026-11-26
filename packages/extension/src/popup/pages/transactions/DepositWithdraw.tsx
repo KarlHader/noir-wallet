@@ -41,10 +41,10 @@ import {
 } from '@/popup/services/balance-transfer-estimate'
 import { PageHeader } from '@/popup/components/common/PageHeader'
 import { TransactionNotice } from '@/popup/components/transaction/TransactionNotice'
+import { QuoteFeeAmount } from '@/popup/components/transaction/QuoteFeeAmount'
 import { ShieldHardwareTabNotice } from '@/popup/components/transaction/ShieldHardwareTabNotice'
 import { needsShieldHardwareTab } from '@/popup/services/shield-hardware-tab'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
-import { QuoteFeeAmount } from '@/popup/components/transaction/QuoteFeeAmount'
 import { TokenIcon } from '@/popup/components/tokens/TokenIcon'
 import { TokenSelectorDialog } from '@/popup/components/tokens/TokenSelectorDialog'
 import { TokenPicker, type TokenPickerAdapter } from '@/popup/components/tokens/TokenPicker'
@@ -120,9 +120,10 @@ import type { IntentsManagedAsset } from '@/core/services/intents-managed-assets
 import {
   buildShieldTransferRequest,
   formatShieldQuoteTime,
-  getShieldTransferChainIds,
   getZcashTokenPickerChain,
   canOpenShieldActivity,
+  getShieldTransferChainIds,
+  hasShieldTransferStarted,
   isClusterTransferRoute,
   isUnsignedShieldTerminal,
   isShieldTransferRoute,
@@ -325,6 +326,8 @@ function MethodCard({
   unavailableReason?: string | null
   onClick: () => void
 }) {
+  const networkFee =
+    'networkFee' in fee && typeof fee.networkFee === 'string' ? fee.networkFee : null
   return (
     <button
       type="button"
@@ -375,14 +378,15 @@ function MethodCard({
           ) : (
             <>
               <span className="block">{fee.value}</span>
+              {fee.detail && <span className="block text-muted">{fee.detail}</span>}
             </>
           )}
         </span>
       </span>
-      {fee.networkFee && !loading && (
+      {networkFee && !loading && (
         <span className="mt-2 flex justify-between gap-2">
           <span className="shrink-0 text-muted">Network fee</span>
-          <span className="min-w-0 break-words text-right">{fee.networkFee}</span>
+          <span className="min-w-0 break-words text-right">{networkFee}</span>
         </span>
       )}
     </button>
@@ -410,6 +414,32 @@ export function DepositWithdraw({
       receiveEntry={receiveEntry}
       fixedShield={fixedShield}
     />
+  )
+}
+
+function TransferReviewSkeleton({ action }: { action: string }) {
+  return (
+    <div
+      role="status"
+      aria-label={`Preparing ${action} review`}
+      className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden px-4 pt-2 pb-4"
+    >
+      <div className="flex shrink-0 items-center gap-3">
+        <Skeleton className="size-9 rounded-full" />
+        <Skeleton className="h-7 w-28" />
+      </div>
+      <div className="space-y-3 rounded-xl bg-card px-3 py-3">
+        <div className="flex justify-between gap-4">
+          <Skeleton className="h-3 w-12" />
+          <Skeleton className="h-3 w-24" />
+        </div>
+        <div className="flex justify-between gap-4">
+          <Skeleton className="h-3 w-16" />
+          <Skeleton className="h-3 w-20" />
+        </div>
+      </div>
+      <Skeleton className="mt-auto h-11 w-full shrink-0 rounded-lg" />
+    </div>
   )
 }
 
@@ -595,6 +625,7 @@ function DepositWithdrawForm({
   }, [])
   const [retry, setRetry] = useState(0)
   const [assetPickerOpen, setAssetPickerOpen] = useState(startsWithPicker)
+  const [shieldAwaitingReview, setShieldAwaitingReview] = useState(false)
   const [networkPickerOpen, setNetworkPickerOpen] = useState(false)
   const [destinationAssetId, setDestinationAssetId] = useState<string | null>(
     initialDraft.destinationAssetId ?? null
@@ -625,7 +656,7 @@ function DepositWithdrawForm({
   const [from, setFrom] = useState<TransferDomain>(initialDraft.from)
   const [to, setTo] = useState<TransferDomain>(initialDraft.to)
   const usesConfidentialBalances =
-    from === 'shield' &&
+    (from === 'shield' || to === 'shield') &&
     (!receiveEntry || (!receiveExternal && preferredReceiveProvider !== 'zcash-shield'))
   const {
     model: portfolio,
@@ -675,7 +706,7 @@ function DepositWithdrawForm({
     () => getPrivateTransferChainIds(activeAccount, currentNetwork === 'mainnet'),
     [activeAccount, currentNetwork]
   )
-  const canLoadShield = shieldChainIds.length > 0
+  const canLoadShield = shieldChainIds.length > 0 || privateChainIds.length > 0
   const hardwareShield = canLoadShield && activeAccount?.walletSource.kind === 'hardware'
   const shieldPickerOpen =
     domainPicker !== null &&
@@ -824,6 +855,7 @@ function DepositWithdrawForm({
     setDestinationAssetId(draft.destinationAssetId ?? null)
     setAmount(draft.amount)
     setShieldSlippageBps(1)
+    setShieldAwaitingReview(false)
     setMethod(draft.method)
     setEvmMoveFee({ kind: 'tier', tier: 'standard' })
     setMaxSelected(draft.maxSelected)
@@ -883,10 +915,10 @@ function DepositWithdrawForm({
     routerNavigate
   ])
 
-  const eligibleChainIds = useMemo(
-    () => getPrivateTransferChainIds(activeAccount, currentNetwork === 'mainnet'),
-    [activeAccount, currentNetwork]
-  )
+  const eligibleChainIds =
+    isShieldTransferRoute(from, to) && from !== 'private' && to !== 'private'
+      ? shieldChainIds
+      : privateChainIds
   const nearMoveChainIds = useMemo(
     () =>
       getNearMoveChainIds({
@@ -897,8 +929,8 @@ function DepositWithdrawForm({
     [activeAccount, currentNetwork]
   )
   const moveChainIds = useMemo(
-    () => [...eligibleChainIds, ...nearMoveChainIds],
-    [eligibleChainIds, nearMoveChainIds]
+    () => [...new Set([...eligibleChainIds, ...privateChainIds, ...nearMoveChainIds])],
+    [eligibleChainIds, privateChainIds, nearMoveChainIds]
   )
   const currentShieldBalances = useMemo(
     () => shieldBalances ?? shieldPortfolioBalances(portfolio),
@@ -1547,7 +1579,9 @@ function DepositWithdrawForm({
           : Boolean(managedAsset))
   })
   const nativeReceive = receiveEntry && receiveZec && !externalReceive && receiveProvider !== null
-  const clusterAvailable = Boolean(clusterPair && managedAsset && effective)
+  const clusterAvailable = Boolean(
+    clusterPair && !crossChainPrivateTransfer && managedAsset && effective
+  )
   const destinationOptions = useMemo(() => {
     if (from !== 'shield' || !selected || !managedAsset) return []
     if (fixedDirection === 'unshield') return [{ ...selected, managed: managedAsset }]
@@ -1555,7 +1589,6 @@ function DepositWithdrawForm({
       activeAccount?.networks.some(
         network =>
           network.chain.id === item.chain.chain.id &&
-          eligibleChainIds.includes(network.chain.id) &&
           network.addresses.some(address => address.preferredForReceive) &&
           (to === 'public' || Boolean(network.privateExecutionAddress))
       )
@@ -1974,7 +2007,9 @@ function DepositWithdrawForm({
   }, [fixedDirection, scopeKey])
   const stateChange = useRef(fixedShield?.onStateChange)
   stateChange.current = fixedShield?.onStateChange
-  const reviewing = Boolean(activeShieldReview || shieldActivity || nativeReceiveState.reviewing)
+  const reviewing = Boolean(
+    shieldAwaitingReview || activeShieldReview || shieldActivity || nativeReceiveState.reviewing
+  )
   const busy = preparingShield || confirmingShield || cancellingShield || nativeReceiveState.busy
   const submittingShield =
     confirmingShield && confirmAttemptedPlanId.current === activeShieldReview?.planId
@@ -2450,7 +2485,7 @@ function DepositWithdrawForm({
       setConfirmUncertain(false)
       return 'prepared'
     } catch {
-      if (!stillCurrent()) return null
+      if (!scopeStillCurrent()) return null
       setConfirmUncertain(true)
       setShieldError('Transfer status unavailable. Check status before trying again.')
       return null
@@ -2507,7 +2542,7 @@ function DepositWithdrawForm({
         pending.planId,
         pending.payloadFingerprint
       )
-      if (canOpenShieldActivity(plan)) openShieldActivity(plan)
+      if (hasShieldTransferStarted(plan)) openShieldActivity(plan)
       else await checkShieldPlan(plan.planId)
     } catch (error) {
       const status = await checkShieldPlan(pending.planId)
@@ -2572,6 +2607,8 @@ function DepositWithdrawForm({
 
   const exitForm = fixedShield?.onBack ?? goBack
   const openShieldReview = () => {
+    if (!canReviewShield || preparingShieldRef.current) return
+    setShieldAwaitingReview(true)
     void prepareShield()
   }
   if (shieldActivity && draftScope === scopeKey) {
@@ -2787,7 +2824,10 @@ function DepositWithdrawForm({
             feeRefresh !== null ||
             (!confirmUncertain && activeShieldReview.expiresAt <= Date.now())
           }
-          onCancel={() => void cancelShieldReview()}
+          onCancel={() => {
+            setShieldAwaitingReview(false)
+            void cancelShieldReview()
+          }}
           onConfirm={() => void confirmShield()}
         />
       </div>
@@ -2917,6 +2957,31 @@ function DepositWithdrawForm({
     </div>
   )
   const shieldHasQuote = fixedDirection === 'shield' && fixedProvider === 'near-confidential'
+
+  if (
+    shieldAwaitingReview &&
+    draftScope === scopeKey &&
+    !fixedNativeRetryPath &&
+    (preparingShield || shieldError)
+  ) {
+    return (
+      <div className="page-container">
+        <PageHeader
+          title={`Confirm ${actionLabel}`}
+          showBack
+          onBack={() => setShieldAwaitingReview(false)}
+          backDisabled={preparingShield}
+        />
+        {preparingShield ? (
+          <TransferReviewSkeleton action={actionLabel} />
+        ) : (
+          <div className="p-4" aria-live="polite">
+            <TransactionNotice message={shieldError!} onRetry={openShieldReview} />
+          </div>
+        )}
+      </div>
+    )
+  }
 
   if (shieldPair && eligible && !showNativeMove && needsShieldHardwareTab(hardwareShield)) {
     const nextParams = new URLSearchParams(params)
@@ -3146,6 +3211,19 @@ function DepositWithdrawForm({
               <p role="status" className="mt-3 text-center text-sm text-muted">
                 No transferable assets
               </p>
+            )}
+            {shieldPair && !clusterSelected && selected && shieldAmountState?.amountRaw && (
+              <div className="mt-3 flex justify-between gap-3 border-t border-border/60 pt-3 text-xs">
+                <span className="text-muted">Fee</span>
+                <span className="text-right">
+                  <QuoteFeeAmount
+                    sourceAmountRaw={shieldAmountState.amountRaw}
+                    decimals={selected.asset.metadata.decimals}
+                    symbol={symbol}
+                    bps={NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES[0]?.fee}
+                  />
+                </span>
+              </div>
             )}
             {(selected?.chain.chain.family === 'evm' || nearPublicPrivate) &&
               clusterPair &&

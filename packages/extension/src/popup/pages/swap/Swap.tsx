@@ -154,12 +154,10 @@ import type { FundingSource } from '@/types/wallet'
 import { PageHeader } from '../../components/common/PageHeader'
 import type { BalanceDomain } from '../../components/account/BalanceDomainTabs'
 import { homeActivityPath } from '@/popup/services/home-navigation'
-import {
-  swapModeLabels,
-  TransactionModeDropdown
-} from '@/popup/components/transaction/TransactionModeDropdown'
+import { TransactionModeDropdown } from '@/popup/components/transaction/TransactionModeDropdown'
 import {
   balanceTransferLabel,
+  getPrivateTransferChainIds,
   resolveCrossChainPrivateWithdrawRoute
 } from '@/popup/services/private-balance-transfer'
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
@@ -683,6 +681,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       )
     )
   const confidentialShieldAvailable =
+    getPrivateTransferChainIds(storageV2Account, currentNetwork === 'mainnet').length > 0 ||
     getShieldTransferChainIds(storageV2Account, currentNetwork === 'mainnet').length > 0
   const nativeZecConfidentialAvailable = hasNativeZecConfidentialSwapRoute(
     storageV2Account,
@@ -5876,10 +5875,9 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
             (!privateSwapRequested || isSelectablePrivateSource(token))
         )
       await openModal({
-        position: crossChainSendRequested ? 'bottom' : 'fullscreen',
         showCloseButton: false,
         scroll: 'body',
-        fixedHeight: crossChainSendRequested,
+        fixedHeight: true,
         className: 'gap-0 p-0',
         body: resolve => (
           <TokenSelectorContent
@@ -7906,27 +7904,6 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         )))
   const ordinarySwapInput = ordinarySwapRequested && viewStep === 'input' && !resumingApprovalReview
   const swapControlsDisabled = balanceDomainPending || shieldBusy || isPreparingReview || isSending
-  const restoringShieldPair =
-    ordinarySwapInput &&
-    shieldSwapSelected &&
-    useSharedSwapPair &&
-    (!swapPreferencesHydrated ||
-      (!accountNetworksError &&
-        !shieldSourceInitialized.current &&
-        isSameSwapAsset(ZEC_ZCASH_ASSET, sharedSwapPair.tokenInId) &&
-        (!accountNetworksReady || defaultShieldZecSource === 'native-shielded')))
-
-  if (restoringShieldPair) {
-    return (
-      <div className="page-container" aria-busy="true">
-        <PageHeader title={swapModeLabels.shield} {...getHeaderProps()} />
-        <div className="space-y-6 px-4 py-5">
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-        </div>
-      </div>
-    )
-  }
 
   return (
     <div

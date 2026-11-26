@@ -43,7 +43,10 @@ import zecLendingArtwork from '@/images/zec-lending.webp'
 import zcashChainIcon from '@/images/zcash-chain.svg'
 import { AssetDetailBalanceRow } from './AssetDetailBalanceRow'
 import { PrivateAddressWarningDialog } from '@/popup/components/account/PrivateAddressWarningDialog'
-import type { BalanceTransferIntent } from '@/popup/services/private-balance-transfer'
+import {
+  getPrivateTransferChainIds,
+  type BalanceTransferIntent
+} from '@/popup/services/private-balance-transfer'
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
 import {
   getPrivateTransferChainIds,
@@ -286,15 +289,11 @@ export function AssetDetail() {
     evmMainAddress
   )
   const shieldChainIds = getShieldTransferChainIds(storageV2Account, currentNetwork === 'mainnet')
-  const hasConfidentialCapability = shieldChainIds.length > 0
   const evmShieldEligible = Boolean(chain && shieldChainIds.includes(chain.chain.id))
   const refreshConfidentialBalances =
-    evmShieldEligible || (chain?.chain.family === 'zcash' && hasConfidentialCapability)
-  const { confidential } = usePortfolioSnapshot(effectiveWalletId, effectiveAccountId, {
-    enabled: refreshConfidentialBalances,
-    autoRefresh: false,
-    confidentialAuthorize: false
-  })
+    privateTransferEligible ||
+    (chain?.chain.family === 'zcash' &&
+      getPrivateTransferChainIds(storageV2Account, currentNetwork === 'mainnet').length > 0)
   const loadingConfidentialBalance =
     refreshConfidentialBalances &&
     Boolean(portfolioScopeKey) &&
@@ -319,6 +318,10 @@ export function AssetDetail() {
         assetId: asset.asset.id
       })
     : null
+  const hasConfidentialCapability =
+    currentNetwork === 'mainnet' &&
+    (shieldChainIds.length > 0 || getPrivateTransferChainIds(storageV2Account, true).length > 0)
+  const modeScopeKey = JSON.stringify([currentNetwork, effectiveWalletId, effectiveAccountId])
   const enabledIncognito = useSettingsStore(state => state.incognitoCardScopes[modeScopeKey])
   const supportsIncognito =
     !accountContextChanging &&
@@ -1267,6 +1270,7 @@ export function AssetDetail() {
                   return (
                     <AssetDetailBalanceRow
                       key={domain}
+                      shielded={domain === 'shield'}
                       onSelect={() => selectDetailMode(domain)}
                       label={
                         domain === 'shield'

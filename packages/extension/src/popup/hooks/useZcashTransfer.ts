@@ -833,8 +833,11 @@ export function useZcashTransfer({
         isZcashSendRecipientReady(effectiveToAddress, recipientFormatError, resolvingRecipientName))
     ) {
       if (isConfidentialMove) beginMoveReview()
-      setReviewedTransfer(isConfidentialMove ? null : { amount, fee: selectedFeeZec })
-      setReviewFeeRefreshed(false)
+      setReviewedUnshieldMax(nativeUnshieldMax ? { amount, fee: selectedFeeZec } : null)
+      if (shieldReceive?.actionLabel) {
+        if (isMaxFeeMode) void maxTransfer.request(true)
+        else feeEstimate.retry()
+      }
       setShowReview(true)
     }
   }

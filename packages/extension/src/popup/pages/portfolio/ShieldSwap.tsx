@@ -22,6 +22,7 @@ import { confidentialDestinationFormToken } from '@/popup/services/swap-page-mod
 import { formatBaseUnitAmount, formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import { classifyError } from '@/lib/errors'
 import { formatShieldSymbol } from '@/lib/format'
+import { formatSymbol } from '@/lib/format'
 import { useWalletStore } from '@/store/wallet-store'
 import { useSettingsStore } from '@/store/settings-store'
 import { useSwapPreferences, type SavedSwapTokenSelection } from '@/store/swap-store'
@@ -40,8 +41,8 @@ import {
 } from '@/popup/components/swap/SwapInputView'
 import { estimateSwapOutputFromPrices, getSwapAmountValues } from '@/popup/services/swap-estimate'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
-import { QuoteFeeAmount } from '@/popup/components/transaction/QuoteFeeAmount'
 import { TransactionNotice } from '@/popup/components/transaction/TransactionNotice'
+import { QuoteFeeAmount } from '@/popup/components/transaction/QuoteFeeAmount'
 import { ShieldHardwareTabNotice } from '@/popup/components/transaction/ShieldHardwareTabNotice'
 import { needsShieldHardwareTab } from '@/popup/services/shield-hardware-tab'
 import { getSwapQuoteNotice } from '@/popup/services/swap-quote-error-message'
@@ -343,6 +344,11 @@ function ShieldSwapForm({
         ) ??
         sourceChoices.find(asset => asset.asset.asset.id !== toId) ??
         null)
+  useEffect(() => {
+    if (active && !preferredSourceId && from && displayBalances) {
+      setFromId(from.asset.asset.id)
+    }
+  }, [active, preferredSourceId, from, displayBalances])
   const ethereumUsdcContract = getEvmNetworkConfigs(network)
     .find(config => config.chainId === 'eip155:1')
     ?.usdcContract?.toLowerCase()
@@ -1268,8 +1274,7 @@ function ShieldSwapForm({
           token={fromToken}
           fallbackAssetId={preferredSourceId ?? undefined}
           fallbackSymbol={
-            findSavedSwapToken(tokens, preferredSourceId)?.symbol ??
-            (fromId === null ? sharedPair?.tokenInSymbol : undefined)
+            sharedPair?.tokenInSymbol ?? findSavedSwapToken(tokens, preferredSourceId)?.symbol
           }
           displaySymbol={fromDisplaySymbol}
           tokenBadgeBlockchain={fromPickerChain?.badgeBlockchain}
@@ -1314,8 +1319,7 @@ function ShieldSwapForm({
           token={toToken}
           fallbackAssetId={preferredDestinationId ?? undefined}
           fallbackSymbol={
-            findSavedSwapToken(tokens, preferredDestinationId)?.symbol ??
-            (toId === null ? sharedPair?.tokenOutSymbol : undefined)
+            sharedPair?.tokenOutSymbol ?? findSavedSwapToken(tokens, preferredDestinationId)?.symbol
           }
           displaySymbol={toDisplaySymbol}
           tokenBadgeBlockchain={
@@ -1332,7 +1336,7 @@ function ShieldSwapForm({
           isAmountLoading={previewLoading}
           isEstimatedAmount={previewLoading && Boolean(displayOutput)}
         />
-        {preview && previewRequest && from && to && previewOutput && (
+        {preview && from && to && previewOutput && (
           <SwapProviderCard
             slippage={slippage}
             providerName="near-confidential"
@@ -1341,7 +1345,7 @@ function ShieldSwapForm({
             details={
               preview.appFeeBps !== undefined || preview.timeEstimateSeconds !== undefined ? (
                 <div className="mt-1.5 space-y-1.5 text-muted">
-                  {preview.appFeeBps !== undefined && (
+                  {preview.appFeeBps !== undefined && previewRequest && (
                     <div className="flex items-center justify-between gap-2">
                       <span>Fee</span>
                       <span className="text-right text-foreground">
@@ -1477,7 +1481,7 @@ function ShieldSwapForm({
         {active && picker === 'from' && (
           <ShieldTokenPicker
             rows={fromPickerItems}
-            policy="grouped"
+            policy="grouped-source"
             balancesHidden={hidden}
             loading={!fromPickerReady || status === 'loading'}
             selectedKey={

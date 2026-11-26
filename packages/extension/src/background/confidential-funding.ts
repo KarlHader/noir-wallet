@@ -31,6 +31,7 @@ import { EvmMultichainSigningClient } from '@/infrastructure/keyring/multichain/
 import { NearMultichainSigningClient } from '@/infrastructure/keyring/multichain/near-signing-client'
 import { parseChainId } from '@/core/chains/registry'
 import { parseSigningCommandId } from '@/core/keyring/ports/signing'
+import { HardwareEvmSigningContextResolver } from '@/infrastructure/keyring/hardware-evm-signing-context'
 import {
   IndexedDbCredentialRepository,
   IndexedDbStorageV2Repository,
@@ -392,7 +393,26 @@ export function createBackgroundConfidentialFundingCoordinator(
             publicKey: context.publicKey
           })
         }
-      }
+      },
+      DEFAULT_NETWORK === 'mainnet'
+        ? {
+            resolve: chainAccount => hardware.resolve(chainAccount),
+            request: (vendor, request, binding, masterFingerprintHex) => {
+              if (vendor === 'ledger') return requestLedgerSignature(request, binding)
+              if (!masterFingerprintHex) throw new Error('Keystone account fingerprint unavailable')
+              if (request.kind === 'personal-sign') {
+                return requestKeystoneEvmPersonalSignature(
+                  { ...request, address: request.expectedAddress, masterFingerprintHex },
+                  binding
+                )
+              }
+              return requestKeystoneEvmTransactionSignature(
+                { ...request, address: request.expectedAddress, masterFingerprintHex },
+                binding
+              )
+            }
+          }
+        : undefined
     ),
     repository: new IndexedDbTransactionRepository(),
     assets,

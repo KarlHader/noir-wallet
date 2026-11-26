@@ -94,6 +94,7 @@ async function harness(
     sourceAmountRaw: '1000',
     amountRaw: '990',
     depositAddress: `deposit-${sequence}.near`,
+    oneClickOrder: ownerOrder(`deposit-${sequence}.near`),
     destinationAddress: destinationAccount,
     destinationChain: chainName,
     token: protocolAssetId,
@@ -1649,6 +1650,19 @@ test.describe('confidential funding persisted recovery', () => {
     expect(h.state.signatures).toBe(1)
   })
 
+  test('ignores formal quote metadata when direct private Shield withdrawal fees are unchanged', async () => {
+    const h = directPreparationHarness()
+    const review = await h.coordinator.prepare(h.request('60'))
+    h.state.formalQuoteAppFees = [
+      { recipient: 'platform.near', fee: 50, limitOrderId: 'quote-specific' }
+    ]
+    await expect(h.coordinator.confirm(review.planId, review.payloadFingerprint)).rejects.toThrow(
+      'unexpected signature'
+    )
+    expect(h.state.formalQuotes).toBe(1)
+    expect(h.state.signatures).toBe(1)
+  })
+
   test('binds a direct Shield withdrawal fee to its review before signing', async () => {
     const h = directPreparationHarness()
     const review = await h.coordinator.prepare(h.request('60'))
@@ -2993,6 +3007,7 @@ test.describe('confidential funding persisted recovery', () => {
 
   test('completes a Shield receive only after its own settlement and a confirmed source', async () => {
     const planId = 'settled-direct-deposit'
+    const queriedOrders = []
     const transactionId = `tx:confidential:${planId}`
     const protocolAssetId = 'nep141:eth.omft.near'
     const transactionHash = `0x${'cd'.repeat(32)}`
@@ -3028,6 +3043,7 @@ test.describe('confidential funding persisted recovery', () => {
       confidentialBaselineRaw: '0',
       depositQuote: {
         correlationId: 'quote-one',
+        oneClickOrder: ownerOrder('0x3333333333333333333333333333333333333333'),
         quoteRequest: {},
         quote: {
           amountIn: '1000',
@@ -3082,14 +3098,22 @@ test.describe('confidential funding persisted recovery', () => {
       new ConfidentialFundingCoordinator({
         network: 'mainnet',
         api: {
-          getStatus: async () =>
-            providerStatus === 'SUCCESS'
-              ? { status: 'SUCCESS', settledAmountOutRaw: '980' }
-              : { status: 'PROCESSING' },
+          getStatus: async () => {
+            throw new Error('Scoped status must not use the legacy address-only endpoint')
+          },
           getBalances: async () => {
             if (balancesFail) throw new Error('balance service unavailable')
             return [{ tokenId: confidentialPrivateTokenId(protocolAssetId), available: '5000' }]
           }
+        },
+        queryOneClickOrderStatus: async ({ order }) => {
+          queriedOrders.push(order)
+          expect(order).toEqual(ownerOrder('0x3333333333333333333333333333333333333333'))
+          return ownerStatus(
+            providerStatus === 'SUCCESS'
+              ? { status: 'SUCCESS', settledAmountOutRaw: '980' }
+              : { status: 'PROCESSING' }
+          )
         },
         store: {
           getPlan: async () => structuredClone(plan),
@@ -3150,6 +3174,7 @@ test.describe('confidential funding persisted recovery', () => {
     expect((await coordinatorFor(true, 'SUCCESS', true).continuePlan(planId)).phase).toBe(
       'deposit-confirming'
     )
+    expect(queriedOrders.length).toBeGreaterThan(0)
     expect((await coordinatorFor(true, 'SUCCESS').continuePlan(planId)).phase).toBe('ready')
     const settled = await repository.get(scope, transactionId)
     expect(settled.segments.find(segment => segment.role === 'origin').status).toBe('final')

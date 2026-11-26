@@ -318,7 +318,7 @@ export function ConfidentialActivityView({
                   ? 'Transaction Failed'
                   : progressTitle
         }
-        onClose={inDialog ? undefined : onDone}
+        onClose={!inDialog && display?.operation === 'swap' ? onDone : undefined}
         footer={
           <div className="space-y-2">
             {scopedActivity && (

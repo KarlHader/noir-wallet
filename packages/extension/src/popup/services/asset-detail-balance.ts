@@ -109,7 +109,16 @@ export function getAssetDetailCategories(
     }
   }
 
-  const domains = selectAssetDetailDomains(family, raw, privateEligible)
+  const domains = [...selectAssetDetailDomains(family, raw, privateEligible)].filter(
+    domain =>
+      domain !== 'shield' ||
+      family !== 'evm' ||
+      shieldEligible ||
+      (raw.shield !== null && BigInt(raw.shield) > 0n)
+  )
+  if (family === 'evm' && shieldEligible && !domains.includes('shield')) {
+    domains.splice(2, 0, 'shield')
+  }
 
   const fiat = Object.fromEntries(
     (['all', 'public', 'shield', 'private'] as const).map(domain => [

@@ -326,7 +326,7 @@ test('quotes a NEAR public-private move through 1Click and pays the solver depos
     tokenOut: asset,
     amountIn: '1000000',
     slippageBps: 50,
-    sender: 'Alice.near',
+    sender: 'alice.near',
     recipient: 'ab'.repeat(32),
     confidentiality: 'basic'
   }
@@ -388,7 +388,9 @@ test('quotes a NEAR public-private move through 1Click and pays the solver depos
     const plan = await service.readNearTransactionBatchPlan(quote.quoteHandle)
     expect(plan.transactions).toHaveLength(1)
     expect(plan.transactions[0].receiverId).toBe('usdt.tether-token.near')
-    const transfer = plan.transactions[0].actions.find(action => action.methodName === 'ft_transfer')
+    const transfer = plan.transactions[0].actions.find(
+      action => action.methodName === 'ft_transfer'
+    )
     expect(transfer.args).toMatchObject({ receiver_id: depositAddress, amount: request.amountIn })
     expect(transfer.args).not.toHaveProperty('memo')
     expect(transfer.args.receiver_id).not.toBe(request.recipient)
@@ -1392,9 +1394,9 @@ test('persists one NEAR wrap row and derives native NEAR only as a from view', a
     rheaChainId: 'near'
   })
   expect(presented[1]).toBe(persisted.tokens[0])
-  expect(() =>
-    parseRheaSwapCatalogResult({ tokens: presented, failedChainIds: [] })
-  ).toThrow('RHEA Swap catalog contains duplicates')
+  expect(() => parseRheaSwapCatalogResult({ tokens: presented, failedChainIds: [] })).toThrow(
+    'RHEA Swap catalog contains duplicates'
+  )
 
   const destination = await serviceFor([wrapRow]).listTokens({
     direction: 'cross-chain-to',

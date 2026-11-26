@@ -90,7 +90,9 @@ export function projectPortfolioForDomain(
     if (raw === null) continue
     if (
       raw === '0' &&
-      options.evmPrivateAvailable === false &&
+      (domain === 'shield'
+        ? (options.evmShieldAvailable ?? options.evmPrivateAvailable)
+        : options.evmPrivateAvailable) === false &&
       domainBalanceFamily(asset) === 'evm' &&
       domain !== 'public'
     )
