@@ -172,6 +172,7 @@ export class PublicConfidentialTransfer {
   private readonly queryStatus: typeof queryOneClickOrderStatus
   private readonly getTokens: () => Promise<readonly SwapToken[]>
   private readonly resolveZcashViewer?: typeof resolveZcashOneClickViewer
+  private readonly resolvePrivateWithdrawRefundAddress?: ResolvePrivateWithdrawRefundAddress
 
   constructor(
     api: Pick<ConfidentialFundingApi, 'quote'>,
@@ -181,13 +182,15 @@ export class PublicConfidentialTransfer {
     api: Pick<ConfidentialFundingApi, 'quote'>,
     queryStatus: typeof queryOneClickOrderStatus,
     getTokens?: () => Promise<readonly SwapToken[]>,
-    resolveZcashViewer?: typeof resolveZcashOneClickViewer
+    resolveZcashViewer?: typeof resolveZcashOneClickViewer,
+    resolvePrivateWithdrawRefundAddress?: ResolvePrivateWithdrawRefundAddress
   )
   constructor(
     private readonly api: Pick<ConfidentialFundingApi, 'quote'>,
     queryStatusOrTokens: typeof queryOneClickOrderStatus | (() => Promise<readonly SwapToken[]>),
     getTokens?: () => Promise<readonly SwapToken[]>,
-    resolveZcashViewer?: typeof resolveZcashOneClickViewer
+    resolveZcashViewer?: typeof resolveZcashOneClickViewer,
+    resolvePrivateWithdrawRefundAddress?: ResolvePrivateWithdrawRefundAddress
   ) {
     // The two-argument form injects tokens; the scoped status reader is supplied separately in production.
     const injectedTokens = arguments.length === 2
@@ -201,6 +204,7 @@ export class PublicConfidentialTransfer {
       ? (queryStatusOrTokens as () => Promise<readonly SwapToken[]>)
       : (getTokens ?? fetchSwapTokens)
     this.resolveZcashViewer = resolveZcashViewer
+    this.resolvePrivateWithdrawRefundAddress = resolvePrivateWithdrawRefundAddress
   }
 
   async quote(
@@ -342,8 +346,10 @@ export class PublicConfidentialTransfer {
     signal?: AbortSignal
   ) {
     const referral = request.extensions?.referral
+    if (!isNoirPublicConfidentialTransferReferral(referral) && referral !== NOIR_SWAP_REFERRAL) {
+      throw new Error('Confidential transfer route is invalid')
+    }
     if (
-      (!isNoirPublicConfidentialTransferReferral(referral) && referral !== NOIR_SWAP_REFERRAL) ||
       request.confidentiality !== 'basic' ||
       !request.recipient ||
       (!/^[1-9]\d*$/.test(request.fromChain) &&
@@ -358,20 +364,42 @@ export class PublicConfidentialTransfer {
     ) {
       throw new Error('Confidential NEAR sender is invalid')
     }
+    const binding = {
+      referral,
+      originAsset,
+      destinationAsset,
+      recipient: /^[1-9]\d*$/.test(request.toChain)
+        ? request.recipient.toLowerCase()
+        : request.recipient,
+      amountRaw: request.amountIn,
+      depositType: 'ORIGIN_CHAIN' as const,
+      recipientType: 'DESTINATION_CHAIN' as const,
+      slippageBps: request.slippageBps
+    } as const
+    if (scope && isPrivateWithdrawPurpose(scope.purpose)) {
+      const refundAddress = await this.resolvePrivateWithdrawRefundAddress?.(scope)
+      if (!refundAddress || refundAddress.toLowerCase() === request.sender.toLowerCase()) {
+        throw new Error('Shield refund account is unavailable')
+      }
+      signal?.throwIfAborted()
+      return this.api.quote(
+        {
+          ...binding,
+          signerId: refundAddress.toLowerCase(),
+          dry: ownership.dry,
+          refundType: 'CONFIDENTIAL_INTENTS',
+          settlement: 'private-withdrawal'
+        },
+        signal
+      )
+    }
     return this.api.quote(
       {
-        referral,
-        originAsset,
-        destinationAsset,
+        ...binding,
         signerId:
           request.fromChain === 'zcash' || request.fromChain === 'near'
             ? request.sender
             : request.sender.toLowerCase(),
-        recipient: /^[1-9]\d*$/.test(request.toChain)
-          ? request.recipient.toLowerCase()
-          : request.recipient,
-        amountRaw: request.amountIn,
-        depositType: 'ORIGIN_CHAIN',
         refundType: 'ORIGIN_CHAIN',
         ...ownership,
         ...(referral === NOIR_SWAP_REFERRAL ? { settlement: 'onchain-transfer' as const } : {})

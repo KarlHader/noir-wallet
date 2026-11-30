@@ -832,6 +832,17 @@ async function readDirectoryNearPrivateExecutionAddress(
   }
 }
 
+async function resolvePrivateWithdrawRefundAddress(scope: {
+  readonly walletId: string
+  readonly accountId: string
+}) {
+  if (!confidentialFundingCoordinator) throw new Error('Shield refund account is unavailable')
+  return confidentialFundingCoordinator.resolveShieldAccountAddress({
+    keyDomainId: scope.walletId,
+    accountId: scope.accountId
+  })
+}
+
 async function requireCurrentPrivateSwapQuote(
   quoteHandle: string,
   executionMode?: 'main' | 'private',

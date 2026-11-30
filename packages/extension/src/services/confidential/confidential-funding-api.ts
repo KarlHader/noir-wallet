@@ -851,7 +851,7 @@ export class ConfidentialFundingApi {
       | {
           readonly dry: false
           readonly refundType: 'CONFIDENTIAL_INTENTS'
-          readonly viewer?: never
+          readonly viewer?: OneClickViewer | null
         }
       | {
           readonly dry: false
@@ -900,8 +900,8 @@ export class ConfidentialFundingApi {
     }
     const normalized = normalizeNearConfidentialQuote(input)
     const nearSource = isNearChainConfidentialProtocolAsset(normalized.originAsset)
-    const request = {
-      dry: input.dry,
+    const request = createOneClickQuoteRequest({
+      dry: normalized.dry,
       swapType: 'EXACT_INPUT',
       slippageTolerance: normalized.slippageBps,
       originAsset: normalized.originAsset,
@@ -913,10 +913,7 @@ export class ConfidentialFundingApi {
       recipient: normalized.recipient,
       recipientType: normalized.recipientType,
       ...(nearSource ? { depositMode: NEAR_CONFIDENTIAL_DEPOSIT_MODE } : {}),
-      deadline: new Date(Date.now() + 60 * 60_000).toISOString(),
       referral: normalized.referral,
-      quoteWaitingTimeMs: 0,
-      ...(appFees ? { appFees } : {}),
       confidentiality: 'basic'
     }
     // Successful confidential withdrawals settle this provider fee. Request it only
@@ -987,12 +984,18 @@ export class ConfidentialFundingApi {
           : appFees
       if (input.dry && quotedAppFees.length === 0) return baseline
     }
-    const viewer = input.dry
-      ? undefined
-      : (input.viewer ??
-        (input.refundType === 'CONFIDENTIAL_INTENTS' && !nearSource
-          ? ({ chainFamily: 'evm', walletAddress: input.signerId, signingMode: 'public' } as const)
-          : undefined))
+    const explicitViewer = input.dry ? undefined : input.viewer
+    const viewer =
+      input.dry || explicitViewer === null
+        ? null
+        : (explicitViewer ??
+          (input.refundType === 'CONFIDENTIAL_INTENTS' && !nearSource
+            ? ({
+                chainFamily: 'evm',
+                walletAddress: input.signerId,
+                signingMode: 'public'
+              } as const)
+            : null))
     const quote = await this.requestQuoteWithFees(request, quotedAppFees, providerFees, {
       viewer,
       signal
@@ -1024,7 +1027,7 @@ export class ConfidentialFundingApi {
       refundType: 'ORIGIN_CHAIN'
     })
     const nearSource = isNearChainConfidentialProtocolAsset(normalized.originAsset)
-    const request = {
+    const request = createOneClickQuoteRequest({
       dry: input.quoteAmountRaw === undefined,
       swapType: 'FLEX_INPUT',
       slippageTolerance: input.slippageBps,
@@ -1037,7 +1040,6 @@ export class ConfidentialFundingApi {
       recipient: normalized.recipient,
       recipientType: 'CONFIDENTIAL_INTENTS',
       ...(nearSource ? { depositMode: NEAR_CONFIDENTIAL_DEPOSIT_MODE } : {}),
-      deadline: new Date(Date.now() + 60 * 60_000).toISOString(),
       referral: NOIR_RECEIVE_REFERRAL,
       confidentiality: 'basic'
     })
@@ -1183,7 +1185,7 @@ export class ConfidentialFundingApi {
   }
 
   private async quoteProviderFees(
-    request: ConfidentialQuoteRequest,
+    request: OneClickQuoteRequest,
     signal?: AbortSignal,
     acceptObservedWithdrawFee = false
   ) {

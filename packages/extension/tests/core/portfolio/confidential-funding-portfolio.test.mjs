@@ -562,37 +562,50 @@ test(
       storage: { local: storage, session: storage },
       runtime: { sendMessage: async message => updates.push(message) }
     }
-    const { useWalletStore } = await import('../../../src/store/wallet-store.ts')
     const { getConfidentialFundingMessageHandler } =
       await import('../../../src/background/confidential-funding-messages.ts')
-    const wallet = useWalletStore.getState()
-    const previousScope = {
-      currentNetwork: wallet.currentNetwork,
-      currentWalletId: wallet.currentWalletId,
-      currentAccountId: wallet.currentAccountId
-    }
     const scope = { network: 'mainnet', keyDomainId: 'wallet:one', accountId: 'account:one' }
     const message = { scope, authorize: true }
     const handler = getConfidentialFundingMessageHandler('REFRESH_CONFIDENTIAL_BALANCES')
     const { AccountContextTransitionCoordinator } =
       await import('../../../src/background/account-context-transition.ts')
     const accountContextTransition = new AccountContextTransitionCoordinator()
-    const context = refreshBalances => ({
-      coordinator: { refreshBalances },
+    let activeAccount = scope.accountId
+    const context = getBalances => ({
+      coordinator: new ConfidentialFundingCoordinator({
+        network: scope.network,
+        evmNetworks: [{ chainId: 'eip155:1', rpcUrl: 'https://rpc.example.test' }],
+        signer: {
+          resolveIdentity: () =>
+            accountContextTransition.runActiveOperation(async () => ({
+              context: { chainAccount: { scope } }
+            }))
+        },
+        store: {
+          getSession: async () => ({ accessToken: 'token', expiresAt: 1_000_000 }),
+          putBalances: async () => {}
+        },
+        api: { getBalances },
+        now: () => 1000,
+        refreshPortfolio: async target => {
+          if (target.balanceUpdated && target.accountId === activeAccount) {
+            await chrome.runtime.sendMessage({
+              type: 'PORTFOLIO_UPDATED',
+              walletId: target.keyDomainId,
+              accountId: target.accountId
+            })
+          }
+        }
+      }),
       accountContextTransition
     })
     try {
-      Object.assign(wallet, {
-        currentNetwork: 'mainnet',
-        currentWalletId: scope.keyDomainId,
-        currentAccountId: scope.accountId
-      })
       const balances = [{ tokenId: 'token', available: '1', source: 'api' }]
       // A refresh may authorize through the signer, which serializes its own
       // account validation/signature. It must not wait behind its caller.
       expect(
         await handler(
-          context(() => accountContextTransition.runActiveOperation(async () => balances)),
+          context(async () => balances),
           message
         )
       ).toBe(balances)
@@ -601,10 +614,7 @@ test(
       ])
 
       updates.length = 0
-      await handler(
-        context(async () => balances),
-        { ...message, notifyPortfolio: false }
-      )
+      await handler(context(async () => balances), { ...message, notifyPortfolio: false })
       expect(updates).toEqual([])
 
       await expect(
@@ -619,19 +629,19 @@ test(
 
       await handler(
         context(async () => {
-          wallet.currentAccountId = 'account:two'
+          activeAccount = 'account:two'
           return balances
         }),
         message
       )
       expect(updates).toEqual([])
     } finally {
-      Object.assign(wallet, previousScope)
       if (previousChrome === undefined) delete globalThis.chrome
       else globalThis.chrome = previousChrome
     }
   }
 )
+
 
 test(
   'native ZEC Confidential quote authorization does not block account switching',

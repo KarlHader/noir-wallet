@@ -83,6 +83,10 @@ function privateQuoteSourceFamily(fromChain: string): PrivateQuoteSourceFamily {
   }
 }
 
+export function isPrivateWithdrawPurpose(purpose?: PrivateQuotePurpose): boolean {
+  return purpose === 'private-transfer' || purpose === 'private-cross-chain-withdraw'
+}
+
 export function publicConfidentialRefundViewer(
   fromChain: ChainRef,
   walletAddress: string,

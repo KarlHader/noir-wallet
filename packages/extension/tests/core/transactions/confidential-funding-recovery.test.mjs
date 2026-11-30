@@ -434,7 +434,7 @@ async function harness(
         state.refreshTargets.push(target ?? null)
       }
     })
-  return { initial, state, store, repository, api, restart }
+  return { initial, state, store, repository, api, restart, signer }
 }
 
 function directPreparationHarness(protocolTokens, getNativeZecActiveAccount) {
@@ -3646,6 +3646,7 @@ test.describe('confidential funding persisted recovery', () => {
         quotedSlippages.push(input.slippageBps)
         return {
           correlationId: depositAddress,
+          oneClickOrder: ownerOrder(depositAddress, input.viewer?.walletAddress),
           quoteRequest: {
             ...input,
             amount: input.amountRaw,

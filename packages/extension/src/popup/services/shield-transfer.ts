@@ -256,6 +256,7 @@ export function listShieldFundingAssets(
   const catalog = [...managedAssets.filter(asset => asset.management === 'evm'), ...native]
   const seen = new Set<string>()
   const listed = catalog.flatMap(managed => {
+    if (options?.zcashOnly && managed.chainId !== zcashChainId) return []
     if (seen.has(managed.protocolAssetId)) return []
     const chain =
       chains.get(managed.chainId) ??
@@ -276,7 +277,10 @@ export function listShieldFundingAssets(
     seen.add(managed.protocolAssetId)
     return [{ asset, chain, managed, marketAssetId: token.coingeckoId?.trim() || undefined }]
   })
-  return [...listed, ...nearShieldFundingAsset(model, chains, tokensByAssetId, network, seen)]
+  return [
+    ...listed,
+    ...(model ? nearShieldFundingAsset(model, chains, tokensByAssetId, network, seen) : [])
+  ]
 }
 
 function nearShieldEnabled(): boolean {

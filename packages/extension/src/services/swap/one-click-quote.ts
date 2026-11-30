@@ -16,6 +16,7 @@ export interface OneClickQuoteRequest {
   readonly recipientType: 'DESTINATION_CHAIN' | 'CONFIDENTIAL_INTENTS'
   readonly referral: NoirIntentsReferral
   readonly confidentiality?: 'basic'
+  readonly depositMode?: 'SIMPLE'
   readonly appFees?: readonly IntentsAppFee[]
   readonly deadline: string
   readonly quoteWaitingTimeMs: number

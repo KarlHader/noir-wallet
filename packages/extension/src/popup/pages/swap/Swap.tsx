@@ -7676,7 +7676,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                                   BigInt(quoteResult.minAmountOut) <
                                     BigInt(privateFundingMinimumRaw)
                                 ? `Increase the amount to receive enough ${swap.tokenOut?.symbol ?? 'Gas'}`
-                                : (reverseError ?? swap.quoteError)
+                                : (reverseError ?? currentSwapFeeError?.message ?? swap.quoteError)
         }
         onEnableReceiveNetwork={
           ordinarySwapRequested &&

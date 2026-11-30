@@ -23,7 +23,7 @@ import {
   ExternalShieldDepositError,
   type ExternalShieldDepositFailureStage
 } from '@/core/services/confidential-funding/confidential-external-deposit'
-import { isAddress } from 'viem'
+import { isAddress, toHex } from 'viem'
 import {
   acceptNearDirectDeposit,
   planNearIncognitoCluster,
@@ -31,6 +31,7 @@ import {
   type NearIncognitoClusterPlan
 } from '@/core/chains/near/near-incognito-move'
 import { getEvmNetworkConfig, getNearNetworkConfig } from '@/config/networks'
+import { supportsLedgerNativeZecConfidentialSwap } from '@/core/chains/evm/execution-capability'
 import { parseZcashAddress } from '@/core/address-book/address-book'
 import { isValidExternalRecipient } from './confidential-funding-recipient'
 import type { PortfolioReadModel } from '@/core/portfolio'
@@ -541,6 +542,16 @@ function normalizeStatus(value: string): string {
 function shieldWithdrawStillReserves(row: ConfidentialFundingPlan['withdraws'][number]): boolean {
   const status = normalizeStatus(row.status)
   if (status === 'SUCCESS' || status === 'COMPLETED' || status === 'REFUNDED') return false
+  return (
+    status === 'SIGNED' ||
+    status === 'PROCESSING' ||
+    row.signedPayload !== undefined ||
+    row.intentHash !== undefined ||
+    row.depositAddress.length > 0
+  )
+}
+
+function isIntentQuoteExpiry(error: unknown): boolean {
   return (
     status === 'SIGNED' ||
     status === 'PROCESSING' ||
@@ -2732,14 +2743,15 @@ export class ConfidentialFundingCoordinator {
         : input.destination.protocolAssetId,
       amountRaw: input.source.amountRaw,
       signerId: spendIdentity.address,
-      ...(isDeposit ? { refundTo: depositRefundTo } : {}),
       ...(isDeposit
         ? {
+            refundTo: depositRefundTo,
+            refundType: 'ORIGIN_CHAIN' as const,
             viewer: input.source.chainId.startsWith('near:')
               ? { chainFamily: 'near' as const, walletAddress: depositRefundTo }
               : evmRefundViewer(depositRefundTo, sourceIdentity)
           }
-        : {}),
+        : { refundType: 'CONFIDENTIAL_INTENTS' as const }),
       recipient: isDeposit ? spendIdentity.address : destinationAddress,
       depositType: isDeposit ? 'ORIGIN_CHAIN' : 'CONFIDENTIAL_INTENTS',
       refundType: isDeposit ? 'ORIGIN_CHAIN' : 'CONFIDENTIAL_INTENTS',
@@ -4941,11 +4953,7 @@ export class ConfidentialFundingCoordinator {
     return plan
   }
 
-  private async signAndFreezeCluster(
-    plan: ConfidentialFundingPlan,
-    approvalExpiresAt?: number
-  ): Promise<ConfidentialFundingPlan> {
-    if (plan.frozenRequest) return plan
+  private async quoteClusterWithdraws(plan: ConfidentialFundingPlan, slippageBps: number) {
     const viewer: OneClickViewer = isConfidentialEvmSigner(plan.signerId)
       ? { chainFamily: 'evm', walletAddress: plan.signerId, signingMode: 'public' }
       : { chainFamily: 'near', walletAddress: plan.signerId }
@@ -5013,6 +5021,11 @@ export class ConfidentialFundingCoordinator {
       })
       throw new Error(CONFIDENTIAL_QUOTED_FEE_UNREPRESENTABLE_ERROR)
     }
+    return {
+      quotes,
+      expectedOutput: quotes.reduce((sum, quote) => sum + BigInt(quote.quote.amountOut), 0n),
+      minimumOutput: quotes.reduce((sum, quote) => sum + BigInt(quote.quote.minAmountOut), 0n)
+    }
     const expectedOutputRaw = quotes
       .reduce((sum, quote) => sum + BigInt(quote.quote.amountOut), 0n)
       .toString()
@@ -5038,6 +5051,7 @@ export class ConfidentialFundingCoordinator {
       await this.applyGraphStatus(plan, 'relay', 'failed', undefined, 'relay-failed')
       return this.updatePlan(plan, { phase: 'failed', errorStatus: 'QUOTE_CHANGED' })
     }
+    const { quotes } = batch
     const identity = await this.requirePlanIdentity(plan)
     const signingChainId = this.clusterIntentChain(plan, identity)
     const bindings = await Promise.all(
@@ -6146,7 +6160,11 @@ export class ConfidentialFundingCoordinator {
     }
   }
 
-  private async authenticateSession(identity: ConfidentialSigningIdentity, expiresAt?: number) {
+  private async authenticateSession(
+    identity: ConfidentialSigningIdentity,
+    expiresAt?: number,
+    hardwareReview?: ConfidentialHardwareMessageReview
+  ) {
     const unsigned = await this.options.api.createAuthPayload(
       identity.address,
       confidentialSignerFamily(identity.context.chainAccount.scope.chainId)
