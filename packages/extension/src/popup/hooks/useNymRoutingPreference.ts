@@ -88,7 +88,6 @@ export function useNymRoutingPreference() {
         throw new Error(getResponseErrorMessage(response) || SAVE_ERROR)
       }
       if (request === revision.current) setEnabled(response.enabled)
-      if (response.warning) toast.error(response.warning)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : SAVE_ERROR)
     } finally {
@@ -112,7 +111,6 @@ export function useNymRoutingPreference() {
           throw new Error(getResponseErrorMessage(response) || SAVE_ERROR)
         }
         if (request === revision.current) setRoutes(savedRoutes)
-        if (response.warning) toast.error(response.warning)
       } catch (error) {
         toast.error(error instanceof Error ? error.message : SAVE_ERROR)
       } finally {

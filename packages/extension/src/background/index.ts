@@ -147,11 +147,8 @@ import {
   nymPrewarmOrigins,
   nymRoutedCategories
 } from '@/core/nym/private-broadcast-protocol'
-import {
-  readNymRouting,
-  writeNymPrivateBroadcastEnabled,
-  writeNymRouteCategory
-} from '@/infrastructure/chains/nym-private-broadcast-preferences'
+import { readNymRouting } from '@/infrastructure/chains/nym-private-broadcast-preferences'
+import { createNymRoutingSettings } from './nym-routing-settings'
 import {
   NYM_PRIVATE_FETCH_MESSAGE,
   parseNymTextRequest,
@@ -2864,6 +2861,11 @@ async function applyLatestZeroIndexerRuntime(): Promise<string | undefined> {
   }
 }
 
+const nymRoutingSettings = createNymRoutingSettings({
+  applySendTimeout: () => enqueueZeroIndexerUpdate(applyLatestZeroIndexerRuntime),
+  closeTunnel: closeNymTunnelInOffscreen
+})
+
 async function getNymPrewarmOrigins(): Promise<string[]> {
   const routes = nymRoutedCategories(await readNymRouting())
   if (!Object.values(routes).some(Boolean)) return []
@@ -3943,20 +3945,14 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
       sendResponse({ success: false, error: 'Invalid Nym route category' })
       return true
     }
-    // The ZeroIndexer send timeout follows the broadcast and transaction lookup categories.
-    void enqueueZeroIndexerUpdate(async () => {
-      const routing = await writeNymRouteCategory(category, enabled)
-      return { routing, warning: await applyLatestZeroIndexerRuntime() }
-    })
-      .then(({ routing, warning }) => {
-        sendResponse({ success: true, ...routing, ...(warning ? { warning } : {}) })
-      })
-      .catch(error =>
+    void nymRoutingSettings.setCategory(category, enabled).then(
+      routing => sendResponse({ success: true, ...routing }),
+      error =>
         sendResponse({
           success: false,
           error: error instanceof Error ? error.message : 'Could not save privacy preference'
         })
-      )
+    )
     return true
   }
 
@@ -3965,21 +3961,14 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
       sendResponse({ success: false, error: 'Invalid privacy broadcast preference' })
       return true
     }
-    void enqueueZeroIndexerUpdate(async () => {
-      await writeNymPrivateBroadcastEnabled(message.enabled)
-      const warning = await applyLatestZeroIndexerRuntime()
-      if (!message.enabled) await closeNymTunnelInOffscreen().catch(() => undefined)
-      return { enabled: message.enabled, warning }
-    })
-      .then(({ enabled, warning }) => {
-        sendResponse({ success: true, enabled, ...(warning ? { warning } : {}) })
-      })
-      .catch(error =>
+    void nymRoutingSettings.setEnabled(message.enabled).then(
+      routing => sendResponse({ success: true, ...routing }),
+      error =>
         sendResponse({
           success: false,
           error: error instanceof Error ? error.message : 'Could not save privacy preference'
         })
-      )
+    )
     return true
   }
 

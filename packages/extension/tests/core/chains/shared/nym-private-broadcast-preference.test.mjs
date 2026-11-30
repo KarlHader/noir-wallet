@@ -21,6 +21,8 @@ const { isTrustedRuntimeMessageSender, parseTrustedExtensionRuntimeMessage } =
   await import('../../../../src/lib/runtime-message-security.ts')
 const { getZeroIndexerBroadcastOptions } =
   await import('../../../../src/background/zero-indexer-node-settings.ts')
+const { createNymRoutingSettings } =
+  await import('../../../../src/background/nym-routing-settings.ts')
 
 const SETTINGS_KEY = 'wallet_settings'
 
@@ -196,6 +198,54 @@ test('a popup settings write can neither drop nor set the Nym preference', async
   )
   assert.equal('nymPrivateBroadcastEnabled' in JSON.parse(stored.get(SETTINGS_KEY)).state, false)
   assert.equal('nymDirectCategories' in JSON.parse(stored.get(SETTINGS_KEY)).state, false)
+})
+
+test('saving a Nym choice answers without waiting for the Worker to take the send timeout', async t => {
+  stubExtensionStorage(t)
+  // The Worker applies the timeout after the wallet's running operation, here a sync batch.
+  const syncBatches = []
+  const closed = []
+  const settings = createNymRoutingSettings({
+    applySendTimeout: () => new Promise(resolve => syncBatches.push(resolve)),
+    closeTunnel: async () => {
+      closed.push('closed')
+      throw new Error('no offscreen document')
+    }
+  })
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+
+  assert.deepEqual(await settings.setEnabled(true), { enabled: true, routes: ALL_ROUTED })
+  await settle()
+  assert.equal(syncBatches.length, 1)
+  assert.deepEqual(closed, [])
+
+  // Categories outside the broadcast and its transaction lookup never involve the Worker.
+  for (const category of ['feeQuote', 'transparentHistory', 'transparentUtxos', 'zecSwap']) {
+    assert.equal((await settings.setCategory(category, false)).routes[category], false)
+  }
+  await settle()
+  assert.equal(syncBatches.length, 1)
+
+  // Saves that land while the Worker is busy are answered at once and share one later update.
+  assert.equal((await settings.setCategory('broadcast', false)).routes.broadcast, false)
+  const routing = await settings.setCategory('transactionLookup', false)
+  assert.equal(routing.routes.transactionLookup, false)
+  await settle()
+  assert.equal(syncBatches.length, 1)
+  syncBatches[0]()
+  await settle()
+  assert.equal(syncBatches.length, 2)
+  syncBatches[1]()
+  await settle()
+  assert.equal(syncBatches.length, 2)
+
+  // Turning Nym off drops the tunnel; a failure to do so does not fail the save.
+  assert.equal((await settings.setEnabled(false)).enabled, false)
+  await settle()
+  assert.deepEqual(closed, ['closed'])
+  assert.equal(syncBatches.length, 3)
+  // The category choices are kept for the next time Nym is turned on.
+  assert.deepEqual(await readNymRouting(), { ...routing, enabled: false })
 })
 
 test('Nym preference messages enforce their runtime contract and sender boundary', () => {
