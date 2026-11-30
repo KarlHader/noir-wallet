@@ -41,19 +41,19 @@ export function resolveEvmAccountAvailability(
   }
 }
 
+/** Display stays the account balance. amountRaw is the spend cap after a native Max estimate. */
 export function resolvePortfolioTransferAvailability(input: {
   readonly balanceRaw: string
   readonly decimals: number
   readonly isNative: boolean
   readonly maximumRaw: string | null
-}): Readonly<{ amountRaw: string; display: string; label: 'Balance' | 'Available' }> {
+}): Readonly<{ amountRaw: string; display: string }> {
   const amountRaw =
     resolveTransferSpendableRaw(input.balanceRaw, input.maximumRaw, input.isNative) ??
     input.balanceRaw
   return {
     amountRaw,
-    display: formatBaseUnitDecimalAmount(amountRaw, input.decimals),
-    label: input.isNative && input.maximumRaw === null ? 'Balance' : 'Available'
+    display: formatBaseUnitDecimalAmount(input.balanceRaw, input.decimals)
   }
 }
 

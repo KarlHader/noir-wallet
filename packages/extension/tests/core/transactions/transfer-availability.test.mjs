@@ -7,7 +7,7 @@ import {
   resolveZcashTransferAvailability
 } from '../../../src/popup/services/transfer-availability.ts'
 
-test('keeps account balances separate and labels native spendability only after Max', () => {
+test('keeps the displayed account balance stable after a native Max estimate', () => {
   const balance = {
     availableRaw: '1000000',
     mainRaw: '900000',
@@ -28,22 +28,22 @@ test('keeps account balances separate and labels native spendability only after 
     isNative: true,
     maximumRaw: null
   })
-  expect(beforeMax).toEqual({ amountRaw: '900000', display: '0.9', label: 'Balance' })
+  expect(beforeMax).toEqual({ amountRaw: '900000', display: '0.9' })
   const afterMax = resolvePortfolioTransferAvailability({
     balanceRaw: '900000',
     decimals: 6,
     isNative: true,
     maximumRaw: '870000'
   })
-  expect(afterMax).toEqual({ amountRaw: '870000', display: '0.87', label: 'Available' })
+  expect(afterMax).toEqual({ amountRaw: '870000', display: '0.9' })
   expect(
     resolvePortfolioTransferAvailability({
       balanceRaw: '900000',
       decimals: 6,
       isNative: false,
-      maximumRaw: null
-    }).label
-  ).toBe('Available')
+      maximumRaw: '870000'
+    })
+  ).toEqual({ amountRaw: '900000', display: '0.9' })
 })
 
 test('shares the Zcash fee-tier reserve between Send, Swap, Unshield, and Speed Up', () => {
