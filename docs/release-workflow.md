@@ -26,7 +26,7 @@ pnpm build:extension
 
 Default extension builds write `packages/extension/dist/`; the HMR development server writes `dist-dev/`; isolated browser and Testnet verification builds write `e2e-dist/<profile>/`. Keep these outputs separate. Do not delete an active HMR or browser-test directory, and never submit a test-only build as a release package.
 
-V2 repository PR previews and releases enable Mainnet analytics. PR previews use `BUILD_CHANNEL=beta`. Repository PR and manual Beta builds require `RHEA_SWAP_ACCESS_TOKEN`, `GA_API_SECRET` and `CUSTOM_ANALYTICS_PASSWORD`; missing values fail the build. Fork PRs run checks as development builds without repository secrets and do not upload distributable previews; move reviewed changes to a repository branch to generate a configured test package. Local development and isolated browser-verification builds do not report analytics. Preview packages are not production candidates. The repository variable `EVM_HISTORY_API_ORIGIN` may override the default public History proxy origin; it must be a credential-free HTTPS origin without a path or query. The Worker API key stays in a Worker secret and is not passed into the extension build.
+V2 repository-branch PR previews and releases enable Mainnet analytics. Repository-branch PR previews use `BUILD_CHANNEL=beta`; Beta and production builds use the `GA_API_SECRET` and `CUSTOM_ANALYTICS_PASSWORD` secrets. Fork PRs upload development builds without repository secrets or analytics. All CI builds use the same Actions repository variable, `RHEA_SWAP_ACCESS_TOKEN`, for RHEA Swap. [Extension Public Preview Config](../.github/workflows/extension-preview-config.yml) publishes it with `EVM_HISTORY_API_ORIGIN` from `main` as an Actions artifact consumed by fork CI. Use only a token approved for public distribution: it is visible in the config artifact and built ZIP. After changing either variable, run that workflow on `main` before starting a new fork preview. Local development and isolated browser-verification builds do not report analytics. Preview packages are not production candidates. `EVM_HISTORY_API_ORIGIN` may override the default public History proxy origin; it must be a credential-free HTTPS origin without a path or query. The Worker API key stays in a Worker secret and is not passed into the extension build.
 
 The default V2 build enables Zcash and EVM networks. Bitcoin, Solana, and NEAR remain deferred; their chain-selection entries show **Coming soon** and cannot start wallet operations. Use the default feature flags when preparing this Beta. Explicit `ENABLED_CHAIN_FEATURE_FLAGS` values are available for isolated implementation checks and must match their Playwright build profile; they do not change the default release scope.
 
@@ -59,7 +59,7 @@ Develop and test the extension against the generated package, then submit its co
 
 ## Routine Previews
 
-1. Open a PR against `main` and check **Extension CI**. Download the development package from its PR comment or **Actions → Extension CI** after the run succeeds. Downloads require GitHub sign-in and repository access and expire after three days. Rerun Extension CI for the current PR commit if the package expires. Fork PRs receive no repository secrets.
+1. Open a PR against `main` and check **Extension CI**. After a successful run, including any required fork workflow approval, download the development package from its PR comment or **Actions → Extension CI**. Downloads require GitHub sign-in and repository access and expire after three days. Rerun Extension CI for the current PR commit if the package expires. Use fork builds only in a separate browser profile with a test wallet; never import a real recovery phrase.
 2. Run `gh workflow run extension-release.yml --ref main -f mode=beta -f source_ref=main -f confirm_sha=<reviewed-full-SHA> -F publish_beta=false` to build without publishing. The selected source must match the dispatched and current `main` commit. Set `publish_beta=true` to create its public GitHub prerelease. A mismatched `confirm_sha` stops the build.
 3. Check Mainnet and Testnet Mode separately in a real isolated MV3 extension. Verify unavailable chain selectors and V1 Golden Profile upgrade compatibility using the same default flags as the Beta. Run browser and external-service checks locally; the workflow does not run them.
 
@@ -134,10 +134,11 @@ Promotion additionally verifies a successful candidate workflow on this reposito
 ## Failure Recovery
 
 - PR check/build failure: fix the source and update the PR; Extension CI builds the new commit automatically. An existing development artifact is not a release candidate.
-- Missing Beta build input: configure `RHEA_SWAP_ACCESS_TOKEN` in the trusted release repository and rerun the manual workflow. Do not publish the PR development ZIP as Beta.
+- Missing Beta build input: configure the `RHEA_SWAP_ACCESS_TOKEN` repository variable and rerun the manual workflow. Do not publish the PR development ZIP as Beta.
 - Incorrect selected source: review the current `main` commit and dispatch again with its full SHA in `confirm_sha`; verify the source commit and checksums before publication.
 - Beta publication failure: inspect the original run and any tag or Release it created before retrying. The workflow never reuses an existing tag; a failure after tag creation requires manual review and recovery rather than moving the tag or replacing its assets.
 - Production publication failure: inspect the original candidate run, artifact, and any existing Release before retrying with the same accepted run, attempt, and SHA. Matching published assets are retained; conflicting or partial publication requires manual review. For an uncertain store upload or review submission, inspect the saved receipts and Developer Dashboard before retrying. Do not move a published tag, rebuild its package, or cancel review as a retry mechanism.
+- To resume after an unconfirmed upload, upload the exact signed CRX from the original Actions run in the Developer Dashboard and verify that the draft is the candidate version and has no active submission. Dispatch **Publish Accepted Extension** again from `main` with the same candidate inputs and `manual_upload_crx_sha256` set to the SHA-256 of the file you uploaded. Keep the store draft unchanged while the workflow submits it for review with deferred publication. The workflow records your confirmation of the draft identity because the store API omits the draft checksum.
 
 ## SDK npm Staging
 
@@ -237,7 +238,7 @@ After deployment, check `GET https://www.zknoir.com/api/frost-signups` for HTTP 
 
 ## History Proxy Deployment
 
-The existing Worker source is `packages/evm-history-worker/`; its production hostname is `https://history-proxy.zknoir.com`. It serves the bounded Ankr methods used by the extension. Bitcoin, Solana, NEAR, and Blockscout providers remain direct client requests.
+The existing Worker source is `packages/evm-history-worker/`; its production hostname is `https://history-proxy.zknoir.com`. It serves the bounded Ankr methods used by the extension. Base Across native ETH receipts and Bitcoin, Solana, NEAR, and Blockscout history use direct client requests.
 
 Runtime caching is enabled in the [History proxy configuration](../packages/evm-history-worker/wrangler.json) and [RPC registry configuration](../packages/rpc-registry/wrangler.json), so deployments retain the setting. Public icon and registry responses use their existing cache headers; History and token-discovery responses use `Cache-Control: no-store`.
 
@@ -251,5 +252,7 @@ pnpm --filter @noir-wallet/evm-history-worker deploy
 Missing or invalid keys return service-unavailable errors. When using a Cloudflare Git build, select `main` and the repository-relative `packages/evm-history-worker` root. A retry of an old build still uses that build's source revision.
 
 Before enabling a new deployment, verify supported chains, native and token history, bounded or partial responses, account isolation, rate limiting, and failure fallback. A remote failure must retain existing cache and locally initiated transactions. Deployment and live-service verification are separate from local unit tests and extension builds.
+
+The Worker also exposes a standalone Base Across receipt index backed by a SQLite Durable Object migration and cron trigger. Its first scan starts at Base block `61274000` and advances through finalized blocks using public Base RPC endpoints.
 
 The website Beta guide pins an existing published ZIP in `packages/web/src/lib/v2-beta-release.ts`. Advance that link only after verifying the new Release download; a source merge alone does not make a Beta available.

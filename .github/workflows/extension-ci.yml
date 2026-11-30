@@ -30,6 +30,7 @@ on:
       - '.github/workflows/extension-ci.yml'
       - '.github/workflows/extension-release.yml'
       - '.github/workflows/extension-preview-comment.yml'
+      - '.github/workflows/extension-preview-config.yml'
 
 concurrency:
   group: extension-ci-${{ github.event.pull_request.number }}
@@ -37,6 +38,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   HUSKY: 0
@@ -44,7 +46,28 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      PREVIEW_BUILD_CHANNEL: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'beta' || 'development' }}
     steps:
+      - name: Download public preview configuration
+        if: github.event.pull_request.head.repo.full_name != github.repository && github.repository == 'NoirWallet/noir-wallet'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_ids=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/extension-preview-config.yml/runs?branch=main&status=success&per_page=100" \
+            --jq '.workflow_runs[] | select(
+              (.event == "push" or .event == "workflow_dispatch" or .event == "schedule") and
+              .head_repository.id == .repository.id
+            ) | .id')
+          run_id=${run_ids%%$'\n'*}
+          if [[ -z "$run_id" ]]; then
+            echo '::warning::Public preview configuration has not been published; building without RHEA Swap'
+          else
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name extension-public-preview-config \
+              --dir "$RUNNER_TEMP/noir-public-preview-config"
+          fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: wallet
@@ -69,23 +92,45 @@ jobs:
         working-directory: wallet
       - run: pnpm test
         working-directory: wallet
-      - name: Build and type-check extension
+      - name: Build and type-check fork extension
+        if: github.event.pull_request.head.repo.full_name != github.repository
         working-directory: wallet
         env:
-          BUILD_CHANNEL: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'beta' || 'development' }}
-          GA_API_SECRET: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.GA_API_SECRET || '' }}
-          CUSTOM_ANALYTICS_PASSWORD: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.CUSTOM_ANALYTICS_PASSWORD || '' }}
-          EVM_HISTORY_API_ORIGIN: ${{ vars.EVM_HISTORY_API_ORIGIN }}
-          RHEA_SWAP_ACCESS_TOKEN: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.RHEA_SWAP_ACCESS_TOKEN || '' }}
-          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BUILD_CHANNEL: development
         run: |
-          if [ "$PR_HEAD_REPOSITORY" = "$GITHUB_REPOSITORY" ] && [ -z "${RHEA_SWAP_ACCESS_TOKEN//[[:space:]]/}" ]; then
+          node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process'
+          import { existsSync, readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const file = join(process.env.RUNNER_TEMP, 'noir-public-preview-config', 'fork-build-env.json')
+          const config = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
+          const allowed = new Set(['RHEA_SWAP_ACCESS_TOKEN', 'EVM_HISTORY_API_ORIGIN'])
+          if (!config || typeof config !== 'object' || Array.isArray(config) ||
+              Object.entries(config).some(([key, value]) => !allowed.has(key) || typeof value !== 'string')) {
+            throw new Error('Invalid public preview configuration')
+          }
+          const result = spawnSync('pnpm', ['build:extension'], {
+            env: { ...process.env, RHEA_SWAP_ACCESS_TOKEN: '', ...config }, stdio: 'inherit'
+          })
+          if (result.error) throw result.error
+          process.exitCode = result.status ?? 1
+          NODE
+      - name: Build and type-check repository extension
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        working-directory: wallet
+        env:
+          BUILD_CHANNEL: beta
+          GA_API_SECRET: ${{ secrets.GA_API_SECRET }}
+          CUSTOM_ANALYTICS_PASSWORD: ${{ secrets.CUSTOM_ANALYTICS_PASSWORD }}
+          EVM_HISTORY_API_ORIGIN: ${{ vars.EVM_HISTORY_API_ORIGIN }}
+          RHEA_SWAP_ACCESS_TOKEN: ${{ vars.RHEA_SWAP_ACCESS_TOKEN }}
+        run: |
+          if [ -z "${RHEA_SWAP_ACCESS_TOKEN//[[:space:]]/}" ]; then
             echo '::error::RHEA_SWAP_ACCESS_TOKEN is required for repository preview builds'
             exit 1
           fi
           pnpm build:extension
       - name: Stage tested ZIPs
-        if: github.event.pull_request.head.repo.full_name == github.repository
         run: |
           set -euo pipefail
           zips=(wallet/packages/extension/dist/*.zip)
@@ -96,14 +141,13 @@ jobs:
           mkdir -p raw-zips/dist
           cp "${zips[0]}" raw-zips/dist/
       - name: Package tested previews
-        if: github.event.pull_request.head.repo.full_name == github.repository
         id: package
         env:
           RELEASE_MODE: preview
           SOURCE_SHA: ${{ github.sha }}
           SOURCE_REF: ${{ github.ref }}
           WORKFLOW_SHA: ${{ github.sha }}
-          BUILD_CHANNEL: beta
+          BUILD_CHANNEL: ${{ env.PREVIEW_BUILD_CHANNEL }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -135,7 +179,6 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, `artifact_label=${artifactLabel}\n`)
           NODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event.pull_request.head.repo.full_name == github.repository
         with:
           name: noir-wallet-development-${{ steps.package.outputs.artifact_label }}
           path: release-assets/

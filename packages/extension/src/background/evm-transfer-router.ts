@@ -11,6 +11,7 @@ import {
   parseEvmTransferIntent,
   type EvmPendingTransferStore,
   type EvmFeeEstimate,
+  type EvmReviewedFeeBudget,
   type EvmNonceRecoveryState,
   type PeaEvmExecutionAccount,
   type EvmTransferApprovalResult,
@@ -49,7 +50,8 @@ export interface BackgroundEvmTransferRouteController {
     rheaSwapBindingValue?: unknown,
     executionAccount?: PeaEvmExecutionAccount,
     executionModeValue?: unknown,
-    debugRequestId?: string
+    debugRequestId?: string,
+    reviewedFeeBudget?: EvmReviewedFeeBudget
   ) => Promise<BackgroundEvmTransferReview>
   readonly getTokenAllowance: (
     token: string,
@@ -65,7 +67,8 @@ export interface BackgroundEvmTransferRouteController {
   ) => Promise<string>
   readonly approve: (
     transactionIdValue: string,
-    payloadFingerprint: string
+    payloadFingerprint: string,
+    authorizeInternalSigning?: () => Promise<void>
   ) => Promise<EvmTransferApprovalResult>
   readonly prepareCancel: (
     originalTransactionIdValue: string,
@@ -77,6 +80,16 @@ export interface BackgroundEvmTransferRouteController {
     executionModeValue?: unknown,
     feeSelectionValue?: unknown
   ) => Promise<BackgroundEvmTransferReview>
+  readonly estimateReplacementFee: (
+    action: 'cancel' | 'speed-up',
+    originalTransactionIdValue: string,
+    executionModeValue?: unknown,
+    feeSelectionValue?: unknown
+  ) => Promise<EvmFeeEstimate>
+  readonly estimateNonceRecoveryFee: (
+    executionModeValue?: unknown,
+    feeSelectionValue?: unknown
+  ) => Promise<EvmFeeEstimate>
   readonly getNonceRecovery: (executionModeValue?: unknown) => Promise<EvmNonceRecoveryState | null>
   readonly prepareNonceRecovery: (
     executionModeValue?: unknown,
@@ -230,7 +243,8 @@ export class BackgroundEvmTransferRouter {
     feeTierValue?: unknown,
     rheaSwapBindingValue?: unknown,
     executionMode: EvmTransferExecutionMode = 'main',
-    debugRequestId?: string
+    debugRequestId?: string,
+    reviewedFeeBudget?: EvmReviewedFeeBudget
   ): Promise<BackgroundEvmTransferReview> {
     const intent = parseEvmContractCallIntent(intentValue)
     const controller = this.requireController(intent.chainId)
@@ -240,7 +254,8 @@ export class BackgroundEvmTransferRouter {
       rheaSwapBindingValue,
       undefined,
       executionMode,
-      debugRequestId
+      debugRequestId,
+      reviewedFeeBudget
     )
     if (result.review.chainId !== intent.chainId) {
       throw new Error('Prepared EVM contract call was returned by the wrong network controller')
@@ -340,6 +355,42 @@ export class BackgroundEvmTransferRouter {
     return state
   }
 
+  async estimateReplacementFee(
+    action: 'cancel' | 'speed-up',
+    chainIdValue: string,
+    originalTransactionIdValue: string,
+    executionMode: EvmTransferExecutionMode = 'main',
+    feeSelectionValue?: unknown
+  ): Promise<EvmFeeEstimate> {
+    const chain = parseChainId(chainIdValue)
+    if (chain.namespace !== 'eip155') throw new Error('EVM replacement requires an EVM chain')
+    const estimate = await this.requireController(chain.id).estimateReplacementFee(
+      action,
+      originalTransactionIdValue,
+      executionMode,
+      feeSelectionValue
+    )
+    if (estimate.chainId !== chain.id)
+      throw new Error('EVM replacement estimate has the wrong chain')
+    return estimate
+  }
+
+  async estimateNonceRecoveryFee(
+    chainIdValue: string,
+    executionMode: EvmTransferExecutionMode = 'main',
+    feeSelectionValue?: unknown
+  ): Promise<EvmFeeEstimate> {
+    const chain = parseChainId(chainIdValue)
+    if (chain.namespace !== 'eip155') throw new Error('EVM nonce recovery requires an EVM chain')
+    const estimate = await this.requireController(chain.id).estimateNonceRecoveryFee(
+      executionMode,
+      feeSelectionValue
+    )
+    if (estimate.chainId !== chain.id)
+      throw new Error('EVM nonce recovery estimate has the wrong chain')
+    return estimate
+  }
+
   async prepareNonceRecovery(
     chainIdValue: string,
     executionMode: EvmTransferExecutionMode = 'main',
@@ -359,10 +410,15 @@ export class BackgroundEvmTransferRouter {
 
   async approve(
     transactionIdValue: string,
-    payloadFingerprint: string
+    payloadFingerprint: string,
+    authorizeInternalSigning?: () => Promise<void>
   ): Promise<EvmTransferApprovalResult> {
     const routed = await this.requirePendingController(transactionIdValue)
-    return routed.controller.approve(routed.transactionId, payloadFingerprint)
+    return routed.controller.approve(
+      routed.transactionId,
+      payloadFingerprint,
+      authorizeInternalSigning
+    )
   }
 
   async getExternalSigningRequest(

@@ -2,6 +2,35 @@
 
 All notable user-facing changes to Noir Wallet are documented in this file.
 
+## [2.1.3] - 2026-11-27
+
+- Resume eligible EVM swaps after token approval for imported private-key and recovery-phrase accounts while honoring the reviewed network fee limits.
+- Offer a lower fee option when the current network fee exceeds the available balance for an eligible Public Swap.
+
+## [2.1.2] - 2026-11-27
+
+- Swap transparent ZEC into NEAR Confidential from Shield on supported Ledger accounts. Complete required signatures during confirmation.
+- Load Shield balances on Home and authorize Ledger balance access from the same screen.
+- Restore status tracking for Shield, Unshield, and Swap, and stop retrying expired Shield intents.
+- Restore Shield transaction review after removing and reimporting a private-key wallet.
+- Keep connected dApps in sync with account changes while limiting events to authorized networks.
+- Find log downloads, Telegram, and a direct support link in Settings > Help.
+
+## [2.1.1] - 2026-11-26
+
+- Prepare Shield quotes and native Zcash fees before showing the confirmation screen.
+- Continue eligible EVM swaps after token approval when gas estimates rise within the already reviewed budget.
+
+## [2.1.0] - 2026-11-26
+
+- Open Home on Shield and keep Public and Incognito balances easy to reach.
+- Use separate Shield Receive and Unshield flows for native Zcash and supported NEAR Confidential routes.
+- Connect compatible dApps to Shield with wallet approval for each receive or transfer operation.
+- Continue reviewed token approvals and swaps in the background, including when the popup closes.
+- Improve Ledger account setup across supported networks and restore Confidential authorization.
+- Reuse reviewed Shield Send and Unshield quotes and show Speed Up and Cancel as soon as the source transaction is eligible.
+- Improve background Zcash sync, transaction progress, and Activity recovery.
+
 ## [2.0.0] - 2026-11-19
 
 - Manage Zcash and supported EVM accounts from the redesigned Home and account switcher.

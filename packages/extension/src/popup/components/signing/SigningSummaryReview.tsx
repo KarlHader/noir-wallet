@@ -19,12 +19,12 @@ import {
 import { Button } from '@/popup/components/ui/button'
 import {
   buildSigningSummaryReviewModel,
+  type EvmReviewPresentationOptions,
   type SigningSummaryReviewRow,
   type SigningSummaryReviewSection
-} from './signing-summary-review-model'
+} from '@/popup/services/signing-review'
 import type { DAppExecutionMode } from '@/core/dapp/dapp-execution-mode'
 import { ExecutionAccountBadge } from '@/popup/components/account/ExecutionAccountSelector'
-import type { EvmReviewPresentationOptions } from './signing-summary-review-model-other'
 
 export type SigningRequestSource =
   | { readonly kind: 'wallet' }
@@ -47,6 +47,7 @@ export interface SigningSummaryReviewProps {
   readonly confirmDisabled?: boolean
   readonly feeControl?: ReactNode
   readonly notice?: ReactNode
+  readonly walletTitle?: string
   readonly evmPresentation?: EvmReviewPresentationOptions
   readonly onReject: () => void
   readonly onConfirm: () => void
@@ -82,10 +83,7 @@ function ReviewValue({
         row.value
       )}
       {showPrivateAccount && (
-        <span
-          aria-label="Confidential execution account"
-          className="mt-1.5 flex justify-end leading-none"
-        >
+        <span aria-label="Incognito account" className="mt-1.5 flex justify-end leading-none">
           <ExecutionAccountBadge mode="private" />
         </span>
       )}
@@ -94,6 +92,7 @@ function ReviewValue({
 }
 
 function ReviewLabel({ label }: { label: string }) {
+  if (label === 'Maximum fee' || label === 'RPC total fee' || label === 'Fee') return 'Network fee'
   const separatorIndex = label.indexOf('.')
   if (separatorIndex < 0) return label
 
@@ -430,6 +429,7 @@ export function SigningSummaryReview({
   confirmDisabled = false,
   feeControl,
   notice,
+  walletTitle,
   evmPresentation,
   onReject,
   onConfirm
@@ -500,7 +500,7 @@ export function SigningSummaryReview({
         ) : (
           <ApprovalRequestHeader
             chain={chainName}
-            title={model.title}
+            title={walletTitle ?? model.title}
             description={model.description}
             badge={isBlocked ? 'Blocked' : isCaution ? 'Extra review required' : 'Decoded request'}
             tone={requestTone}
@@ -523,7 +523,7 @@ export function SigningSummaryReview({
           !isDAppTransaction &&
           !isDAppTokenAuthorization && (
             <section
-              aria-label="Confidential execution account"
+              aria-label="Incognito account"
               className="flex min-w-0 items-center gap-2 rounded-xl bg-primary/6 px-3 py-2"
             >
               <ExecutionAccountBadge mode="private" />

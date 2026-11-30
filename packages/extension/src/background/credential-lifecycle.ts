@@ -31,7 +31,10 @@ import {
   type LedgerHardwareProvisioningInput,
   type LedgerHardwareProvisioningResult
 } from '@/infrastructure/keyring/ledger-hardware-provisioning-coordinator'
-import { isNativeHardwareWalletId } from '@/core/wallet/native-hardware-identity'
+import {
+  isNativeHardwareWalletId,
+  isNativeV2CredentialKeyDomain
+} from '@/core/wallet/native-hardware-identity'
 import type { ActiveWalletSetMode } from '@/core/wallet/wallet-unlock-path'
 import {
   PrivateKeyProvisioningCoordinator,
@@ -43,6 +46,7 @@ import {
 import type { RetainedV1MigrationChainProfile } from '@/infrastructure/keyring/migration'
 import { assertPasswordChangeCredentialInventorySupported } from '@/infrastructure/keyring/migration/credential-password-change-support'
 import { decodeV1EncryptedCredentialEnvelope } from '@/infrastructure/keyring/migration/v1-credential-envelope'
+import { IncompatibleRetainedHardwareWalletError } from '@/infrastructure/keyring/migration/keystone-hardware-verification'
 import { parseRawEncryptedVault } from '@/infrastructure/keyring/multichain/raw-wallet-engine'
 import type { CredentialSessionUnlockCredential } from '@/infrastructure/keyring/session'
 import {
@@ -79,7 +83,13 @@ import type { NetworkAccountMetadataInput } from '@/infrastructure/keyring/netwo
 import type { KeyringCommandBinding, KeyringCommandPayload } from '@/core/keyring/ports'
 import { BackgroundMultichainTransport } from '@/infrastructure/keyring/multichain/background-transport'
 import { parseRawExportedPrivateKey } from '@/infrastructure/keyring/multichain/raw-wallet-engine'
-import { isStoredAccountNetworkEnabled } from '@/lib/wallet-metadata-storage'
+import {
+  detachIncompatibleRetainedHardwareWallet,
+  isStoredAccountNetworkEnabled,
+  reconcileReimportedNativeWallets,
+  WALLET_STATE_KEY
+} from '@/lib/wallet-metadata-storage'
+import { ChromeConfidentialFundingStore } from './confidential-funding-store'
 
 // This migration-only profile anchors identities; it does not enable chain runtime capabilities.
 function getProvisioningChainProfile(): RetainedV1MigrationChainProfile {
@@ -96,10 +106,12 @@ export type RetainedV1SynchronizationStatus =
   | 'already-migrated'
   | 'synchronized'
   | 'already-synchronized'
+  | 'no-compatible-wallets'
 
 export interface RetainedV1SynchronizationResult {
   readonly status: RetainedV1SynchronizationStatus
   readonly generationId?: string
+  readonly detachedHardwareWallet?: boolean
 }
 
 interface ActiveMultichainCredentialRecord {
@@ -258,20 +270,17 @@ export class CredentialLifecycleCoordinator {
   synchronizeRetainedV1(password: string): Promise<RetainedV1SynchronizationResult> {
     const operation = this.synchronizationQueue.then(async () => {
       const result = await this.runRetainedV1Synchronization(password)
+      if (result.status === 'no-compatible-wallets') return result
       const upgradedGenerationId = await this.upgradeLegacyCredentialAuthentication(password)
       const evmMetadata = await this.evmNetworkMetadata.synchronize(
         await this.readPersistedEvmNetworkChainIds()
       )
       const generationId = evmMetadata.generationId ?? upgradedGenerationId ?? result.generationId
-      return upgradedGenerationId !== null
-        ? Object.freeze({
-            status: 'synchronized' as const,
-            ...(generationId === undefined ? {} : { generationId })
-          })
-        : Object.freeze({
-            status: result.status,
-            ...(generationId === undefined ? {} : { generationId })
-          })
+      return Object.freeze({
+        ...result,
+        status: upgradedGenerationId !== null ? ('synchronized' as const) : result.status,
+        ...(generationId === undefined ? {} : { generationId })
+      })
     })
     this.synchronizationQueue = operation.then(
       () => undefined,
@@ -408,12 +417,14 @@ export class CredentialLifecycleCoordinator {
   provisionKeystoneHardware(
     input: KeystoneHardwareProvisioningInput
   ): Promise<KeystoneHardwareProvisioningResult> {
-    const operation = this.synchronizationQueue.then(async () =>
-      this.hardwareProvisioning.provision({
+    const operation = this.synchronizationQueue.then(async () => {
+      const result = await this.hardwareProvisioning.provision({
         ...input,
         evmChainIds: await this.readPersistedEvmNetworkChainIds()
       })
-    )
+      await this.reconcileNativeWalletDeletions(result.keyDomainId)
+      return result
+    })
     this.synchronizationQueue = operation.then(
       () => undefined,
       () => undefined
@@ -422,12 +433,14 @@ export class CredentialLifecycleCoordinator {
   }
 
   provisionPrivateKey(input: PrivateKeyProvisioningInput): Promise<PrivateKeyProvisioningResult> {
-    const operation = this.synchronizationQueue.then(async () =>
-      this.privateKeyProvisioning.provision({
+    const operation = this.synchronizationQueue.then(async () => {
+      const result = await this.privateKeyProvisioning.provision({
         ...input,
         evmChainIds: await this.readPersistedEvmNetworkChainIds()
       })
-    )
+      await this.reconcileNativeWalletDeletions(result.keyDomainId)
+      return result
+    })
     this.synchronizationQueue = operation.then(
       () => undefined,
       () => undefined
@@ -438,17 +451,56 @@ export class CredentialLifecycleCoordinator {
   provisionLedgerHardware(
     input: LedgerHardwareProvisioningInput
   ): Promise<LedgerHardwareProvisioningResult> {
-    const operation = this.synchronizationQueue.then(async () =>
-      this.ledgerProvisioning.provision({
+    const operation = this.synchronizationQueue.then(async () => {
+      const result = await this.ledgerProvisioning.provision({
         ...input,
         evmChainIds: await this.readPersistedEvmNetworkChainIds()
       })
-    )
+      await this.reconcileNativeWalletDeletions(result.keyDomainId)
+      return result
+    })
     this.synchronizationQueue = operation.then(
       () => undefined,
       () => undefined
     )
     return operation
+  }
+
+  reconcileNativeWalletDeletions(targetWalletId?: string): Promise<void> {
+    return reconcileReimportedNativeWallets(async deleted => {
+      if (targetWalletId !== undefined && !deleted.has(targetWalletId)) return []
+      const pointer = await this.storageRepository.getActivePointer()
+      if (!pointer) return []
+      const snapshot = await this.storageRepository.getSnapshot(pointer.generationId)
+      if (
+        !snapshot ||
+        snapshot.manifest.status !== 'verified' ||
+        snapshot.manifest.generationId !== pointer.generationId ||
+        snapshot.manifest.sourceFingerprint !== pointer.sourceFingerprint
+      ) {
+        return []
+      }
+      const verified: string[] = []
+      for (const domain of snapshot.keyDomains) {
+        if (
+          !deleted.has(domain.id) ||
+          (targetWalletId !== undefined && domain.id !== targetWalletId) ||
+          !isNativeV2CredentialKeyDomain(domain) ||
+          !snapshot.accounts.some(account => account.keyDomainId === domain.id)
+        ) {
+          continue
+        }
+        const credential = await this.credentialRepository.validateForActivation(
+          domain.credentialRef,
+          domain.id
+        )
+        if (credential.status === 'active') verified.push(domain.id)
+      }
+      if (verified.length > 0) {
+        await new ChromeConfidentialFundingStore().deletePreparedPlansForWallets(new Set(verified))
+      }
+      return verified
+    })
   }
 
   previewPrivateKey(input: PrivateKeyPreviewInput): Promise<PrivateKeyPreviewResult> {
@@ -507,9 +559,54 @@ export class CredentialLifecycleCoordinator {
   private async runRetainedV1Synchronization(
     password: string
   ): Promise<RetainedV1SynchronizationResult> {
-    const local = await chrome.storage.local.get(null)
+    let detachedHardwareWallet = false
+    const changedWallets = new Set<string>()
+    while (true) {
+      const local = await chrome.storage.local.get(null)
+      try {
+        const result = await this.synchronizeRetainedV1Inventory(
+          local,
+          password,
+          detachedHardwareWallet
+        )
+        return detachedHardwareWallet
+          ? Object.freeze({ ...result, detachedHardwareWallet })
+          : result
+      } catch (error) {
+        if (!(error instanceof IncompatibleRetainedHardwareWalletError)) throw error
+        const wallet = discoverV1Metadata(local).wallets.find(item => item.id === error.walletId)
+        if (!wallet || wallet.keySource === 'software') throw error
+        const pointer = await this.storageRepository.getActivePointer()
+        if (pointer) {
+          const snapshot = await this.storageRepository.getSnapshot(pointer.generationId)
+          if (!snapshot || snapshot.keyDomains.some(domain => domain.id === wallet.id)) throw error
+        }
+        const detached = await detachIncompatibleRetainedHardwareWallet(
+          wallet.id,
+          wallet.keySource,
+          local[WALLET_STATE_KEY],
+          local[wallet.credentialStorageKey]
+        )
+        if (detached) {
+          detachedHardwareWallet = true
+        } else {
+          if (changedWallets.has(wallet.id)) throw error
+          changedWallets.add(wallet.id)
+        }
+      }
+    }
+  }
+
+  private async synchronizeRetainedV1Inventory(
+    local: Readonly<Record<string, unknown>>,
+    password: string,
+    detachedHardwareWallet: boolean
+  ): Promise<RetainedV1SynchronizationResult> {
     let discovery = discoverV1Metadata(local)
     const pointer = await this.storageRepository.getActivePointer()
+    if (discovery.status === 'empty' && !pointer && detachedHardwareWallet) {
+      return Object.freeze({ status: 'no-compatible-wallets' })
+    }
     if (pointer && discovery.status === 'ready') {
       const snapshot = await this.storageRepository.getSnapshot(pointer.generationId)
       if (!snapshot) throw new Error('Active Storage V2 generation is missing')

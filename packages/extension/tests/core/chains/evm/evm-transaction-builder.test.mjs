@@ -20,6 +20,7 @@ import {
   buildEvmContractCall,
   buildEvmSpeedUpTransaction,
   buildEvmTransfer,
+  estimateBuiltEvmTransactionFee,
   createEvmSigningSummary,
   createEvmSigningPreparePayload,
   createEvmTransferGraph,
@@ -499,6 +500,63 @@ test.describe('EVM transfer builder', () => {
     )
   })
 
+  test('previews replacement floors without requiring the fee balance', async () => {
+    const original = {
+      type: 'eip1559',
+      chainId: '1',
+      nonce: '7',
+      maxFeePerGas: '20000000000',
+      maxPriorityFeePerGas: '5000000000',
+      gasLimit: '52000',
+      to: recipient,
+      value: '123',
+      input: '0x12345678',
+      accessList: []
+    }
+    const rpc = transactionRpc({
+      getNativeBalance: async () => '0',
+      getPendingNonce: async () => '7',
+      getTransactionLocation: async () => ({ status: 'pending' })
+    })
+    const input = {
+      chainId,
+      chainAccount: account,
+      assets,
+      rpc,
+      feeSelection: { kind: 'tier', tier: 'low' },
+      estimateOnly: true
+    }
+    const speedUp = await buildEvmSpeedUpTransaction({
+      ...input,
+      original: { transactionHash: `0x${'a'.repeat(64)}`, transaction: original }
+    })
+    const cancel = await buildEvmCancelTransaction({
+      ...input,
+      original: {
+        transactionHash: `0x${'a'.repeat(64)}`,
+        nonce: original.nonce,
+        maxFeePerGasWei: original.maxFeePerGas,
+        maxPriorityFeePerGasWei: original.maxPriorityFeePerGas
+      }
+    })
+    for (const prepared of [speedUp, cancel]) {
+      const estimate = estimateBuiltEvmTransactionFee(prepared)
+      expect(BigInt(estimate.maxFeePerGasWei)).toBeGreaterThanOrEqual(22_500_000_000n)
+      expect(BigInt(estimate.maxPriorityFeePerGasWei)).toBeGreaterThanOrEqual(5_625_000_000n)
+      expect(BigInt(estimate.maximumFeeWei)).toBe(
+        BigInt(prepared.transaction.gasLimit) * BigInt(estimate.maxFeePerGasWei)
+      )
+    }
+    expect(speedUp.transaction.gasLimit).toBe(original.gasLimit)
+    await expect(
+      buildEvmSpeedUpTransaction({
+        ...input,
+        estimateOnly: false,
+        original: { transactionHash: `0x${'a'.repeat(64)}`, transaction: original }
+      })
+    ).rejects.toMatchObject({ code: 'insufficient-funds' })
+  })
+
   test('binds PEA preflight and signing to the private execution address', async () => {
     const calls = []
     const prepared = await buildEvmTransfer({
@@ -666,6 +724,55 @@ test.describe('EVM transfer builder', () => {
       assets
     })
     expect(approvalGraph.root.kind).toBe('approve')
+  })
+
+  test('keeps a reviewed fee cap when the automatic estimate rises and the cap still covers fees', async () => {
+    const polygon = parseChainId('eip155:137').id
+    const reviewedMaxFeePerGas = 527_926_228_682n
+    const prepare = (baseFeePerGas, estimatedGas = '273625', gasBudget = 500_000n) =>
+      buildEvmContractCall({
+        chainId: polygon,
+        chainAccount: { ...account, scope: { ...account.scope, chainId: polygon } },
+        assets,
+        intent: {
+          chainId: polygon,
+          contractAddress: recipient,
+          valueRaw: '0',
+          calldata: '0x12345678'
+        },
+        reviewedFeeBudget: {
+          maxFeePerGas: reviewedMaxFeePerGas,
+          maximumFee: gasBudget * reviewedMaxFeePerGas
+        },
+        rpc: transactionRpc({
+          estimateGas: async () => estimatedGas,
+          getLatestBlockFee: async () => ({ blockNumber: '100', baseFeePerGas }),
+          getMaximumPriorityFeePerGas: async () => '30000000000'
+        })
+      })
+
+    const prepared = await prepare('249275567411')
+    expect(prepared.transaction).toMatchObject({
+      gasLimit: '328350',
+      maxFeePerGas: reviewedMaxFeePerGas.toString(),
+      maxPriorityFeePerGas: '30000000000'
+    })
+    expect((await prepare('240000000000')).transaction.maxFeePerGas).toBe('510000000000')
+    const limitedGas = await prepare('249275567411', '460000')
+    expect(limitedGas.transaction.gasLimit).toBe('500000')
+    expect(limitedGas.transaction.maxFeePerGas).toBe(reviewedMaxFeePerGas.toString())
+
+    const largerEstimate = await prepare('249275567411', '550000')
+    expect(BigInt(largerEstimate.transaction.gasLimit)).toBeGreaterThanOrEqual(550_000n)
+    expect(
+      BigInt(largerEstimate.transaction.gasLimit) * BigInt(largerEstimate.transaction.maxFeePerGas)
+    ).toBeLessThanOrEqual(500_000n * reviewedMaxFeePerGas)
+    await expect(prepare('249275567411', '1000000')).rejects.toMatchObject({
+      code: 'reviewed-fee-cap-too-low'
+    })
+    await expect(prepare('500000000000')).rejects.toMatchObject({
+      code: 'reviewed-fee-cap-too-low'
+    })
   })
 
   test('rejects a reverting contract call before signing', async () => {

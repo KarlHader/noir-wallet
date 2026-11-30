@@ -1,7 +1,7 @@
 import type { ChainAccount } from '@/core/accounts/domain'
 import type { ChainId } from '@/core/chains/domain'
 import type { EvmTransactionSummary, SigningSummary } from '@/core/keyring/domain'
-import type { NetworkFeeTier } from '@/core/transactions/domain'
+import { NETWORK_FEE_TIERS, type NetworkFeeTier } from '@/core/transactions/domain'
 import {
   parseAssetId,
   parseChainId,
@@ -46,6 +46,7 @@ export const EVM_TRANSACTION_ERROR_CODES = Object.freeze([
   'stale-nonce',
   'nonce-recovery-required',
   'nonce-queue-unavailable',
+  'reviewed-fee-cap-too-low',
   'fee-overflow'
 ] as const)
 
@@ -163,6 +164,11 @@ export interface BuildEvmTransferInput {
   readonly now?: () => number
 }
 
+export interface EvmReviewedFeeBudget {
+  readonly maxFeePerGas: bigint
+  readonly maximumFee: bigint
+}
+
 export interface BuildEvmContractCallInput {
   readonly chainId: ChainId
   readonly chainAccount: ChainAccount
@@ -171,6 +177,7 @@ export interface BuildEvmContractCallInput {
   readonly intent: EvmContractCallIntent
   readonly rpc: EvmTransactionRpc
   readonly feeSelection?: EvmFeeSelection
+  readonly reviewedFeeBudget?: EvmReviewedFeeBudget
   readonly feeTier?: NetworkFeeTier
   readonly nonceFloor?: string
   readonly signal?: AbortSignal
@@ -186,6 +193,7 @@ export interface EvmFeeEstimate {
   readonly transactionType?: 'eip1559' | 'legacy'
   readonly gasPriceWei?: string | null
   readonly amountIndependent?: boolean
+  readonly tierMaximumFeeWei?: Partial<Record<NetworkFeeTier, string>>
 }
 
 export interface BuildEvmCancelInput {
@@ -206,6 +214,7 @@ export interface BuildEvmCancelInput {
   readonly feeSelection?: EvmFeeSelection
   readonly signal?: AbortSignal
   readonly now?: () => number
+  readonly estimateOnly?: boolean
 }
 
 export interface BuildEvmSpeedUpInput {
@@ -222,6 +231,7 @@ export interface BuildEvmSpeedUpInput {
   readonly allowUnknownAtNonce?: boolean
   readonly signal?: AbortSignal
   readonly now?: () => number
+  readonly estimateOnly?: boolean
 }
 
 export interface BuildEvmNonceRecoveryInput {
@@ -234,6 +244,7 @@ export interface BuildEvmNonceRecoveryInput {
   readonly feeSelection?: EvmFeeSelection
   readonly signal?: AbortSignal
   readonly now?: () => number
+  readonly estimateOnly?: boolean
 }
 
 const MAXIMUM_UINT64 = (1n << 64n) - 1n
@@ -874,10 +885,17 @@ function createContractCall(input: BuildEvmContractCallInput, from: string): Pre
 
 async function estimatePreparedCallFee(
   input: Pick<
-    BuildEvmTransferInput,
-    'chainId' | 'executionAccount' | 'rpc' | 'feeSelection' | 'feeTier' | 'signal'
+    BuildEvmContractCallInput,
+    | 'chainId'
+    | 'executionAccount'
+    | 'rpc'
+    | 'feeSelection'
+    | 'feeTier'
+    | 'signal'
+    | 'reviewedFeeBudget'
   >,
-  transactionCall: PreparedEvmCall
+  transactionCall: PreparedEvmCall,
+  includeTiers = false
 ) {
   const [nativeBalanceRaw, blockFee] = await Promise.all([
     input.rpc.getNativeBalance(transactionCall.call.from, input.signal),
@@ -923,22 +941,28 @@ async function estimatePreparedCallFee(
     input.feeSelection?.kind === 'custom' || input.feeSelection?.kind === 'legacy'
       ? input.feeSelection.gasLimit
       : undefined
-  const gasLimit = selectedGasLimit
+  const defaultGasLimit = gasLimitWithMargin(estimatedGas, transactionCall.kind)
+  let gasLimit = selectedGasLimit
     ? parseRpcUint64(selectedGasLimit, 'EVM custom gas limit')
-    : gasLimitWithMargin(estimatedGas, transactionCall.kind)
+    : defaultGasLimit
   if (gasLimit < estimatedGas) {
     throw new EvmTransactionError('invalid-intent', 'Gas limit is below the estimated gas required')
   }
   const blockNumber = parseRpcUint64(blockFee.blockNumber, 'EVM block number')
   const transactionType: 'legacy' | 'eip1559' =
     blockFee.baseFeePerGas === null ? 'legacy' : 'eip1559'
-  let feeQuote: EvmFeeTierQuote
+  let quoteFee: (selection: {
+    selection?: EvmFeeSelection
+    tier?: NetworkFeeTier
+  }) => EvmFeeTierQuote
+  let minimumFeePerGas: (quote: EvmFeeTierQuote) => bigint
   if (transactionType === 'legacy') {
-    feeQuote = deriveEvmLegacyFeeQuote({
-      ...(input.feeSelection === undefined ? {} : { selection: input.feeSelection }),
-      ...(input.feeTier === undefined ? {} : { tier: input.feeTier }),
-      suggestedGasPrice: parseRpcUint64(await input.rpc.getGasPrice(input.signal), 'EVM gas price')
-    })
+    const suggestedGasPrice = parseRpcUint64(
+      await input.rpc.getGasPrice(input.signal),
+      'EVM gas price'
+    )
+    quoteFee = selection => deriveEvmLegacyFeeQuote({ ...selection, suggestedGasPrice })
+    minimumFeePerGas = () => suggestedGasPrice
   } else {
     const baseFeePerGas = parseRpcUint64(blockFee.baseFeePerGas!, 'EVM base fee per gas')
     const [suggestedPriorityRaw, suggestedGasPriceRaw] = await Promise.all([
@@ -952,16 +976,43 @@ async function estimatePreparedCallFee(
       baseFeePerGas,
       suggestedGasPriceRaw
     )
-    feeQuote = deriveEvmFeeTierQuote({
-      ...(input.feeSelection === undefined ? {} : { selection: input.feeSelection }),
-      ...(input.feeTier === undefined ? {} : { tier: input.feeTier }),
-      baseFeePerGas,
-      suggestedPriorityFeePerGas: parseRpcUint64(
-        suggestedPriorityRaw,
-        'EVM maximum priority fee per gas'
-      ),
-      ...(minimumPriority === undefined ? {} : { minimumPriorityFeePerGas: minimumPriority })
-    })
+    const suggestedPriorityFeePerGas = parseRpcUint64(
+      suggestedPriorityRaw,
+      'EVM maximum priority fee per gas'
+    )
+    quoteFee = selection =>
+      deriveEvmFeeTierQuote({
+        ...selection,
+        baseFeePerGas,
+        suggestedPriorityFeePerGas,
+        ...(minimumPriority === undefined ? {} : { minimumPriorityFeePerGas: minimumPriority })
+      })
+    minimumFeePerGas = quote => baseFeePerGas + quote.maxPriorityFeePerGas
+  }
+  let feeQuote = quoteFee({ selection: input.feeSelection, tier: input.feeTier })
+  const budget = input.reviewedFeeBudget
+  if (budget) {
+    const minimumGasLimit = selectedGasLimit ? gasLimit : estimatedGas
+    const affordableFeePerGas = budget.maximumFee / minimumGasLimit
+    const feeCap =
+      budget.maxFeePerGas < affordableFeePerGas ? budget.maxFeePerGas : affordableFeePerGas
+    if (feeQuote.maxFeePerGas > feeCap) {
+      if (
+        feeQuote.selection.kind !== 'tier' ||
+        feeCap <= 0n ||
+        feeCap < minimumFeePerGas(feeQuote)
+      ) {
+        throw new EvmTransactionError(
+          'reviewed-fee-cap-too-low',
+          'The reviewed EVM fee budget is too low'
+        )
+      }
+      feeQuote = { ...feeQuote, maxFeePerGas: feeCap }
+    }
+    if (feeQuote.maxFeePerGas > 0n) {
+      const affordableGasLimit = budget.maximumFee / feeQuote.maxFeePerGas
+      if (gasLimit > affordableGasLimit) gasLimit = affordableGasLimit
+    }
   }
   const maximumFee = feeQuote.maxFeePerGas
   if (maximumFee > MAXIMUM_UINT64) {
@@ -983,7 +1034,21 @@ async function estimatePreparedCallFee(
       })
     )
   }
-  return { gasLimit, feeQuote, blockNumber, transactionType }
+  const tierMaximumFeeWei: Partial<Record<NetworkFeeTier, string>> = {}
+  if (includeTiers) {
+    for (const tier of NETWORK_FEE_TIERS) {
+      const { maxFeePerGas } = quoteFee({ tier })
+      const fee = defaultGasLimit * maxFeePerGas
+      if (
+        maxFeePerGas > 0n &&
+        maxFeePerGas <= MAXIMUM_UINT64 &&
+        transactionValue + fee <= nativeBalance
+      ) {
+        tierMaximumFeeWei[tier] = fee.toString()
+      }
+    }
+  }
+  return { gasLimit, feeQuote, blockNumber, transactionType, tierMaximumFeeWei }
 }
 
 async function estimateEvmCall(
@@ -1001,10 +1066,10 @@ async function estimateEvmCall(
         )
       : Promise.resolve(false)
   const [fee, recipientHasNoCode] = await Promise.all([
-    estimatePreparedCallFee(input, call),
+    estimatePreparedCallFee(input, call, true),
     codeIsEmpty
   ])
-  const { gasLimit, feeQuote, transactionType } = fee
+  const { gasLimit, feeQuote, transactionType, tierMaximumFeeWei } = fee
   return Object.freeze({
     chainId: input.chainId,
     transactionType,
@@ -1013,6 +1078,7 @@ async function estimateEvmCall(
     maxPriorityFeePerGasWei: feeQuote.maxPriorityFeePerGas.toString(),
     gasPriceWei: transactionType === 'legacy' ? feeQuote.maxFeePerGas.toString() : null,
     gasLimit: gasLimit.toString(),
+    tierMaximumFeeWei: Object.freeze(tierMaximumFeeWei),
     ...(call.kind === 'native-transfer' &&
     gasLimit === EVM_SIMPLE_TRANSFER_GAS &&
     recipientHasNoCode
@@ -1037,12 +1103,13 @@ export function estimateEvmContractCallFee(
 
 async function buildPreparedEvmTransaction(
   input: Pick<
-    BuildEvmTransferInput,
+    BuildEvmContractCallInput,
     | 'chainId'
     | 'chainAccount'
     | 'executionAccount'
     | 'rpc'
     | 'feeSelection'
+    | 'reviewedFeeBudget'
     | 'feeTier'
     | 'nonceFloor'
     | 'signal'
@@ -1261,7 +1328,7 @@ export async function buildEvmSpeedUpTransaction(
   const nativeBalance = parseRpcUint256(nativeBalanceRaw, 'EVM native balance')
   const maximumGasCost = BigInt(transaction.gasLimit) * maximumFeePerGas
   const requiredNativeBalance = BigInt(transaction.value) + maximumGasCost
-  if (nativeBalance < requiredNativeBalance) {
+  if (!input.estimateOnly && nativeBalance < requiredNativeBalance) {
     insufficientFunds({
       requiredNativeBalanceRaw: requiredNativeBalance.toString(),
       availableNativeBalanceRaw: nativeBalance.toString(),
@@ -1381,7 +1448,7 @@ async function buildEvmSelfTransaction(
     throw new EvmTransactionError('fee-overflow', 'EVM cancel fee exceeds signer limits')
   }
   const maximumGasCost = gasLimit * maxFeePerGas
-  if (nativeBalance < maximumGasCost) {
+  if (!input.estimateOnly && nativeBalance < maximumGasCost) {
     insufficientFunds({
       requiredNativeBalanceRaw: maximumGasCost.toString(),
       availableNativeBalanceRaw: nativeBalance.toString(),
@@ -1416,6 +1483,21 @@ async function buildEvmSelfTransaction(
       accessList: Object.freeze([])
     }),
     createdAt: parseTimestamp((input.now ?? Date.now)())
+  })
+}
+
+export function estimateBuiltEvmTransactionFee(prepared: PreparedEvmTransfer): EvmFeeEstimate {
+  const transaction = prepared.transaction
+  const legacy = transaction.type === 'legacy'
+  const maxFeePerGasWei = legacy ? transaction.gasPrice : transaction.maxFeePerGas
+  return Object.freeze({
+    chainId: prepared.chainId,
+    transactionType: transaction.type,
+    maximumFeeWei: (BigInt(transaction.gasLimit) * BigInt(maxFeePerGasWei)).toString(),
+    maxFeePerGasWei,
+    maxPriorityFeePerGasWei: legacy ? '0' : transaction.maxPriorityFeePerGas,
+    gasPriceWei: legacy ? transaction.gasPrice : null,
+    gasLimit: transaction.gasLimit
   })
 }
 

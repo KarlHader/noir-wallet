@@ -13,6 +13,16 @@ import {
   projectConfidentialOnlyEvmAssets
 } from '../../../src/core/services/confidential-funding/confidential-funding-portfolio.ts'
 import {
+  projectShieldDappBalances,
+  projectShieldDappCatalog,
+  projectShieldDappDepositStatus,
+  projectShieldDappOperationDetails,
+  projectShieldDappPlanStatus,
+  projectShieldDappQuote,
+  selectShieldSameTokenAsset,
+  shieldSameDecimalsQuoteDifferenceRaw
+} from '../../../src/core/services/confidential-funding/shield-dapp-projection.ts'
+import {
   createAssetRegistry,
   createInitialProductChainRegistry,
   getBitcoinChainId,
@@ -21,9 +31,10 @@ import {
 import { hidePortfolioAssets } from '../../../src/core/portfolio/portfolio-visibility.ts'
 import { buildPortfolioReadModel, parsePortfolioReadModel } from '../../../src/core/portfolio/index.ts'
 import { findAssetPrice } from '../../../src/core/prices/asset-price.ts'
+import { getAssetProtocolSourceMappings } from '../../../src/core/prices/asset-market-mappings.ts'
 import { listStandaloneNearConfidentialHoldings } from '../../../src/popup/services/near-confidential-holdings.ts'
-import { withConfidentialAssetPrices } from '../../../src/popup/components/portfolio/portfolio-prices.ts'
-import { getAssetDetailCategories } from '../../../src/popup/pages/portfolio/asset-detail-balance.ts'
+import { withConfidentialAssetPrices } from '../../../src/popup/services/portfolio-prices.ts'
+import { getAssetDetailCategories } from '../../../src/popup/services/asset-detail-balance.ts'
 
 test('projects Shield-only holdings independently of Public assets and preserves unknown tokens', () => {
   const protocolAssetId = 'nep141:usdc.omft.near'
@@ -118,6 +129,37 @@ test('projects Shield-only holdings independently of Public assets and preserves
       'testnet'
     )
   ).toEqual([])
+})
+
+test('keeps funded Ethereum and BNB Chain USDC visible with no protocol catalog', () => {
+  const chains = createInitialProductChainRegistry('mainnet')
+  const assets = createAssetRegistry(chains, getBundledInitialProductAssetDefinitions('mainnet'))
+  const ethereum = 'a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
+  const bnb = '8ac76a51cc950d9822d68b83fe1ad97b32cd580d'
+  const view = buildConfidentialPortfolioView(
+    [
+      { tokenId: `nep141:eth-0x${ethereum}.omft.near`, available: '1695414' },
+      { tokenId: `nep141:bnb-0x${bnb}.omdep.near`, available: '999789000210000000' }
+    ],
+    [],
+    [],
+    getAssetProtocolSourceMappings('mainnet', assets),
+    assets
+  )
+  expect(view.assets).toEqual([
+    expect.objectContaining({
+      assetId: `eip155:1/erc20:0x${ethereum}`,
+      symbol: 'USDC',
+      decimals: 6,
+      availableRaw: '1695414'
+    }),
+    expect.objectContaining({
+      assetId: `eip155:56/erc20:0x${bnb}`,
+      symbol: 'USDC',
+      decimals: 18,
+      availableRaw: '999789000210000000'
+    })
+  ])
 })
 
 test('only counts the verified treasury token as Shield balance', () => {
@@ -516,16 +558,9 @@ test('notifies Portfolio only after a successful Confidential refresh for the ac
     storage: { local: storage, session: storage },
     runtime: { sendMessage: async message => updates.push(message) }
   }
-  const { useWalletStore } = await import('../../../src/store/wallet-store.ts')
   const { getConfidentialFundingMessageHandler } = await import(
     '../../../src/background/confidential-funding-messages.ts'
   )
-  const wallet = useWalletStore.getState()
-  const previousScope = {
-    currentNetwork: wallet.currentNetwork,
-    currentWalletId: wallet.currentWalletId,
-    currentAccountId: wallet.currentAccountId
-  }
   const scope = { network: 'mainnet', keyDomainId: 'wallet:one', accountId: 'account:one' }
   const message = { scope, authorize: true }
   const handler = getConfidentialFundingMessageHandler('REFRESH_CONFIDENTIAL_BALANCES')
@@ -533,22 +568,39 @@ test('notifies Portfolio only after a successful Confidential refresh for the ac
     '../../../src/background/account-context-transition.ts'
   )
   const accountContextTransition = new AccountContextTransitionCoordinator()
-  const context = refreshBalances => ({
-    coordinator: { refreshBalances },
+  let activeAccount = scope.accountId
+  const context = getBalances => ({
+    coordinator: new ConfidentialFundingCoordinator({
+      network: scope.network,
+      evmNetworks: [{ chainId: 'eip155:1', rpcUrl: 'https://rpc.example.test' }],
+      signer: {
+        resolveIdentity: () => accountContextTransition.runActiveOperation(async () => ({
+          context: { chainAccount: { scope } }
+        }))
+      },
+      store: {
+        getSession: async () => ({ accessToken: 'token', expiresAt: 1_000_000 }),
+        putBalances: async () => {}
+      },
+      api: { getBalances },
+      now: () => 1000,
+      refreshPortfolio: async target => {
+        if (target.balanceUpdated && target.accountId === activeAccount) {
+          await chrome.runtime.sendMessage({
+            type: 'PORTFOLIO_UPDATED', walletId: target.keyDomainId, accountId: target.accountId
+          })
+        }
+      }
+    }),
     accountContextTransition
   })
   try {
-    Object.assign(wallet, {
-      currentNetwork: 'mainnet',
-      currentWalletId: scope.keyDomainId,
-      currentAccountId: scope.accountId
-    })
     const balances = [{ tokenId: 'token', available: '1', source: 'api' }]
     // A refresh may authorize through the signer, which serializes its own
     // account validation/signature. It must not wait behind its caller.
     expect(
       await handler(
-        context(() => accountContextTransition.runActiveOperation(async () => balances)),
+        context(async () => balances),
         message
       )
     ).toBe(balances)
@@ -572,7 +624,7 @@ test('notifies Portfolio only after a successful Confidential refresh for the ac
 
     await handler(
       context(async () => {
-        wallet.currentAccountId = 'account:two'
+        activeAccount = 'account:two'
         return balances
       }),
       message
@@ -580,7 +632,6 @@ test('notifies Portfolio only after a successful Confidential refresh for the ac
     expect(updates).toEqual([])
 
   } finally {
-    Object.assign(wallet, previousScope)
     if (previousChrome === undefined) delete globalThis.chrome
     else globalThis.chrome = previousChrome
   }
@@ -645,3 +696,448 @@ test(
     }
   }
 )
+
+test('projects dApp Shield balances as decimal amounts with chain names', () => {
+  const balances = projectShieldDappBalances(
+    {
+      status: 'ready',
+      assets: [
+        {
+          tokenId: 'nep141:usdc.omft.near',
+          protocolAssetId: 'nep141:usdc.omft.near',
+          availableRaw: '1500000',
+          assetId: 'eip155:1/erc20:0x1111111111111111111111111111111111111111',
+          chainId: 'eip155:1',
+          symbol: 'USDC',
+          decimals: 6
+        },
+        {
+          tokenId: 'unknown:asset',
+          protocolAssetId: 'unknown:asset',
+          availableRaw: '7'
+        }
+      ]
+    },
+    chainId => (chainId === 'eip155:1' ? 'Ethereum' : chainId)
+  )
+
+  expect(balances).toEqual([
+    {
+      symbol: 'USDC',
+      chainId: 'eip155:1',
+      chainName: 'Ethereum',
+      assetId: 'eip155:1/erc20:0x1111111111111111111111111111111111111111',
+      amount: '1.5'
+    },
+    {
+      symbol: 'unknown:asset',
+      chainId: '',
+      chainName: '',
+      assetId: 'unknown:asset',
+      amount: '7'
+    }
+  ])
+})
+
+test('projects Shield catalog tokens from managed EVM assets and mapped native assets', () => {
+  const catalog = projectShieldDappCatalog({
+    network: 'mainnet',
+    tokens: [
+      {
+        assetId: 'nep141:usdc.omft.near',
+        blockchain: 'eth',
+        decimals: 6,
+        symbol: 'USDC',
+        price: 1,
+        priceUpdatedAt: '2026-01-01T00:00:00Z'
+      },
+      {
+        assetId: 'nep141:eth.omft.near',
+        blockchain: 'eth',
+        decimals: 18,
+        symbol: 'ETH',
+        price: 1,
+        priceUpdatedAt: '2026-01-01T00:00:00Z'
+      },
+      {
+        assetId: 'nep141:btc.omft.near',
+        blockchain: 'btc',
+        decimals: 8,
+        symbol: 'BTC',
+        price: 1,
+        priceUpdatedAt: '2026-01-01T00:00:00Z'
+      }
+    ],
+    managedAssets: [
+      {
+        protocolAssetId: 'nep141:usdc.omft.near',
+        assetId: 'eip155:1/erc20:0x1111111111111111111111111111111111111111',
+        chainId: 'eip155:1',
+        namespace: 'erc20',
+        reference: '0x1111111111111111111111111111111111111111',
+        blockchain: 'eth',
+        symbol: 'USDC',
+        decimals: 6,
+        management: 'evm'
+      }
+    ],
+    mappings: [
+      {
+        assetId: 'eip155:1/slip44:60',
+        protocolAssetId: 'nep141:eth.omft.near'
+      },
+      {
+        assetId: 'bip122:btc/slip44:0',
+        protocolAssetId: 'nep141:btc.omft.near'
+      }
+    ],
+    assets: {
+      get: id =>
+        id === 'eip155:1/slip44:60'
+          ? { asset: { chainId: 'eip155:1', kind: 'native' }, metadata: { decimals: 18 } }
+          : id === 'bip122:btc/slip44:0'
+            ? { asset: { chainId: 'bip122:btc', kind: 'native' }, metadata: { decimals: 8 } }
+            : undefined
+    },
+    acceptChain: chainId => chainId.startsWith('eip155:'),
+    chainNameFor: chainId => (chainId === 'eip155:1' ? 'Ethereum' : chainId)
+  })
+
+  expect(catalog.chains).toEqual([{ chainId: 'eip155:1', name: 'Ethereum' }])
+  expect(catalog.tokens).toEqual([
+    {
+      chainId: 'eip155:1',
+      assetId: 'eip155:1/slip44:60',
+      symbol: 'ETH',
+      decimals: 18
+    },
+    {
+      chainId: 'eip155:1',
+      assetId: 'eip155:1/erc20:0x1111111111111111111111111111111111111111',
+      symbol: 'USDC',
+      decimals: 6
+    }
+  ])
+})
+
+test('projects a Shield quote fee from the raw amount difference', () => {
+  expect(
+    projectShieldDappQuote({
+      action: 'receive',
+      amountRaw: '100000000000000000',
+      amountOutRaw: '99000000000000000',
+      sourceDecimals: 18,
+      destinationDecimals: 18,
+      sameAsset: true,
+      expiresAt: 1_700_000_000_000,
+      source: { chainId: 'eip155:56', assetId: 'eip155:56/slip44:714', symbol: 'BNB' },
+      destination: { chainId: 'eip155:56', assetId: 'eip155:56/slip44:714', symbol: 'BNB' }
+    })
+  ).toEqual({
+    layer: 'near-confidential',
+    action: 'receive',
+    amount: '0.1',
+    fee: '0.001',
+    expectedReceive: '0.099',
+    expiresAt: 1_700_000_000_000,
+    source: { chainId: 'eip155:56', assetId: 'eip155:56/slip44:714', symbol: 'BNB' },
+    destination: { chainId: 'eip155:56', assetId: 'eip155:56/slip44:714', symbol: 'BNB' }
+  })
+})
+
+test('projects Shield operation details and omits unresolved amounts or references', () => {
+  expect(shieldSameDecimalsQuoteDifferenceRaw('100', '90', true)).toBe('10')
+  expect(shieldSameDecimalsQuoteDifferenceRaw('100', '100', true)).toBeNull()
+  expect(shieldSameDecimalsQuoteDifferenceRaw('100', '90', false)).toBeNull()
+  expect(
+    projectShieldDappOperationDetails({
+      source: {
+        chainId: 'eip155:56',
+        assetId: 'eip155:56/slip44:714',
+        amountRaw: '100000000000000000',
+        symbol: 'BNB',
+        decimals: 18
+      },
+      destination: {
+        chainId: 'eip155:1',
+        assetId: 'eip155:1/slip44:60',
+        amountRaw: '99000000000000000',
+        symbol: 'ETH',
+        decimals: 18
+      },
+      transactionHashes: ['0xabc', '0xabc', 'not a hash', ''],
+      orderId: 'order-1'
+    })
+  ).toEqual({
+    source: {
+      chainId: 'eip155:56',
+      assetId: 'eip155:56/slip44:714',
+      symbol: 'BNB',
+      amount: '0.1'
+    },
+    destination: {
+      chainId: 'eip155:1',
+      assetId: 'eip155:1/slip44:60',
+      symbol: 'ETH',
+      amount: '0.099'
+    },
+    references: { transactionHashes: ['0xabc'], orderId: 'order-1' }
+  })
+  expect(
+    projectShieldDappOperationDetails({
+      source: { chainId: 'eip155:56', assetId: 'eip155:56/slip44:714', amountRaw: '1' },
+      transactionHashes: ['bad hash'],
+      orderId: 'order 1'
+    })
+  ).toEqual({
+    source: { chainId: 'eip155:56', assetId: 'eip155:56/slip44:714' }
+  })
+})
+
+test('projects Shield operation phases without exposing internal signing names', () => {
+  expect(projectShieldDappPlanStatus({ phase: 'prepared' })).toEqual({ status: 'awaiting-approval' })
+  expect(projectShieldDappPlanStatus({ phase: 'deposit-signed' })).toEqual({ status: 'signing' })
+  expect(projectShieldDappPlanStatus({ phase: 'needs-auth' })).toEqual({ status: 'needs-auth' })
+  expect(
+    projectShieldDappPlanStatus({ phase: 'processing', backendStatus: 'PENDING_REFUND' })
+  ).toEqual({ status: 'pending-refund', providerStatus: 'PENDING_REFUND' })
+  expect(projectShieldDappPlanStatus({ phase: 'ready', backendStatus: 'PENDING_REFUND' })).toEqual({
+    status: 'ready',
+    providerStatus: 'PENDING_REFUND'
+  })
+  expect(
+    projectShieldDappDepositStatus({ phase: 'awaiting-payment', providerStatus: 'EXPIRED' })
+  ).toEqual({ status: 'awaiting-payment', providerStatus: 'EXPIRED' })
+})
+
+test('reads a Shield operation only for the active account and refreshes an in-flight plan', async () => {
+  const operationId = 'd065c72d-9db6-411d-ab1b-f5e977b5c55a'
+  const scope = { network: 'mainnet', keyDomainId: 'wallet:one', accountId: 'account:one' }
+  const plans = new Map([
+    [
+      operationId,
+      {
+        planId: operationId,
+        network: 'mainnet',
+        keyDomainId: 'wallet:one',
+        accountId: 'account:one',
+        operation: 'deposit',
+        phase: 'processing',
+        backendStatus: 'PROCESSING',
+        updatedAt: 1
+      }
+    ],
+    [
+      'prepared-plan',
+      {
+        planId: 'prepared-plan',
+        network: 'mainnet',
+        keyDomainId: 'wallet:one',
+        accountId: 'account:one',
+        operation: 'deposit',
+        phase: 'prepared',
+        updatedAt: 1
+      }
+    ],
+    [
+      'other-account',
+      {
+        planId: 'other-account',
+        network: 'mainnet',
+        keyDomainId: 'wallet:two',
+        accountId: 'account:two',
+        operation: 'withdraw',
+        phase: 'ready',
+        backendStatus: 'SUCCESS',
+        updatedAt: 1
+      }
+    ],
+    [
+      'detailed-plan',
+      {
+        planId: 'detailed-plan',
+        network: 'mainnet',
+        keyDomainId: 'wallet:one',
+        accountId: 'account:one',
+        operation: 'withdraw',
+        phase: 'prepared',
+        source: {
+          chainId: 'eip155:56',
+          chainName: 'BNB Smart Chain',
+          assetId: 'eip155:56/slip44:714',
+          protocolAssetId: 'nep141:bnb.omft.near',
+          amountRaw: '100000000000000000',
+          address: '0x2222222222222222222222222222222222222222'
+        },
+        destination: {
+          chainId: 'eip155:1',
+          chainName: 'Ethereum',
+          assetId: 'eip155:1/slip44:60',
+          protocolAssetId: 'nep141:eth.omft.near',
+          address: '0x1111111111111111111111111111111111111111'
+        },
+        expectedOutputRaw: '99000000000000000',
+        preparedDeposit: { transactionHash: '0xabc' },
+        withdraws: [{ transactionHash: '0xdef' }, { transactionHash: '0xabc' }],
+        orderId: 'order-1',
+        updatedAt: 1
+      }
+    ]
+  ])
+  const deposits = new Map([
+    [
+      'deposit-1',
+      {
+        depositId: 'deposit-1',
+        network: 'mainnet',
+        keyDomainId: 'wallet:one',
+        accountId: 'account:one',
+        phase: 'awaiting-payment',
+        providerStatus: 'EXPIRED'
+      }
+    ],
+    [
+      'deposit-detailed',
+      {
+        depositId: 'deposit-detailed',
+        network: 'mainnet',
+        keyDomainId: 'wallet:one',
+        accountId: 'account:one',
+        phase: 'processing',
+        source: {
+          chainId: 'eip155:56',
+          assetId: 'eip155:56/slip44:714',
+          amountRaw: '100000000000000000'
+        },
+        amountRaw: '100000000000000000',
+        sourceSymbol: 'BNB',
+        sourceDecimals: 18
+      }
+    ]
+  ])
+  const coordinator = new ConfidentialFundingCoordinator({
+    network: 'mainnet',
+    store: {
+      getPlan: async id => plans.get(id) ?? null,
+      putPlan: async plan => {
+        plans.set(plan.planId, plan)
+      },
+      getExternalDeposit: async id => deposits.get(id) ?? null,
+      getSession: async () => null
+    },
+    api: {},
+    signer: {},
+    repository: {},
+    assets: {},
+    evmNetworks: [],
+    assetMappings: [],
+    now: () => 1_000,
+    scheduleMonitoring: async () => {}
+  })
+
+  expect(await coordinator.readShieldDappStatus({ scope, operationId })).toEqual({
+    id: operationId,
+    layer: 'near-confidential',
+    action: 'receive',
+    status: 'needs-auth'
+  })
+  expect(plans.get(operationId).phase).toBe('needs-auth')
+  expect(await coordinator.readShieldDappStatus({ scope, operationId: 'prepared-plan' })).toEqual({
+    id: 'prepared-plan',
+    layer: 'near-confidential',
+    action: 'receive',
+    status: 'awaiting-approval'
+  })
+  expect(plans.get('prepared-plan').phase).toBe('prepared')
+  expect(await coordinator.readShieldDappStatus({ scope, operationId: 'other-account' })).toEqual({
+    id: 'other-account',
+    layer: 'near-confidential',
+    status: 'unknown'
+  })
+  expect(await coordinator.readShieldDappStatus({ scope, operationId: 'missing-plan' })).toEqual({
+    id: 'missing-plan',
+    layer: 'near-confidential',
+    status: 'unknown'
+  })
+  expect(await coordinator.readShieldDappStatus({ scope, operationId: 'deposit-1' })).toEqual({
+    id: 'deposit-1',
+    layer: 'near-confidential',
+    action: 'receive',
+    status: 'awaiting-payment',
+    providerStatus: 'EXPIRED'
+  })
+  const detailed = {
+    id: 'detailed-plan',
+    layer: 'near-confidential',
+    action: 'transfer',
+    status: 'awaiting-approval',
+    source: { chainId: 'eip155:56', assetId: 'eip155:56/slip44:714' },
+    destination: { chainId: 'eip155:1', assetId: 'eip155:1/slip44:60' },
+    references: { transactionHashes: ['0xabc', '0xdef'], orderId: 'order-1' }
+  }
+  expect(coordinator.reportStoredShieldDappPlan(plans.get('detailed-plan'))).toEqual(detailed)
+  expect(await coordinator.readShieldDappStatus({ scope, operationId: 'detailed-plan' })).toEqual(
+    detailed
+  )
+  expect(await coordinator.readShieldDappStatus({ scope, operationId: 'deposit-detailed' })).toEqual({
+    id: 'deposit-detailed',
+    layer: 'near-confidential',
+    action: 'receive',
+    status: 'processing',
+    source: {
+      chainId: 'eip155:56',
+      assetId: 'eip155:56/slip44:714',
+      symbol: 'BNB',
+      amount: '0.1'
+    }
+  })
+})
+
+test('selects the same Shield token on another chain', () => {
+  const tokens = [
+    { chainId: 'eip155:1', assetId: 'eip155:1/slip44:60', symbol: 'ETH', decimals: 18 },
+    { chainId: 'eip155:8453', assetId: 'eip155:8453/slip44:60', symbol: 'ETH', decimals: 18 },
+    { chainId: 'eip155:8453', assetId: 'eip155:8453/erc20:0xusdc', symbol: 'USDC', decimals: 6 },
+    { chainId: 'eip155:137', assetId: 'eip155:137/erc20:0xone', symbol: 'UNKNOWN', decimals: 6 },
+    { chainId: 'eip155:137', assetId: 'eip155:137/erc20:0xtwo', symbol: 'UNKNOWN', decimals: 6 },
+    { chainId: 'eip155:10', assetId: 'eip155:10/erc20:0xonly', symbol: 'ONLY', decimals: 6 }
+  ]
+  const identityFor = assetId =>
+    assetId.endsWith('/slip44:60') ? 'eth' : assetId.endsWith('usdc') ? 'usdc' : null
+  expect(
+    selectShieldSameTokenAsset({
+      sourceAssetId: 'eip155:1/slip44:60',
+      sourceSymbol: 'ETH',
+      destinationChainId: 'eip155:8453',
+      tokens,
+      identityFor
+    })?.assetId
+  ).toBe('eip155:8453/slip44:60')
+  expect(
+    selectShieldSameTokenAsset({
+      sourceAssetId: 'eip155:1/slip44:60',
+      sourceSymbol: 'ETH',
+      destinationChainId: 'eip155:56',
+      tokens,
+      identityFor
+    })
+  ).toBeNull()
+  expect(
+    selectShieldSameTokenAsset({
+      sourceAssetId: 'eip155:1/erc20:0xunknown',
+      sourceSymbol: 'UNKNOWN',
+      destinationChainId: 'eip155:137',
+      tokens,
+      identityFor
+    })
+  ).toBeNull()
+  expect(
+    selectShieldSameTokenAsset({
+      sourceAssetId: 'eip155:1/erc20:0xonly',
+      sourceSymbol: 'ONLY',
+      destinationChainId: 'eip155:10',
+      tokens,
+      identityFor
+    })?.assetId
+  ).toBe('eip155:10/erc20:0xonly')
+})
