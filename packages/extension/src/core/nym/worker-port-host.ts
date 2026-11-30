@@ -1,13 +1,14 @@
 import type {
   NymFetchRequest,
   NymFetchResponse,
+  NymRouting,
   NymWorkerReply,
   NymWorkerRequest
 } from './private-broadcast-protocol'
 
 export interface NymWorkerPortHandlers {
-  /** The user's current routing choice; a rejection blocks the Worker's broadcast. */
-  isEnabled(): Promise<boolean>
+  /** The user's current routing choice; a rejection blocks the Worker's request. */
+  readRouting(): Promise<NymRouting>
   /** `signal` fires when the Worker withdraws the request; it must then not be sent. */
   fetch(request: NymFetchRequest, signal: AbortSignal): Promise<NymFetchResponse>
 }
@@ -30,8 +31,8 @@ export function serveNymWorkerPort(port: MessagePort, handlers: NymWorkerPortHan
       port.postMessage(reply)
     }
     if (message.kind === 'mode') {
-      void handlers.isEnabled().then(enabled => {
-        const reply: NymWorkerReply = { id: message.id, ok: true, kind: 'mode', enabled }
+      void handlers.readRouting().then(({ enabled, routes }) => {
+        const reply: NymWorkerReply = { id: message.id, ok: true, kind: 'mode', enabled, routes }
         port.postMessage(reply)
       }, fail)
       return

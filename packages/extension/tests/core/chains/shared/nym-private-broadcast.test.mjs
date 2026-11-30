@@ -27,6 +27,8 @@ const ALL_ROUTES = {
   transparentHistory: true,
   transparentUtxos: true
 }
+/** The user's choice as the tunnel host reports it: every category on. */
+const USER_ROUTES = { ...ALL_ROUTES, zecSwap: true }
 const ROUTED_METHODS = [
   ['SendTransaction', 'broadcast'],
   ['GetStandardFee', 'feeQuote'],
@@ -81,7 +83,13 @@ function createScope(overrides = {}, { routeWalletSync = false } = {}) {
   const connectEnabled = onFetch =>
     connect((message, port) => {
       if (message.kind === 'mode') {
-        port.postMessage({ id: message.id, ok: true, kind: 'mode', enabled: true })
+        port.postMessage({
+          id: message.id,
+          ok: true,
+          kind: 'mode',
+          enabled: true,
+          routes: USER_ROUTES
+        })
       } else {
         onFetch(message, port)
       }
@@ -241,7 +249,13 @@ test('with Nym routing turned off a broadcast uses the direct fetch with its bod
   const channel = connect((message, port) => {
     kinds.push(message.kind)
     if (message.kind === 'mode') {
-      port.postMessage({ id: message.id, ok: true, kind: 'mode', enabled: false })
+      port.postMessage({
+        id: message.id,
+        ok: true,
+        kind: 'mode',
+        enabled: false,
+        routes: USER_ROUTES
+      })
     }
   })
   try {
@@ -261,7 +275,7 @@ test('the routing choice is asked again for every broadcast', async () => {
   let enabled = false
   const channel = connect((message, port) => {
     if (message.kind === 'mode') {
-      port.postMessage({ id: message.id, ok: true, kind: 'mode', enabled })
+      port.postMessage({ id: message.id, ok: true, kind: 'mode', enabled, routes: USER_ROUTES })
     } else {
       port.postMessage({ id: message.id, ok: false, error: 'exit unreachable' })
     }
@@ -283,23 +297,27 @@ test('an unanswered, failed or malformed routing answer blocks the broadcast', a
   const answers = [
     null,
     { ok: false, error: 'Could not load privacy preference' },
-    { ok: true, kind: 'mode', enabled: 'false' },
-    { ok: true, kind: 'mode' },
-    { ok: true, kind: 'fetch', enabled: false }
+    { ok: true, kind: 'mode', enabled: 'false', routes: USER_ROUTES },
+    { ok: true, kind: 'mode', routes: USER_ROUTES },
+    { ok: true, kind: 'fetch', enabled: false, routes: USER_ROUTES },
+    // Without a complete set of category switches the answer is not a definite "off" either.
+    { ok: true, kind: 'mode', enabled: false },
+    { ok: true, kind: 'mode', enabled: true, routes: { broadcast: false } },
+    { ok: true, kind: 'mode', enabled: true, routes: { ...USER_ROUTES, broadcast: 'false' } }
   ]
   const channel = connect((message, port) => {
     const answer = answers.shift()
     if (answer) port.postMessage({ id: message.id, ...answer })
   })
   try {
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       await assert.rejects(send(scope), {
         name: 'TypeError',
         message: 'Private broadcast network unavailable'
       })
     }
     assert.deepEqual(directCalls, [])
-    assert.deepEqual({ ...controller.stats }, { routed: 0, blocked: 5, direct: 0 })
+    assert.deepEqual({ ...controller.stats }, { routed: 0, blocked: 8, direct: 0 })
   } finally {
     channel.port1.close()
   }
@@ -363,9 +381,9 @@ test('the tunnel host answers the routing question and forwards private requests
     releaseSlow = resolve
   })
   serveNymWorkerPort(channel.port1, {
-    isEnabled: async () => {
+    readRouting: async () => {
       if (enabled === null) throw new Error('Could not load privacy preference')
-      return enabled
+      return { enabled, routes: { ...USER_ROUTES, feeQuote: false } }
     },
     fetch: async (request, signal) => {
       fetched.push(request.url)
@@ -389,14 +407,16 @@ test('the tunnel host answers the routing question and forwards private requests
     id: 1,
     ok: true,
     kind: 'mode',
-    enabled: true
+    enabled: true,
+    routes: { ...USER_ROUTES, feeQuote: false }
   })
   enabled = false
   assert.deepEqual(await ask({ id: 2, kind: 'mode' }), {
     id: 2,
     ok: true,
     kind: 'mode',
-    enabled: false
+    enabled: false,
+    routes: { ...USER_ROUTES, feeQuote: false }
   })
   enabled = null
   assert.deepEqual(await ask({ id: 3, kind: 'mode' }), {
@@ -480,7 +500,13 @@ test('each enabled category uses the tunnel and fails closed; disabled categorie
       const { scope, directCalls, connect } = createScope()
       const channel = connect((message, port) => {
         assert.equal(message.kind, 'mode')
-        port.postMessage({ id: message.id, ok: true, kind: 'mode', enabled: false })
+        port.postMessage({
+          id: message.id,
+          ok: true,
+          kind: 'mode',
+          enabled: false,
+          routes: USER_ROUTES
+        })
       })
       try {
         await request(scope)
@@ -556,29 +582,91 @@ test('wallet sync reads go direct only while a sync step runs and no send is und
   assert.deepEqual(routedSync.directCalls, [])
 })
 
+test('a category the user turned off goes direct while the others stay on the tunnel', async () => {
+  for (const [method, category] of ROUTED_METHODS) {
+    const { scope, controller, directCalls, connect } = createScope()
+    const tunnelled = []
+    const channel = connect((message, port) => {
+      if (message.kind === 'mode') {
+        port.postMessage({
+          id: message.id,
+          ok: true,
+          kind: 'mode',
+          enabled: true,
+          routes: { ...USER_ROUTES, [category]: false }
+        })
+        return
+      }
+      tunnelled.push(message.request.url)
+      port.postMessage({
+        id: message.id,
+        ok: true,
+        kind: 'fetch',
+        response: { status: 200, statusText: 'OK', headers: [], body: new Uint8Array([7]) }
+      })
+    })
+    try {
+      const url = `${LIGHTWALLETD}/${SERVICE}/${method}`
+      await scope.fetch(new Request(url, { method: 'POST', body: new Uint8Array([1]) }))
+      assert.deepEqual(directCalls, [url], method)
+      assert.deepEqual(tunnelled, [], method)
+
+      const [otherMethod] = ROUTED_METHODS.find(([, other]) => other !== category)
+      const otherUrl = `${LIGHTWALLETD}/${SERVICE}/${otherMethod}`
+      await scope.fetch(new Request(otherUrl, { method: 'POST', body: new Uint8Array([1]) }))
+      assert.deepEqual(directCalls, [url], method)
+      assert.deepEqual(tunnelled, [otherUrl], method)
+      assert.deepEqual({ ...controller.stats }, { routed: 1, blocked: 0, direct: 1 })
+    } finally {
+      channel.port1.close()
+    }
+  }
+})
+
 test('the routing choice is reported as on, off, or unknown when it cannot be learned', async () => {
   const { controller, connect, connectEnabled } = createScope()
   const channels = []
-  assert.equal(await controller.readRoutingChoice(), null)
+  assert.equal(await controller.readRoutingChoice('feeQuote'), null)
 
   channels.push(connectEnabled(() => {}))
-  assert.equal(await controller.readRoutingChoice(), true)
+  assert.equal(await controller.readRoutingChoice('feeQuote'), true)
 
   channels.push(
     connect((message, port) =>
-      port.postMessage({ id: message.id, ok: true, kind: 'mode', enabled: false })
+      port.postMessage({
+        id: message.id,
+        ok: true,
+        kind: 'mode',
+        enabled: false,
+        routes: USER_ROUTES
+      })
     )
   )
-  assert.equal(await controller.readRoutingChoice(), false)
+  assert.equal(await controller.readRoutingChoice('feeQuote'), false)
 
   channels.push(
     connect((message, port) => port.postMessage({ id: message.id, ok: false, error: 'no host' }))
   )
-  assert.equal(await controller.readRoutingChoice(), null)
+  assert.equal(await controller.readRoutingChoice('feeQuote'), null)
+
+  // The answer is per category: one the user turned off reads as off while Nym routing is on.
+  channels.push(
+    connect((message, port) =>
+      port.postMessage({
+        id: message.id,
+        ok: true,
+        kind: 'mode',
+        enabled: true,
+        routes: { ...USER_ROUTES, feeQuote: false }
+      })
+    )
+  )
+  assert.equal(await controller.readRoutingChoice('feeQuote'), false)
+  assert.equal(await controller.readRoutingChoice('broadcast'), true)
 
   // A host that never answers counts as unknown once the mode timeout passes.
   channels.push(connect(() => {}))
-  assert.equal(await controller.readRoutingChoice(), null)
+  assert.equal(await controller.readRoutingChoice('feeQuote'), null)
   for (const channel of channels) channel.port1.close()
 })
 

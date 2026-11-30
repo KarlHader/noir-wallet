@@ -1,6 +1,7 @@
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
-import { readNymPrivateBroadcastEnabled } from '@/infrastructure/chains/nym-private-broadcast-preferences'
+import { readNymRouting } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { fetchJsonWithTimeout } from '@/lib/fetch-utils'
+import { nymRoutedCategories } from './private-broadcast-protocol'
 import { nymPrivateFetch } from './private-fetch-relay'
 
 /**
@@ -13,7 +14,7 @@ export async function zecSwapRouteOptions(
   if (!spendsZec || !NYM_PRIVATE_BROADCAST.available || !NYM_PRIVATE_BROADCAST.routes.zecSwap) {
     return null
   }
-  if (!(await readNymPrivateBroadcastEnabled())) return null
+  if (!nymRoutedCategories(await readNymRouting()).zecSwap) return null
   return { transport: nymPrivateFetch, timeoutMs: NYM_PRIVATE_BROADCAST.relayTimeoutMs }
 }
 

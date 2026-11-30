@@ -2,8 +2,10 @@ import {
   NYM_INCOMPLETE_ERROR,
   NYM_PRIVATE_BROADCAST_PORT_MESSAGE,
   NYM_UNAVAILABLE_ERROR,
-  requiresNymRoute,
+  nymRouteCategory,
+  parseNymRouteSwitches,
   type NymFetchResponse,
+  type NymRouteCategory,
   type NymRouteSwitches,
   type NymWorkerReply,
   type NymWorkerRequest
@@ -19,16 +21,16 @@ export interface PrivateBroadcastStats {
   routed: number
   /** Rejected without reaching the destination directly. */
   blocked: number
-  /** Sent directly because the user has Nym routing turned off. */
+  /** Sent directly because the user has Nym routing, or the request's category, turned off. */
   direct: number
 }
 
 export interface PrivateBroadcastFetchController {
   /**
-   * The user's current routing choice, for callers that size a timeout or label a trace
-   * before a routed request. Null when it cannot be learned; such a request is blocked.
+   * Whether the user currently routes `category`, for callers that size a timeout or label a
+   * trace before a routed request. Null when it cannot be learned; such a request is blocked.
    */
-  readRoutingChoice(): Promise<boolean | null>
+  readRoutingChoice(category: NymRouteCategory): Promise<boolean | null>
   /**
    * Runs one wallet sync step. While a step runs and no send does, the transaction,
    * transparent history and UTXO reads go direct (unless `routeWalletSync` is set).
@@ -183,23 +185,28 @@ export function installNymPrivateBroadcastFetch(
     return reply.response
   }
 
-  async function guardedFetch(request: Request): Promise<Response> {
+  /** The user's answer for `category`; anything but a complete, well-formed answer rejects. */
+  async function askRoutingChoice(
+    activePort: MessagePort,
+    category: NymRouteCategory,
+    signal: AbortSignal
+  ): Promise<boolean> {
+    const mode = await exchange(activePort, { kind: 'mode' }, signal, options.modeTimeoutMs)
+    const routes = mode.kind === 'mode' ? parseNymRouteSwitches(mode.routes) : null
+    if (mode.kind !== 'mode' || typeof mode.enabled !== 'boolean' || !routes) {
+      throw new TypeError(NYM_UNAVAILABLE_ERROR)
+    }
+    return mode.enabled && routes[category]
+  }
+
+  async function guardedFetch(request: Request, category: NymRouteCategory): Promise<Response> {
     let enabled: boolean
     let activePort: MessagePort
     try {
       if (!port) throw new TypeError(NYM_UNAVAILABLE_ERROR)
       activePort = port
-      const mode = await exchange(
-        activePort,
-        { kind: 'mode' },
-        request.signal,
-        options.modeTimeoutMs
-      )
       // Only a definite "off" may release the request to the direct path.
-      if (mode.kind !== 'mode' || typeof mode.enabled !== 'boolean') {
-        throw new TypeError(NYM_UNAVAILABLE_ERROR)
-      }
-      enabled = mode.enabled
+      enabled = await askRoutingChoice(activePort, category, request.signal)
     } catch {
       stats.blocked += 1
       if (request.signal.aborted) throw abortReason(request.signal)
@@ -228,9 +235,8 @@ export function installNymPrivateBroadcastFetch(
 
   scope.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = requestUrl(input, options.base)
-    if (!url || !requiresNymRoute(url, options.routes, walletSyncDirect())) {
-      return directFetch(input, init)
-    }
+    const category = url ? nymRouteCategory(url, options.routes, walletSyncDirect()) : null
+    if (!category) return directFetch(input, init)
     let request: Request
     try {
       request = new Request(input, init)
@@ -238,20 +244,14 @@ export function installNymPrivateBroadcastFetch(
       stats.blocked += 1
       return Promise.reject(error)
     }
-    return guardedFetch(request)
+    return guardedFetch(request, category)
   }
 
   return {
-    async readRoutingChoice() {
+    async readRoutingChoice(category) {
       if (!port) return null
       try {
-        const mode = await exchange(
-          port,
-          { kind: 'mode' },
-          new AbortController().signal,
-          options.modeTimeoutMs
-        )
-        return mode.kind === 'mode' && typeof mode.enabled === 'boolean' ? mode.enabled : null
+        return await askRoutingChoice(port, category, new AbortController().signal)
       } catch {
         return null
       }

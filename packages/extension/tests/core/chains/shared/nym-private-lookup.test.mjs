@@ -109,8 +109,11 @@ function stubDirectFetch(t, result = { txid: TXID, confirmations: 1 }) {
   return calls
 }
 
-/** Stores the user's Nym routing choice; `null` makes the settings unreadable. */
-function stubNymPreference(t, enabled) {
+/**
+ * Stores the user's Nym routing choice; `null` makes the settings unreadable. `direct` lists
+ * the request categories the user turned off.
+ */
+function stubNymPreference(t, enabled, direct = []) {
   const original = globalThis.chrome
   globalThis.chrome = {
     storage: {
@@ -118,7 +121,10 @@ function stubNymPreference(t, enabled) {
         async get(key) {
           if (enabled === null) throw new Error('storage unavailable')
           return {
-            [key]: JSON.stringify({ state: { nymPrivateBroadcastEnabled: enabled }, version: 0 })
+            [key]: JSON.stringify({
+              state: { nymPrivateBroadcastEnabled: enabled, nymDirectCategories: direct },
+              version: 0
+            })
           }
         }
       }
@@ -485,6 +491,38 @@ test('with Nym routing turned off ZEC swap status reads use the direct path', as
     directCalls,
     STATUS_REQUESTS.map(([, url]) => url)
   )
+})
+
+test('a request category the user turned off is sent directly while the others stay on Nym', async t => {
+  stubNymPreference(t, true, ['transactionLookup', 'zecSwap'])
+  const originalFetch = globalThis.fetch
+  const directCalls = []
+  globalThis.fetch = async (input, init) => {
+    directCalls.push(String(input))
+    if (String(input) === NODE) return Response.json({ result: { confirmations: 1 } })
+    return Response.json(
+      String(input) === QUOTE_URL ? { message: 'No route' } : statusAnswer(String(input))
+    )
+  }
+  t.after(() => {
+    globalThis.fetch = originalFetch
+  })
+  const relayed = []
+  setNymPrivateFetchRelay(async request => {
+    relayed.push(JSON.parse(request.bodyText).method)
+    return reply(200, { result: [] })
+  })
+
+  await zcashNodeRpc(NODE, 'getrawtransaction', [TXID, 1])
+  await fetchQuote(ZEC_QUOTE)
+  await zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER)
+  assert.deepEqual(directCalls, [NODE, QUOTE_URL, ...STATUS_REQUESTS.map(([, url]) => url)])
+  assert.deepEqual(relayed, [])
+
+  // Transparent address history is still on, so it never reaches the direct fetch.
+  await getAddressTxids(NODE, 't1address')
+  assert.deepEqual(relayed, ['getaddresstxids'])
+  assert.equal(directCalls.length, 5)
 })
 
 test('tunnel logs label ZEC swap quote, sign-in and status requests', () => {

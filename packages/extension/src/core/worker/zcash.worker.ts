@@ -204,7 +204,7 @@ function feeQuoteContext(walletId: string, accountId: number): FeeQuoteContext {
 async function recommendStandardMarginalFee(rpcUrl: string): Promise<number> {
   const routing =
     NYM_PRIVATE_BROADCAST.routes.feeQuote && nymPrivateBroadcast
-      ? await nymPrivateBroadcast.readRoutingChoice()
+      ? await nymPrivateBroadcast.readRoutingChoice('feeQuote')
       : false
   return fetchStandardMarginalFee(
     rpcUrl,

@@ -28,8 +28,8 @@ export interface NymFetchResponse {
 }
 
 /**
- * A Zcash Worker first asks whether the user routes broadcasts through Nym (`mode`), then
- * either sends the request directly or hands it to the tunnel (`fetch`). `cancel` withdraws
+ * A Zcash Worker first asks whether the user routes this kind of request through Nym (`mode`),
+ * then either sends the request directly or hands it to the tunnel (`fetch`). `cancel` withdraws
  * the `fetch` with the same id once the Worker stops waiting for it; it has no reply.
  */
 export type NymWorkerRequest =
@@ -38,7 +38,7 @@ export type NymWorkerRequest =
   | { id: number; kind: 'cancel' }
 
 export type NymWorkerReply =
-  | { id: number; ok: true; kind: 'mode'; enabled: boolean }
+  | { id: number; ok: true; kind: 'mode'; enabled: boolean; routes: NymRouteSwitches }
   | { id: number; ok: true; kind: 'fetch'; response: NymFetchResponse }
   | { id: number; ok: false; error: string }
 
@@ -170,6 +170,51 @@ export interface NymRouteSwitches {
   readonly zecSwap: boolean
 }
 
+/** Every request category, in the order the settings page lists them. */
+export const NYM_ROUTE_CATEGORIES = Object.freeze([
+  'broadcast',
+  'feeQuote',
+  'transactionLookup',
+  'transparentHistory',
+  'transparentUtxos',
+  'zecSwap'
+] as const satisfies readonly (keyof NymRouteSwitches)[])
+
+export type NymRouteCategory = keyof NymRouteSwitches
+
+export function isNymRouteCategory(value: unknown): value is NymRouteCategory {
+  return typeof value === 'string' && (NYM_ROUTE_CATEGORIES as readonly string[]).includes(value)
+}
+
+/** The user's Nym choice: the main switch, and the categories it covers while it is on. */
+export interface NymRouting {
+  readonly enabled: boolean
+  readonly routes: NymRouteSwitches
+}
+
+/** Builds the switch for every category from one rule. */
+export function nymRouteSwitches(
+  routed: (category: NymRouteCategory) => boolean
+): NymRouteSwitches {
+  return Object.freeze(
+    Object.fromEntries(NYM_ROUTE_CATEGORIES.map(category => [category, routed(category)]))
+  ) as unknown as NymRouteSwitches
+}
+
+/** Accepts only a complete set of switches, so a missing category is never read as "direct". */
+export function parseNymRouteSwitches(value: unknown): NymRouteSwitches | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const switches = value as Record<string, unknown>
+  if (Object.keys(switches).length !== NYM_ROUTE_CATEGORIES.length) return null
+  if (NYM_ROUTE_CATEGORIES.some(category => typeof switches[category] !== 'boolean')) return null
+  return nymRouteSwitches(category => switches[category] === true)
+}
+
+/** The categories that use the tunnel right now: none while the main switch is off. */
+export function nymRoutedCategories(routing: NymRouting): NymRouteSwitches {
+  return nymRouteSwitches(category => routing.enabled && routing.routes[category])
+}
+
 /**
  * Only ZEC swap requests reach the tunnel at a 1Click quote or order status path; status
  * covers the owner read and the sign-in before it.
@@ -228,17 +273,26 @@ const WALLET_SYNC_CATEGORIES: ReadonlySet<keyof NymRouteSwitches> = new Set([
 ])
 
 /**
- * Classify Zcash RPC methods independently of which configured endpoint serves them.
- * `walletSyncDirect` releases the categories wallet sync requests to the direct path.
+ * Classify Zcash RPC methods independently of which configured endpoint serves them, and name
+ * the category a request follows. `walletSyncDirect` releases the categories wallet sync
+ * requests to the direct path.
  */
+export function nymRouteCategory(
+  url: URL,
+  routes: NymRouteSwitches,
+  walletSyncDirect = false
+): NymRouteCategory | null {
+  const category = lightwalletdRouteCategory(lightwalletdMethod(url))
+  if (category === null || !routes[category]) return null
+  return walletSyncDirect && WALLET_SYNC_CATEGORIES.has(category) ? null : category
+}
+
 export function requiresNymRoute(
   url: URL,
   routes: NymRouteSwitches,
   walletSyncDirect = false
 ): boolean {
-  const category = lightwalletdRouteCategory(lightwalletdMethod(url))
-  if (category === null || !routes[category]) return false
-  return !(walletSyncDirect && WALLET_SYNC_CATEGORIES.has(category))
+  return nymRouteCategory(url, routes, walletSyncDirect) !== null
 }
 
 /**

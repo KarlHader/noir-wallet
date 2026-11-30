@@ -8,7 +8,8 @@ import {
 } from '@/infrastructure/chains/zero-indexer-preferences'
 import { DEFAULT_ZERO_INDEXER_REGISTRY, ZERO_INDEXER_REGISTRY_URL } from '@/config/zero-indexer'
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
-import { readNymPrivateBroadcastEnabled } from '@/infrastructure/chains/nym-private-broadcast-preferences'
+import { nymRoutedCategories } from '@/core/nym/private-broadcast-protocol'
+import { readNymRouting } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { DedupPromise, SerialTaskQueue } from '@/lib/async-utils'
 import {
   createCustomZeroIndexerEndpoint,
@@ -30,7 +31,14 @@ const PROBE_CACHE_MAX_AGE_MS = 5 * 60_000
 async function nymSendTimeout(): Promise<Pick<ZeroIndexerOptions, 'sendTimeoutMs'>> {
   if (!NYM_PRIVATE_BROADCAST.routes.broadcast && !NYM_PRIVATE_BROADCAST.routes.transactionLookup)
     return {}
-  const routed = await readNymPrivateBroadcastEnabled().catch(() => NYM_PRIVATE_BROADCAST.available)
+  // Unreadable settings block the routed request anyway; keep the longer wait for them.
+  const routed = await readNymRouting().then(
+    routing => {
+      const routes = nymRoutedCategories(routing)
+      return routes.broadcast || routes.transactionLookup
+    },
+    () => NYM_PRIVATE_BROADCAST.available
+  )
   return routed ? { sendTimeoutMs: NYM_PRIVATE_BROADCAST.zeroIndexerSendTimeoutMs } : {}
 }
 

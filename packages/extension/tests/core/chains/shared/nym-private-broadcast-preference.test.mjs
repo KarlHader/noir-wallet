@@ -7,9 +7,12 @@ globalThis.__NYM_PRIVATE_BROADCAST__ = true
 const {
   parseNymPrivateBroadcastEnabled,
   readNymPrivateBroadcastEnabled,
-  readNymPrivateBroadcastEnabledFromBackground,
+  parseNymRouting,
+  readNymRouting,
+  readNymRoutingFromBackground,
   readNymPrewarmOriginsFromBackground,
-  writeNymPrivateBroadcastEnabled
+  writeNymPrivateBroadcastEnabled,
+  writeNymRouteCategory
 } = await import('../../../../src/infrastructure/chains/nym-private-broadcast-preferences.ts')
 const { NYM_PRIVATE_BROADCAST } = await import('../../../../src/config/nym-private-broadcast.ts')
 const { DEFAULT_ZERO_INDEXER_REGISTRY } = await import('../../../../src/config/zero-indexer.ts')
@@ -50,6 +53,15 @@ function stubExtensionStorage(t, initial = {}) {
 
 const settings = state => JSON.stringify({ state, version: 0 })
 
+const ALL_ROUTED = {
+  broadcast: true,
+  feeQuote: true,
+  transactionLookup: true,
+  transparentHistory: true,
+  transparentUtxos: true,
+  zecSwap: true
+}
+
 test('Nym routing is off until the user turns it on', () => {
   assert.equal(parseNymPrivateBroadcastEnabled(undefined), false)
   assert.equal(parseNymPrivateBroadcastEnabled(settings({ networkMode: 'mainnet' })), false)
@@ -71,6 +83,64 @@ test('unreadable settings leave the Nym preference unknown instead of off', asyn
   )
   stubExtensionStorage(t, { [SETTINGS_KEY]: '{not json' })
   await assert.rejects(readNymPrivateBroadcastEnabled())
+})
+
+test('every request category follows Nym until the user turns it off', () => {
+  assert.deepEqual(parseNymRouting(undefined), { enabled: false, routes: ALL_ROUTED })
+  assert.deepEqual(parseNymRouting(settings({ nymPrivateBroadcastEnabled: true })), {
+    enabled: true,
+    routes: ALL_ROUTED
+  })
+  assert.deepEqual(
+    parseNymRouting(
+      settings({
+        nymPrivateBroadcastEnabled: true,
+        nymDirectCategories: ['feeQuote', 'zecSwap']
+      })
+    ),
+    { enabled: true, routes: { ...ALL_ROUTED, feeQuote: false, zecSwap: false } }
+  )
+})
+
+test('unreadable category settings leave the routing unknown instead of direct', async t => {
+  for (const invalid of ['feeQuote', [1], ['unknownCategory'], { feeQuote: false }, null]) {
+    assert.throws(() =>
+      parseNymRouting(settings({ nymPrivateBroadcastEnabled: true, nymDirectCategories: invalid }))
+    )
+  }
+  stubExtensionStorage(t, {
+    [SETTINGS_KEY]: settings({ nymPrivateBroadcastEnabled: true, nymDirectCategories: ['nope'] })
+  })
+  await assert.rejects(readNymRouting())
+})
+
+test('a category choice is saved next to the other wallet settings', async t => {
+  const stored = stubExtensionStorage(t, {
+    [SETTINGS_KEY]: settings({ networkMode: 'testnet', nymPrivateBroadcastEnabled: true })
+  })
+  assert.deepEqual(await writeNymRouteCategory('zecSwap', false), {
+    enabled: true,
+    routes: { ...ALL_ROUTED, zecSwap: false }
+  })
+  await writeNymRouteCategory('broadcast', false)
+  // Turning a category off twice does not list it twice; the list keeps the settings order.
+  await writeNymRouteCategory('zecSwap', false)
+  assert.deepEqual(JSON.parse(stored.get(SETTINGS_KEY)).state, {
+    networkMode: 'testnet',
+    nymPrivateBroadcastEnabled: true,
+    nymDirectCategories: ['broadcast', 'zecSwap']
+  })
+
+  assert.deepEqual(await writeNymRouteCategory('broadcast', true), {
+    enabled: true,
+    routes: { ...ALL_ROUTED, zecSwap: false }
+  })
+  // The main switch keeps the category choices for the next time it is turned on.
+  await writeNymPrivateBroadcastEnabled(false)
+  assert.deepEqual(await readNymRouting(), {
+    enabled: false,
+    routes: { ...ALL_ROUTED, zecSwap: false }
+  })
 })
 
 test('the Nym preference is saved next to the other wallet settings', async t => {
@@ -109,13 +179,23 @@ test('a popup settings write can neither drop nor set the Nym preference', async
   )
   assert.equal(await readNymPrivateBroadcastEnabled(), false)
 
+  // The same holds for the category choices.
+  await writeNymRouteCategory('feeQuote', false)
+  await adapter.setItem(SETTINGS_KEY, settings({ networkMode: 'testnet', nymDirectCategories: [] }))
+  assert.deepEqual(JSON.parse(stored.get(SETTINGS_KEY)).state.nymDirectCategories, ['feeQuote'])
+
   // Before the background ever committed a choice, a page cannot introduce one either.
   stored.set(SETTINGS_KEY, settings({ networkMode: 'testnet' }))
   await adapter.setItem(
     SETTINGS_KEY,
-    settings({ networkMode: 'testnet', nymPrivateBroadcastEnabled: true })
+    settings({
+      networkMode: 'testnet',
+      nymPrivateBroadcastEnabled: true,
+      nymDirectCategories: ['broadcast']
+    })
   )
   assert.equal('nymPrivateBroadcastEnabled' in JSON.parse(stored.get(SETTINGS_KEY)).state, false)
+  assert.equal('nymDirectCategories' in JSON.parse(stored.get(SETTINGS_KEY)).state, false)
 })
 
 test('Nym preference messages enforce their runtime contract and sender boundary', () => {
@@ -137,6 +217,14 @@ test('Nym preference messages enforce their runtime contract and sender boundary
   assert.throws(() => parseTrustedExtensionRuntimeMessage({ ...write, enabled: 'true' }))
   assert.throws(() => parseTrustedExtensionRuntimeMessage({ type: write.type }))
   assert.throws(() => parseTrustedExtensionRuntimeMessage({ ...read, unexpected: true }))
+
+  const category = { type: 'SET_NYM_ROUTE_CATEGORY', category: 'feeQuote', enabled: false }
+  assert.deepEqual(parseTrustedExtensionRuntimeMessage(category), category)
+  assert.equal(isTrustedRuntimeMessageSender(category.type, page, extensionId), true)
+  assert.equal(isTrustedRuntimeMessageSender(category.type, offscreen, extensionId), false)
+  assert.throws(() => parseTrustedExtensionRuntimeMessage({ ...category, category: 'everything' }))
+  assert.throws(() => parseTrustedExtensionRuntimeMessage({ ...category, enabled: 'false' }))
+  assert.throws(() => parseTrustedExtensionRuntimeMessage({ type: category.type, enabled: true }))
 })
 
 test('the offscreen document accepts only a definite answer from the background', async t => {
@@ -154,18 +242,23 @@ test('the offscreen document accepts only a definite answer from the background'
       }
     }
   }
-  answer({ success: true, enabled: true })
-  assert.equal(await readNymPrivateBroadcastEnabledFromBackground(), true)
-  answer({ success: true, enabled: false })
-  assert.equal(await readNymPrivateBroadcastEnabledFromBackground(), false)
+  const routes = { ...ALL_ROUTED, transactionLookup: false }
+  answer({ success: true, enabled: true, routes })
+  assert.deepEqual(await readNymRoutingFromBackground(), { enabled: true, routes })
+  answer({ success: true, enabled: false, routes: ALL_ROUTED })
+  assert.deepEqual(await readNymRoutingFromBackground(), { enabled: false, routes: ALL_ROUTED })
   for (const invalid of [
     undefined,
     { success: false, error: 'Could not load privacy preference' },
-    { success: true },
-    { success: true, enabled: 'true' }
+    { success: true, routes: ALL_ROUTED },
+    { success: true, enabled: 'true', routes: ALL_ROUTED },
+    // A missing or incomplete set of categories is not an answer either.
+    { success: true, enabled: true },
+    { success: true, enabled: true, routes: { broadcast: true } },
+    { success: true, enabled: true, routes: { ...ALL_ROUTED, zecSwap: 0 } }
   ]) {
     answer(invalid)
-    await assert.rejects(readNymPrivateBroadcastEnabledFromBackground())
+    await assert.rejects(readNymRoutingFromBackground())
   }
 })
 
@@ -226,4 +319,11 @@ test('ZeroIndexer sends wait for the mixnet only while Nym routing is on', async
   const routed = await getZeroIndexerBroadcastOptions('mainnet', true)
   assert.deepEqual(routed.urls, direct.urls)
   assert.equal(routed.sendTimeoutMs, NYM_PRIVATE_BROADCAST.zeroIndexerSendTimeoutMs)
+
+  // The longer wait covers the broadcast and its transaction lookup; without both it is not needed.
+  await writeNymRouteCategory('broadcast', false)
+  const lookupOnly = await getZeroIndexerBroadcastOptions('mainnet', true)
+  assert.equal(lookupOnly.sendTimeoutMs, NYM_PRIVATE_BROADCAST.zeroIndexerSendTimeoutMs)
+  await writeNymRouteCategory('transactionLookup', false)
+  assert.equal((await getZeroIndexerBroadcastOptions('mainnet', true)).sendTimeoutMs, undefined)
 })

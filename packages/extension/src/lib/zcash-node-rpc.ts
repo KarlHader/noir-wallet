@@ -1,7 +1,10 @@
 import { NYM_PRIVATE_BROADCAST } from '../config/nym-private-broadcast.ts'
-import { requiresZcashNodeRpcNymRoute } from '../core/nym/private-broadcast-protocol.ts'
+import {
+  nymRoutedCategories,
+  requiresZcashNodeRpcNymRoute
+} from '../core/nym/private-broadcast-protocol.ts'
 import { nymPrivateTextFetchUntil } from '../core/nym/private-fetch-relay.ts'
-import { readNymPrivateBroadcastEnabled } from '../infrastructure/chains/nym-private-broadcast-preferences.ts'
+import { readNymRouting } from '../infrastructure/chains/nym-private-broadcast-preferences.ts'
 import { FetchHttpError, fetchJsonWithTimeout } from './fetch-utils.ts'
 
 const RPC_TIMEOUT_MS = 10_000
@@ -63,7 +66,7 @@ export async function zcashNodeRpc<T>(
   const usePrivate =
     NYM_PRIVATE_BROADCAST.available &&
     requiresZcashNodeRpcNymRoute(method, NYM_PRIVATE_BROADCAST.routes) &&
-    (await readNymPrivateBroadcastEnabled())
+    requiresZcashNodeRpcNymRoute(method, nymRoutedCategories(await readNymRouting()))
   const json = usePrivate
     ? await privateNodeRpc<T>(baseUrl, body, signal)
     : await fetchJsonWithTimeout<JsonRpcResponse<T>>(baseUrl, {

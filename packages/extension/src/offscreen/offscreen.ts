@@ -12,7 +12,7 @@ import {
   type NymTextReply
 } from '@/core/nym/private-fetch-relay'
 import { serveNymWorkerPort } from '@/core/nym/worker-port-host'
-import { readNymPrivateBroadcastEnabledFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
+import { readNymRoutingFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { nymTunnelFetchText, nymTunnelHost, prewarmNymTunnelForSend } from './nym-tunnel-host'
 import type { RPCSchema, ZcashTransactionContext } from '@/core/worker/types'
 import { decodeWorkerRpcError, encodeWorkerRpcError } from '@/core/worker/rpc-errors'
@@ -67,10 +67,10 @@ if (__NYM_PRIVATE_BROADCAST__) {
   onZcashWorkerCreated(worker => {
     const channel = new MessageChannel()
     serveNymWorkerPort(channel.port1, {
-      isEnabled: async () => {
-        const enabled = await readNymPrivateBroadcastEnabledFromBackground()
-        if (!enabled) nymTunnelHost.close()
-        return enabled
+      readRouting: async () => {
+        const routing = await readNymRoutingFromBackground()
+        if (!routing.enabled) nymTunnelHost.close()
+        return routing
       },
       fetch: (request, withdrawn) => nymTunnelHost.fetch(request, withdrawn)
     })

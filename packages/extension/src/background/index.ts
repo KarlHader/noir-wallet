@@ -142,10 +142,15 @@ import {
   getWorkerClient
 } from '@/core/worker/client'
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
-import { nymPrewarmOrigins } from '@/core/nym/private-broadcast-protocol'
 import {
-  readNymPrivateBroadcastEnabled,
-  writeNymPrivateBroadcastEnabled
+  isNymRouteCategory,
+  nymPrewarmOrigins,
+  nymRoutedCategories
+} from '@/core/nym/private-broadcast-protocol'
+import {
+  readNymRouting,
+  writeNymPrivateBroadcastEnabled,
+  writeNymRouteCategory
 } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import {
   NYM_PRIVATE_FETCH_MESSAGE,
@@ -2860,10 +2865,10 @@ async function applyLatestZeroIndexerRuntime(): Promise<string | undefined> {
 }
 
 async function getNymPrewarmOrigins(): Promise<string[]> {
-  if (!Object.values(NYM_PRIVATE_BROADCAST.routes).some(Boolean)) return []
-  if (!(await readNymPrivateBroadcastEnabled())) return []
+  const routes = nymRoutedCategories(await readNymRouting())
+  if (!Object.values(routes).some(Boolean)) return []
   const zeroIndexer =
-    NYM_PRIVATE_BROADCAST.routes.broadcast || NYM_PRIVATE_BROADCAST.routes.transactionLookup
+    routes.broadcast || routes.transactionLookup
       ? await readZeroIndexerEnabled()
           .then(enabled => getZeroIndexerBroadcastOptions(DEFAULT_NETWORK, enabled))
           .catch(() => null)
@@ -3921,9 +3926,37 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
   }
 
   if (message.type === 'GET_NYM_PRIVATE_BROADCAST_ENABLED') {
-    void readNymPrivateBroadcastEnabled()
-      .then(enabled => sendResponse({ success: true, enabled }))
+    void readNymRouting()
+      .then(({ enabled, routes }) => sendResponse({ success: true, enabled, routes }))
       .catch(() => sendResponse({ success: false, error: 'Could not load privacy preference' }))
+    return true
+  }
+
+  if (message.type === 'SET_NYM_ROUTE_CATEGORY') {
+    const { category, enabled } = message
+    if (
+      !NYM_PRIVATE_BROADCAST.available ||
+      !isNymRouteCategory(category) ||
+      !NYM_PRIVATE_BROADCAST.routes[category] ||
+      typeof enabled !== 'boolean'
+    ) {
+      sendResponse({ success: false, error: 'Invalid Nym route category' })
+      return true
+    }
+    // The ZeroIndexer send timeout follows the broadcast and transaction lookup categories.
+    void enqueueZeroIndexerUpdate(async () => {
+      const routing = await writeNymRouteCategory(category, enabled)
+      return { routing, warning: await applyLatestZeroIndexerRuntime() }
+    })
+      .then(({ routing, warning }) => {
+        sendResponse({ success: true, ...routing, ...(warning ? { warning } : {}) })
+      })
+      .catch(error =>
+        sendResponse({
+          success: false,
+          error: error instanceof Error ? error.message : 'Could not save privacy preference'
+        })
+      )
     return true
   }
 
