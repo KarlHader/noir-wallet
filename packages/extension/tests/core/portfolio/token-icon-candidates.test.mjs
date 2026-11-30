@@ -140,6 +140,40 @@ test('uses trusted built-in native assets only for a branded fallback', () => {
   ).toEqual([])
 })
 
+test('prefers the bundled native NEAR icon over provider artwork', () => {
+  const providerIcon =
+    'https://ref-new-1.s3.amazonaws.com/token/7ed44e2efd01104e008d40a3a2269240.jpg'
+  const bundledNear =
+    'https://coin-images.coingecko.com/coins/images/10365/large/near.jpg?1696510367'
+  const token = {
+    blockchain: 'near',
+    contractAddress: 'wrap.near',
+    icon: providerIcon
+  }
+
+  expect(
+    getTokenIconCandidates({
+      assetId: 'near:mainnet/slip44:397',
+      icon: providerIcon,
+      token
+    })[0]
+  ).toBe(bundledNear)
+  expect(
+    getTokenIconCandidates({
+      assetId: 'nep141:wrap.near',
+      icon: 'https://ref-new-1.s3.amazonaws.com/token/30c6d25381569047197b438656d22c7b.jpg',
+      token
+    })[0]
+  ).toBe(bundledNear)
+  expect(
+    getTokenIconCandidates({
+      assetId: 'near:mainnet/nep141:wrap.near',
+      icon: providerIcon,
+      token
+    })[0]
+  ).toBe(providerIcon)
+})
+
 test('uses a cached CoinGecko metadata icon without deriving another image URL', () => {
   expect(
     getTokenIconCandidates({
