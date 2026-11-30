@@ -34,6 +34,45 @@ interface Options {
   readonly request?: typeof fetchJsonWithTimeout
 }
 
+const STATEMENT = 'Rhea 1Click Order Status Read Authorization v1'
+const SIGNING_METHODS = {
+  evm: ['personal_sign'],
+  solana: ['signMessage', 'solana_signMessage'],
+  near: ['NEP-413'],
+  btc: ['signMessage', 'bip322-simple', 'btc_signMessage'],
+  zcash: ['signmessage', 'signMessage', 'zcash_signMessage']
+} as const satisfies Record<OneClickViewer['chainFamily'], readonly string[]>
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid 1Click authorization response')
+  }
+  return value as Record<string, unknown>
+}
+
+const NEAR_IMPLICIT_ACCOUNT = /^[0-9a-f]{64}$/
+
+export function nearOneClickSigningAccount({
+  mainAccountId,
+  peaAddress,
+  walletAddress
+}: {
+  readonly mainAccountId: string
+  readonly peaAddress: string
+  readonly walletAddress: string
+}): 'main' | 'incognito' | null {
+  if (walletAddress === mainAccountId) return 'main'
+  if (
+    peaAddress.toLowerCase() === mainAccountId.toLowerCase() ||
+    !NEAR_IMPLICIT_ACCOUNT.test(peaAddress) ||
+    !NEAR_IMPLICIT_ACCOUNT.test(walletAddress) ||
+    peaAddress.toLowerCase() !== walletAddress.toLowerCase()
+  ) {
+    return null
+  }
+  return 'incognito'
+}
+
 export function oneClickTokenKey(scope: OneClickTokenScope): string {
   return JSON.stringify([
     scope.endpoint,

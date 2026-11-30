@@ -63,11 +63,22 @@ const CLOSED_NEAR_DEPOSIT_PHASES = new Set<ConfidentialFundingPlan['phase']>([
   'refunded'
 ])
 
-function isOpenNearShieldDeposit(plan: ConfidentialFundingPlan): boolean {
+function isNearShieldDepositObservingPhase(plan: ConfidentialFundingPlan): boolean {
   return (
-    plan.operation === 'deposit' &&
-    plan.source.chainId.startsWith('near:') &&
-    !CLOSED_NEAR_DEPOSIT_PHASES.has(plan.phase)
+    plan.phase === 'deposit-signed' ||
+    plan.phase === 'deposit-confirming' ||
+    (plan.phase === 'needs-auth' &&
+      (plan.resumePhase === 'deposit-signed' || plan.resumePhase === 'deposit-confirming'))
+  )
+}
+
+function isOpenNearShieldDeposit(plan: ConfidentialFundingPlan): boolean {
+  if (!plan.source.chainId.startsWith('near:') || CLOSED_NEAR_DEPOSIT_PHASES.has(plan.phase)) {
+    return false
+  }
+  if (plan.operation === 'deposit') return true
+  return (
+    plan.operation === 'cluster' && plan.requiresDeposit && isNearShieldDepositObservingPhase(plan)
   )
 }
 

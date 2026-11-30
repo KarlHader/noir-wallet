@@ -3449,8 +3449,17 @@ export class ConfidentialFundingCoordinator {
         : await this.options.signer.resolveIdentity(
             confidentialSigningChainId(plan.source.chainId, plan.destination.chainId, plan.network)
           )
-    if (!this.nearHardwareDepositViewer(plan, depositIdentity)) return plan
-    await this.authorizeNearHardwareDepositStatus(plan, depositIdentity)
+    if (this.nearHardwareDepositViewer(plan, depositIdentity)) {
+      await this.authorizeNearHardwareDepositStatus(plan, depositIdentity)
+    } else if (
+      plan.operation !== 'cluster' ||
+      depositIdentity.context.keyDomainSource.kind === 'hardware' ||
+      !this.isNearShieldDepositObservingPhase(plan)
+    ) {
+      // Software NEAR deposits already poll from the monitor. Hardware cannot
+      // prove an Incognito viewer, so that cluster keeps its saved deposit.
+      return plan
+    }
     return this.continuePlan(plan.planId)
   }
 
@@ -6492,17 +6501,29 @@ export class ConfidentialFundingCoordinator {
     }
   }
 
-  private isOpenNearShieldDeposit(plan: ConfidentialFundingPlan): boolean {
+  private isNearShieldDepositObservingPhase(plan: ConfidentialFundingPlan): boolean {
     return (
-      plan.operation === 'deposit' &&
-      plan.requiresDeposit &&
-      parseChainId(plan.source.chainId).namespace === 'near' &&
-      plan.phase !== 'ready' &&
-      plan.phase !== 'failed' &&
-      plan.phase !== 'cancelled' &&
-      plan.phase !== 'expired' &&
-      plan.phase !== 'refunded'
+      plan.phase === 'deposit-signed' ||
+      plan.phase === 'deposit-confirming' ||
+      (plan.phase === 'needs-auth' &&
+        (plan.resumePhase === 'deposit-signed' || plan.resumePhase === 'deposit-confirming'))
     )
+  }
+
+  private isOpenNearShieldDeposit(plan: ConfidentialFundingPlan): boolean {
+    if (
+      !plan.requiresDeposit ||
+      parseChainId(plan.source.chainId).namespace !== 'near' ||
+      plan.phase === 'ready' ||
+      plan.phase === 'failed' ||
+      plan.phase === 'cancelled' ||
+      plan.phase === 'expired' ||
+      plan.phase === 'refunded'
+    ) {
+      return false
+    }
+    if (plan.operation === 'deposit') return true
+    return plan.operation === 'cluster' && this.isNearShieldDepositObservingPhase(plan)
   }
 
   private nearHardwareDepositViewer(
