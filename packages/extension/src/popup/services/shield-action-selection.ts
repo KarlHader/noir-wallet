@@ -3,9 +3,7 @@ import type { AssetPriceReadModel } from '@/core/prices'
 import type { Network } from '@/types/wallet'
 import type { AccountNetworksView } from './account-networks-client'
 import { summarizeNearConfidentialHoldings } from './near-confidential-holdings'
-import { getNearMoveChainIds } from './private-balance-transfer'
-import { getShieldTransferChainIds } from './shield-transfer'
-import { readEnabledChainFeatureFlags } from '@/config/enabled-chain-feature-flags'
+import { canAuthorizeNearConfidentialShield } from './shield-login'
 import type { ShieldProvider } from './asset-domains'
 import { shieldSwapZecSourceParam, type ShieldSwapZecSourceKind } from './shield-swap-zec-sources'
 
@@ -58,13 +56,7 @@ export function selectShieldActions(input: {
 }) {
   const { model, prices, account, network } = input
   const near = summarizeNearConfidentialHoldings(model, prices)
-  const canManageNear =
-    getShieldTransferChainIds(account, network === 'mainnet').length > 0 ||
-    getNearMoveChainIds({
-      account,
-      mainnet: network === 'mainnet',
-      enabledFlags: readEnabledChainFeatureFlags()
-    }).length > 0
+  const canManageNear = canAuthorizeNearConfidentialShield(account, network === 'mainnet')
   const hasZcash = account?.networks.some(item => item.chain.family === 'zcash') ?? false
   const providersFor = (action: ShieldAction): readonly ShieldProvider[] => {
     const nearAvailable = canManageNear

@@ -3652,9 +3652,8 @@ export class ConfidentialFundingCoordinator {
     return routeChain
   }
 
-  // evmNetworks only selects the chain to ask about. An EVM key exists when that
-  // chain resolves an identity of kind "evm" for this account. A NEAR-only key
-  // cannot, and resolves the NEAR signer instead.
+  // The Shield login kind chooses the balance owner. A NEAR or NEAR Ledger
+  // principal reads only that NEAR identity. An EVM login stays on EVM.
   private async confidentialPortfolioIdentity(scope: {
     readonly keyDomainId: string
     readonly accountId: string
@@ -3666,6 +3665,20 @@ export class ConfidentialFundingCoordinator {
     const sameAccount = (identity: ConfidentialSigningIdentity): boolean =>
       identity.context.chainAccount.scope.keyDomainId === scope.keyDomainId &&
       identity.context.chainAccount.scope.accountId === scope.accountId
+    const nearChainId = this.nearShieldChainId()
+    const loginKind = await this.options.signer.nearShieldLoginKind(nearChainId)
+    if (loginKind === 'near' || loginKind === 'near-ledger') {
+      const near = await this.options.signer.resolveIdentity(nearChainId).catch(() => null)
+      if (
+        near &&
+        near.kind === 'near' &&
+        !isConfidentialEvmSigner(near.address) &&
+        sameAccount(near)
+      ) {
+        return { kind: 'near', identity: near }
+      }
+      return { kind: 'none' }
+    }
     const firstEvm = this.options.evmNetworks[0]
     if (firstEvm) {
       const identity = await this.options.signer
@@ -3675,9 +3688,8 @@ export class ConfidentialFundingCoordinator {
         return { kind: 'evm', identity }
       }
     }
-    const near = await this.options.signer
-      .resolveIdentity(parseChainId(getNearNetworkConfig(this.options.network).chainId).id)
-      .catch(() => null)
+    if (loginKind === 'evm') return { kind: 'none' }
+    const near = await this.options.signer.resolveIdentity(nearChainId).catch(() => null)
     if (
       near &&
       near.kind === 'near' &&
@@ -3867,10 +3879,8 @@ export class ConfidentialFundingCoordinator {
     authorize: boolean
   ): Promise<Readonly<{ identity: ConfidentialSigningIdentity; session: ConfidentialSession }>> {
     if (scope.network !== this.options.network) throw new Error('Confidential network changed')
-    const existingSession = authorize
-      ? null
-      : await this.readUsableSessionForScope(scope.keyDomainId, scope.accountId)
-    if (!authorize && !existingSession) throw new Error('Confidential authorization is required')
+    // A scope-only session read returns the legacy EVM session. Resolve the
+    // Shield account first so that session cannot authorize a NEAR principal.
     const identity = await this.resolveShieldAccountIdentity()
     if (!allowHardware && identity.context.keyDomainSource.kind === 'hardware') {
       throw new Error('Open Shield in Noir Wallet to use this hardware account')
@@ -3880,7 +3890,9 @@ export class ConfidentialFundingCoordinator {
       identity.context.chainAccount.scope.accountId !== scope.accountId
     )
       throw new Error('Active Wallet Account changed')
-    const session = existingSession ?? (await this.ensureSession(identity, authorize))
+    const session = authorize
+      ? await this.ensureSession(identity, true)
+      : await this.readUsableSession(identity)
     if (!session) throw new Error('Confidential authorization is required')
     return Object.freeze({ identity, session })
   }
@@ -3898,7 +3910,8 @@ export class ConfidentialFundingCoordinator {
           const current = await this.options.store.getSession(
             scope.network,
             scope.keyDomainId,
-            scope.accountId
+            scope.accountId,
+            identity.address
           )
           if (
             current?.accessToken === session.accessToken &&
@@ -6106,7 +6119,16 @@ export class ConfidentialFundingCoordinator {
     return this.updatePlan(plan, { confidentialBaselineRaw: available })
   }
 
+  private nearShieldChainId(): ChainId {
+    return parseChainId(getNearNetworkConfig(this.options.network).chainId).id
+  }
+
   private async resolveShieldAccountIdentity(): Promise<ConfidentialSigningIdentity> {
+    const nearChainId = this.nearShieldChainId()
+    const loginKind = await this.options.signer.nearShieldLoginKind(nearChainId)
+    if (loginKind === 'near' || loginKind === 'near-ledger') {
+      return this.options.signer.resolveIdentity(nearChainId)
+    }
     let lastError: unknown = new Error('Confidential EVM network is unavailable')
     for (const network of this.options.evmNetworks) {
       try {
@@ -6160,6 +6182,16 @@ export class ConfidentialFundingCoordinator {
     }
   }
 
+  private async assertCurrentHardwareAccount(identity: ConfidentialSigningIdentity): Promise<void> {
+    const current = await this.options.signer.resolveIdentity(
+      identity.context.chainAccount.scope.chainId
+    )
+    this.assertSameAccount(identity, current)
+    if (identity.context.generationId !== current.context.generationId) {
+      throw new Error('Active Wallet Account changed during Shield authorization')
+    }
+  }
+
   private async authenticateSession(
     identity: ConfidentialSigningIdentity,
     expiresAt?: number,
@@ -6169,13 +6201,26 @@ export class ConfidentialFundingCoordinator {
       identity.address,
       confidentialSignerFamily(identity.context.chainAccount.scope.chainId)
     )
+    const sessionReview =
+      hardwareReview ??
+      (identity.kind === 'near' && identity.context.keyDomainSource.kind === 'hardware'
+        ? {
+            purpose: 'confidential-session' as const,
+            validate: () => this.assertCurrentHardwareAccount(identity)
+          }
+        : undefined)
     const signed = await this.options.signer.signMessage({
       identity,
-      chainId,
-      payload: unsigned.payload
+      chainId: identity.context.chainAccount.scope.chainId,
+      payload: unsigned.payload,
+      expiresAt: Math.min(unsigned.expiresAt ?? Infinity, expiresAt ?? Infinity),
+      hardwareReview: sessionReview
     })
     const authenticated = await this.options.api.authenticate(signed)
-    const signedSession = Object.freeze({ ...authenticated, signerId: identity.address })
+    const scope = identity.context.chainAccount.scope
+    if (identity.context.keyDomainSource.kind === 'hardware') {
+      await this.assertCurrentHardwareAccount(identity)
+    }
     await this.options.store.putSession(
       this.options.network,
       scope.keyDomainId,
@@ -6586,9 +6631,9 @@ export class ConfidentialFundingCoordinator {
   }
 
   /**
-   * Shield's confidential account is the EVM address when this wallet can sign
-   * EVM. An imported NEAR key, and any identity that cannot sign EVM, keeps the
-   * NEAR execution account. Hardware signing is unchanged.
+   * The confidential account is the EVM address for a mnemonic or an imported
+   * EVM key. An imported NEAR key and a Ledger that can sign NEAR keep the
+   * NEAR account. EVM-only hardware still signs EVM.
    */
   private async nearClusterPrincipal(
     execution: ConfidentialSigningIdentity,

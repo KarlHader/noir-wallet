@@ -157,10 +157,9 @@ import { homeActivityPath } from '@/popup/services/home-navigation'
 import { TransactionModeDropdown } from '@/popup/components/transaction/TransactionModeDropdown'
 import {
   balanceTransferLabel,
-  getPrivateTransferChainIds,
   resolveCrossChainPrivateWithdrawRoute
 } from '@/popup/services/private-balance-transfer'
-import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
+import { canAuthorizeNearConfidentialShield } from '@/popup/services/shield-login'
 import { supportsEvmPrivateExecution } from '@/core/chains/evm'
 import { NEAR_INCOGNITO_UNFUNDED_ERROR } from '@/core/services/rhea-swap/rhea-swap-near-private-route'
 import { nearPrivateSwapExecutionAvailable } from '@/popup/services/near-quote-asset-execution'
@@ -680,9 +679,10 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         network => network.chain.family === 'evm' && network.privateExecutionAddress
       )
     )
-  const confidentialShieldAvailable =
-    getPrivateTransferChainIds(storageV2Account, currentNetwork === 'mainnet').length > 0 ||
-    getShieldTransferChainIds(storageV2Account, currentNetwork === 'mainnet').length > 0
+  const confidentialShieldAvailable = canAuthorizeNearConfidentialShield(
+    storageV2Account,
+    currentNetwork === 'mainnet'
+  )
   const nativeZecConfidentialAvailable = hasNativeZecConfidentialSwapRoute(
     storageV2Account,
     currentNetwork,

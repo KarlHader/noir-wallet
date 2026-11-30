@@ -3,6 +3,10 @@ import { expect } from '@playwright/test'
 import { ConfidentialFundingApi } from '../../../src/background/confidential-funding-api.ts'
 import { ConfidentialFundingApiError } from '../../../src/background/confidential-funding-api.ts'
 import { ConfidentialFundingCoordinator } from '../../../src/background/confidential-funding-coordinator.ts'
+import {
+  createNearShieldDeposit,
+  createNearShieldDepositSigning
+} from '../../../src/background/confidential-funding.ts'
 import { NearConfidentialDepositAdapter } from '../../../src/background/confidential-funding-adapters.ts'
 import {
   createAssetRegistry,
@@ -1025,6 +1029,15 @@ test('a direct NEAR Shield deposit uses the EVM confidential principal', async (
     expect(nearOnly.state.quotes[0].signerId).toBe(nearAccount)
     expect(nearOnly.state.quotes[0].refundTo).toBe(nearAccount)
     expect(nearOnly.state.sessionSigners.every(signer => signer === nearAccount)).toBe(true)
+
+    const ledger = createCoordinator({ kind: 'hardware' })
+    const ledgerReview = await ledger.coordinator.prepare(
+      deposit('near:mainnet/slip44:397', 'nep141:wrap.near')
+    )
+    expect(ledgerReview.sourceAddress).toBe(nearAccount)
+    expect(ledger.state.quotes[0].signerId).toBe(nearAccount)
+    expect(ledger.state.quotes[0].recipient).toBe(nearAccount)
+    expect(ledger.state.quotes[0].refundTo).toBe(nearAccount)
   } finally {
     globalThis.__ENABLED_CHAIN_FEATURE_FLAGS__ = previousFlags
   }
@@ -1246,4 +1259,316 @@ test('a direct NEAR Unshield spends the EVM confidential principal', async () =>
   } finally {
     globalThis.__ENABLED_CHAIN_FEATURE_FLAGS__ = previousFlags
   }
+})
+
+function activeNearStorage(source, accountIndex = 0) {
+  const generationId = 'generation:near'
+  const sourceFingerprint = 'fingerprint:near'
+  const keyDomainId = scope.keyDomainId
+  const accountId = scope.accountId
+  const chainAccountId = 'chain:near'
+  return {
+    async getActivePointer() {
+      return { generationId, sourceFingerprint }
+    },
+    async getSnapshot() {
+      return {
+        manifest: {
+          status: 'verified',
+          generationId,
+          sourceFingerprint,
+          activeAccount: { keyDomainId, accountId }
+        },
+        keyDomains: [{ id: keyDomainId, source }],
+        accounts: [{ id: accountId, keyDomainId, accountIndex }],
+        chainAccounts: [
+          {
+            id: chainAccountId,
+            scope: { keyDomainId, accountId, chainId: 'near:mainnet' },
+            identity: { kind: 'account-identifier', value: nearAccount }
+          }
+        ],
+        addresses: [{ chainAccountId, scheme: 'near', value: nearAccount }]
+      }
+    }
+  }
+}
+
+function nearDepositIdentity(source) {
+  return {
+    kind: 'near',
+    address: nearAccount,
+    addressIndex: 0,
+    context: {
+      keyDomainSource: source,
+      chainAccount: {
+        scope: { ...scope, chainId: 'near:mainnet' },
+        identity: { kind: 'account-identifier', value: nearAccount }
+      }
+    }
+  }
+}
+
+function depositPrepared() {
+  return {
+    chainId: 'near:mainnet',
+    accountIndex: 0,
+    transaction: {
+      chainId: 'near:mainnet',
+      accountIndex: 0,
+      signerId: nearAccount,
+      receiverId: 'wrap.near',
+      nonce: '1',
+      blockHash: 'block-hash',
+      actions: []
+    }
+  }
+}
+
+test('Shield login keeps a NEAR principal off the legacy EVM session', async () => {
+  let loginKind = 'near-ledger'
+  const chains = []
+  const sessionReads = []
+  const evmChainId = getEvmNetworkConfig('mainnet').chainId
+  const coordinator = new ConfidentialFundingCoordinator({
+    network: 'mainnet',
+    evmNetworks: [getEvmNetworkConfigs('mainnet')[0]],
+    now: () => 1_000_000,
+    store: {
+      async getSession(_network, _keyDomainId, _accountId, signerId) {
+        sessionReads.push(signerId ?? null)
+        if (!signerId || signerId === lowercaseRecipient) {
+          return {
+            accessToken: 'evm-access',
+            refreshToken: 'evm-refresh',
+            expiresAt: 2_000_000,
+            refreshExpiresAt: 3_000_000,
+            signerId: lowercaseRecipient
+          }
+        }
+        return null
+      },
+      async putBalances() {},
+      async listPlans() {
+        return []
+      }
+    },
+    api: {
+      async getBalances() {
+        return []
+      }
+    },
+    signer: {
+      async nearShieldLoginKind(chainId) {
+        expect(String(chainId)).toBe('near:mainnet')
+        return loginKind
+      },
+      async resolveIdentity(chainId) {
+        const id = String(chainId)
+        chains.push(id)
+        if (!id.startsWith('near:') && (loginKind === 'near' || loginKind === 'near-ledger')) {
+          throw new Error('EVM identity was requested for a NEAR principal')
+        }
+        const near = id.startsWith('near:')
+        return {
+          kind: near ? 'near' : 'evm',
+          address: near ? nearAccount : lowercaseRecipient,
+          addressIndex: 0,
+          context: {
+            keyDomainSource: near
+              ? { kind: 'hardware', vendor: 'ledger', capabilities: ['evm', 'near'] }
+              : { kind: 'software' },
+            chainAccount: { scope: { ...scope, chainId: id } }
+          }
+        }
+      }
+    },
+    repository: new InMemoryTransactionRepository(),
+    assets: { get: () => undefined, list: () => [] },
+    assetMappings: []
+  })
+
+  await expect(coordinator.resolveShieldAccountAddress(scope)).resolves.toBe(nearAccount)
+  expect(chains).toEqual(['near:mainnet'])
+  await expect(
+    coordinator.refreshBalances({ network: 'mainnet', ...scope }, false)
+  ).rejects.toThrow('Confidential authorization is required')
+  expect(sessionReads).toEqual([nearAccount])
+
+  loginKind = 'near'
+  chains.length = 0
+  await expect(coordinator.resolveShieldAccountAddress(scope)).resolves.toBe(nearAccount)
+  expect(chains).toEqual(['near:mainnet'])
+
+  loginKind = 'evm'
+  chains.length = 0
+  await expect(coordinator.resolveShieldAccountAddress(scope)).resolves.toBe(lowercaseRecipient)
+  expect(chains).toEqual([evmChainId])
+
+  loginKind = null
+  chains.length = 0
+  await expect(coordinator.resolveShieldAccountAddress(scope)).resolves.toBe(lowercaseRecipient)
+  expect(chains).toEqual([evmChainId])
+})
+
+test('Ledger NEAR deposits use the public account and reject private execution', async () => {
+  const ledgerSource = {
+    kind: 'hardware',
+    vendor: 'ledger',
+    firmwareProfile: 'generic',
+    capabilities: ['evm', 'near']
+  }
+  const importedSource = { kind: 'private-key', chainFamily: 'near' }
+  const calls = { derive: 0, prepare: [], cancel: 0 }
+  const signer = {
+    async deriveNearPea() {
+      calls.derive += 1
+      return { address: 'b'.repeat(64) }
+    },
+    async prepare(_keyDomainId, payload) {
+      calls.prepare.push(payload)
+      return {
+        commandId: 'command-ledger',
+        operation: 'transaction',
+        payloadFingerprint: { digestHex: 'd'.repeat(64) },
+        execution: { kind: payload.kind === 'near-transaction' ? 'external' : 'internal' },
+        expiresAt: Date.now() + 60_000
+      }
+    },
+    async confirm() {
+      throw new Error('confirm was not expected')
+    },
+    async cancel() {
+      calls.cancel += 1
+    }
+  }
+  const deposit = createNearShieldDeposit(activeNearStorage(importedSource), 'https://near.example', signer)
+  const imported = await deposit.resolveAccount(nearDepositIdentity(importedSource))
+  expect(imported.mainAccountId).toBe(nearAccount)
+  expect(imported.peaAccountId).toBe('b'.repeat(64))
+  expect(imported.walletSource).toEqual({
+    kind: 'private-key',
+    chainFamily: 'near',
+    accountIndex: 0
+  })
+  expect(calls.derive).toBe(1)
+
+  calls.derive = 0
+  const ledgerDeposit = createNearShieldDeposit(
+    activeNearStorage(ledgerSource),
+    'https://near.example',
+    signer
+  )
+  const ledger = await ledgerDeposit.resolveAccount(nearDepositIdentity(ledgerSource))
+  expect(ledger.mainAccountId).toBe(nearAccount)
+  expect(ledger.peaAccountId).toBeNull()
+  expect(ledger.walletSource).toEqual({ kind: 'hardware' })
+  expect(ledger.publicKey.startsWith('ed25519:')).toBe(true)
+  expect(calls.derive).toBe(0)
+
+  await expect(
+    createNearShieldDeposit(
+      activeNearStorage({
+        kind: 'hardware',
+        vendor: 'ledger',
+        firmwareProfile: 'generic',
+        capabilities: ['evm']
+      }),
+      'https://near.example',
+      signer
+    ).resolveAccount(
+      nearDepositIdentity({
+        kind: 'hardware',
+        vendor: 'ledger',
+        capabilities: ['evm']
+      })
+    )
+  ).rejects.toThrow('NEAR Shield deposit requires the active NEAR account')
+  await expect(
+    createNearShieldDeposit(
+      activeNearStorage({
+        kind: 'hardware',
+        vendor: 'keystone',
+        firmwareProfile: 'multi-coin',
+        capabilities: ['evm', 'near']
+      }),
+      'https://near.example',
+      signer
+    ).resolveAccount(nearDepositIdentity({ kind: 'hardware', vendor: 'keystone' }))
+  ).rejects.toThrow('NEAR Shield deposit requires the active NEAR account')
+  await expect(
+    createNearShieldDeposit(
+      activeNearStorage(importedSource, 1),
+      'https://near.example',
+      signer
+    ).resolveAccount(nearDepositIdentity(importedSource))
+  ).rejects.toThrow('NEAR Shield deposit requires the active NEAR account')
+  expect(calls.derive).toBe(0)
+
+  const hardwareIdentity = nearDepositIdentity(ledgerSource)
+  const signing = createNearShieldDepositSigning(signer)
+  await expect(
+    signing.prepare({
+      identity: hardwareIdentity,
+      kind: 'pea-near-transaction',
+      prepared: depositPrepared()
+    })
+  ).rejects.toThrow('Private execution cannot use a hardware signer')
+  expect(calls.prepare).toEqual([])
+  expect(calls.cancel).toBe(0)
+
+  const approved = await signing.prepare({
+    identity: hardwareIdentity,
+    kind: 'near-transaction',
+    prepared: depositPrepared()
+  })
+  expect(approved).toMatchObject({
+    commandId: 'command-ledger',
+    payloadFingerprint: 'd'.repeat(64)
+  })
+  expect(calls.prepare.map(payload => payload.kind)).toEqual(['near-transaction'])
+  expect(calls.cancel).toBe(0)
+
+  const software = createNearShieldDepositSigning({
+    ...signer,
+    async prepare(_keyDomainId, payload) {
+      calls.prepare.push(payload)
+      return {
+        commandId: 'command-software',
+        operation: 'transaction',
+        payloadFingerprint: { digestHex: 'e'.repeat(64) },
+        execution: { kind: 'internal' },
+        expiresAt: Date.now() + 60_000
+      }
+    }
+  })
+  await expect(
+    software.prepare({
+      identity: nearDepositIdentity(importedSource),
+      kind: 'pea-near-transaction',
+      prepared: depositPrepared()
+    })
+  ).resolves.toMatchObject({ commandId: 'command-software' })
+  expect(calls.cancel).toBe(0)
+
+  const expired = createNearShieldDepositSigning({
+    ...signer,
+    async prepare() {
+      return {
+        commandId: 'command-expired',
+        operation: 'transaction',
+        payloadFingerprint: { digestHex: 'f'.repeat(64) },
+        execution: { kind: 'external' },
+        expiresAt: Date.now() - 1
+      }
+    }
+  })
+  await expect(
+    expired.prepare({
+      identity: hardwareIdentity,
+      kind: 'near-transaction',
+      prepared: depositPrepared()
+    })
+  ).rejects.toThrow('NEAR Shield signing request cannot be approved')
+  expect(calls.cancel).toBe(1)
 })

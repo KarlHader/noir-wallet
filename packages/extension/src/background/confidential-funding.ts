@@ -57,6 +57,7 @@ import {
   NEAR_CONFIDENTIAL_PROTOCOL_ASSET_ID
 } from './confidential-near-quote'
 import { loadActiveNearTransferContext } from './near-transfer'
+import { nearLedgerSigningBridge } from './ledger-signing-bridge'
 import { ChromeConfidentialFundingStore } from './confidential-funding-store'
 import { requestLedgerSignature } from './ledger-signing-coordinator'
 import {
@@ -65,70 +66,24 @@ import {
 } from './keystone-evm-message-signing'
 import { queryOneClickOrderStatus } from './one-click-status'
 
-export function createBackgroundConfidentialFundingApi(
-  config: ConfidentialFundingNetworkConfig,
-  nearRpcUrl: string,
-  rheaAccessToken: string
-) {
-  const clusterAppFeeLookup = new DedupPromise<readonly IntentsAppFee[]>()
-  return new ConfidentialFundingApi(config, nearRpcUrl, rheaAccessToken, undefined, read =>
-    clusterAppFeeLookup.run(read)
-  )
-}
+type NearShieldDepositSigner = Pick<
+  NearMultichainSigningClient,
+  'deriveNearPea' | 'prepare' | 'confirm' | 'cancel'
+>
 
-function createNearShieldDeposit(
-  storage: IndexedDbStorageV2Repository,
-  rpcUrl: string
-): NonNullable<ConfidentialFundingCoordinatorOptions['nearDeposit']> {
-  const rpc = createConfiguredNearRpcClient({ chainId: 'near:mainnet', rpcUrl })
-  const signer = new NearMultichainSigningClient({ credentials: credentialSession })
-  const resolveAccount = async (
-    identity: ConfidentialSigningIdentity
-  ): Promise<NearConfidentialAccount> => {
-    const context = await loadActiveNearTransferContext(storage, 'near:mainnet')
-    const source = context?.keyDomainSource
-    const importedNearKey =
-      source?.kind === 'private-key' && source.chainFamily === 'near' && context?.accountIndex === 0
-    if (
-      !context ||
-      !source ||
-      context.chainAccount.identity.kind !== 'account-identifier' ||
-      (source.kind !== 'software' && !importedNearKey) ||
-      context.chainAccount.scope.keyDomainId !== identity.context.chainAccount.scope.keyDomainId ||
-      context.chainAccount.scope.accountId !== identity.context.chainAccount.scope.accountId
-    ) {
-      throw new Error('NEAR Shield deposit requires the active NEAR account')
-    }
-    let peaAccountId: string | null = null
-    try {
-      peaAccountId = (
-        await signer.deriveNearPea(context.chainAccount.scope.keyDomainId, context.accountIndex)
-      ).address
-    } catch {
-      peaAccountId = null
-    }
-    return {
-      accountIndex: context.accountIndex,
-      mainAccountId: context.chainAccount.identity.value,
-      publicKey: context.publicKey,
-      peaAccountId,
-      walletSource:
-        source.kind === 'software'
-          ? { kind: 'software' }
-          : {
-              kind: 'private-key',
-              chainFamily: 'near',
-              accountIndex: context.accountIndex
-            }
-    }
-  }
-  const signing: NearConfidentialDepositSigning = {
-    async prepare(input: {
-      readonly identity: ConfidentialSigningIdentity
-      readonly kind: 'near-transaction' | 'pea-near-transaction'
-      readonly prepared: PreparedNearConfidentialDeposit
-    }) {
+export function createNearShieldDepositSigning(
+  signer: NearShieldDepositSigner,
+  now: () => number = Date.now
+): NearConfidentialDepositSigning {
+  return {
+    async prepare(input) {
       return accountContextTransition.runActiveOperation(async () => {
+        if (
+          input.kind === 'pea-near-transaction' &&
+          input.identity.context.keyDomainSource.kind === 'hardware'
+        ) {
+          throw new Error('Private execution cannot use a hardware signer')
+        }
         const keyDomainId = input.identity.context.chainAccount.scope.keyDomainId
         const prepared = await signer.prepare(keyDomainId, {
           kind: input.kind,
@@ -144,10 +99,16 @@ function createNearShieldDeposit(
             actions: input.prepared.transaction.actions
           }
         })
+        const externalNearTransaction =
+          input.kind === 'near-transaction' &&
+          prepared.execution.kind === 'external' &&
+          prepared.operation === 'transaction' &&
+          prepared.expiresAt > now()
         if (
-          prepared.execution.kind !== 'internal' ||
-          prepared.operation !== 'transaction' ||
-          prepared.expiresAt <= Date.now()
+          !externalNearTransaction &&
+          (prepared.execution.kind !== 'internal' ||
+            prepared.operation !== 'transaction' ||
+            prepared.expiresAt <= now())
         ) {
           await signer.cancel(keyDomainId, prepared.commandId).catch(() => undefined)
           throw new Error('NEAR Shield signing request cannot be approved')
@@ -182,7 +143,7 @@ function createNearShieldDeposit(
         }
       })
     },
-    cancel(input: { readonly identity: ConfidentialSigningIdentity; readonly commandId: string }) {
+    cancel(input) {
       return accountContextTransition.runActiveOperation(() =>
         signer.cancel(
           input.identity.context.chainAccount.scope.keyDomainId,
@@ -191,6 +152,68 @@ function createNearShieldDeposit(
       )
     }
   }
+}
+
+export function createNearShieldDeposit(
+  storage: Parameters<typeof loadActiveNearTransferContext>[0],
+  rpcUrl: string,
+  signer: NearShieldDepositSigner = new NearMultichainSigningClient({
+    credentials: credentialSession,
+    ledger: nearLedgerSigningBridge
+  })
+): NonNullable<ConfidentialFundingCoordinatorOptions['nearDeposit']> {
+  const rpc = createConfiguredNearRpcClient({ chainId: 'near:mainnet', rpcUrl })
+  const resolveAccount = async (
+    identity: ConfidentialSigningIdentity
+  ): Promise<NearConfidentialAccount> => {
+    const context = await loadActiveNearTransferContext(storage, 'near:mainnet')
+    const source = context?.keyDomainSource
+    const importedNearKey =
+      source?.kind === 'private-key' && source.chainFamily === 'near' && context?.accountIndex === 0
+    const ledgerNear =
+      source !== undefined &&
+      source.kind === 'hardware' &&
+      source.vendor === 'ledger' &&
+      source.capabilities.includes('near')
+    if (
+      !context ||
+      !source ||
+      context.chainAccount.identity.kind !== 'account-identifier' ||
+      (source.kind !== 'software' && !importedNearKey && !ledgerNear) ||
+      context.chainAccount.scope.keyDomainId !== identity.context.chainAccount.scope.keyDomainId ||
+      context.chainAccount.scope.accountId !== identity.context.chainAccount.scope.accountId
+    ) {
+      throw new Error('NEAR Shield deposit requires the active NEAR account')
+    }
+    // Hardware has no Global PEA. Quote and sign the public NEAR account.
+    let peaAccountId: string | null = null
+    if (source.kind !== 'hardware') {
+      try {
+        peaAccountId = (
+          await signer.deriveNearPea(context.chainAccount.scope.keyDomainId, context.accountIndex)
+        ).address
+      } catch {
+        peaAccountId = null
+      }
+    }
+    return {
+      accountIndex: context.accountIndex,
+      mainAccountId: context.chainAccount.identity.value,
+      publicKey: context.publicKey,
+      peaAccountId,
+      walletSource:
+        source.kind === 'software'
+          ? { kind: 'software' }
+          : source.kind === 'hardware'
+            ? { kind: 'hardware' }
+            : {
+                kind: 'private-key',
+                chainFamily: 'near',
+                accountIndex: context.accountIndex
+              }
+    }
+  }
+  const signing = createNearShieldDepositSigning(signer)
   return {
     resolveAccount,
     adapter: new NearConfidentialDepositAdapter({ resolve: resolveAccount }, signing, rpc),
@@ -378,7 +401,10 @@ export function createBackgroundConfidentialFundingCoordinator(
       chainId => loadActiveEvmPortfolioContext(storage, chainId),
       operation => accountContextTransition.runActiveOperation(operation),
       {
-        client: new NearMultichainSigningClient({ credentials: credentialSession }),
+        client: new NearMultichainSigningClient({
+          credentials: credentialSession,
+          ledger: nearLedgerSigningBridge
+        }),
         rpc: createConfiguredNearRpcClient({ chainId: near.chainId, rpcUrl: near.rpcUrl }),
         chainId: parseChainId(near.chainId).id,
         loadContext: async chainId => {

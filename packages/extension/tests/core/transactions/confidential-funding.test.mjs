@@ -56,30 +56,36 @@ import {
   listDepositTokenChoices
 } from '../../../src/popup/services/shield-deposit-options.ts'
 
-test('passive Confidential balance reads skip identity setup without a session', async () => {
+test('passive Confidential balance reads resolve the Shield account before the session', async () => {
   const scope = { network: 'mainnet', keyDomainId: 'wallet:one', accountId: 'account:one' }
+  const address = '0x1111111111111111111111111111111111111111'
   const usableSession = { accessToken: 'synthetic', expiresAt: 1_000_000_000 }
   let session = null
   let identityAccountId = scope.accountId
   let identityReads = 0
   let balanceReads = 0
   let signingCalls = 0
+  const sessionReads = []
   const coordinator = new ConfidentialFundingCoordinator({
     network: 'mainnet',
     evmNetworks: [{ chainId: 'eip155:1', rpcUrl: 'https://rpc.example.test' }],
     now: () => 1_000,
     store: {
-      getSession: async () => session,
+      getSession: async (_network, _domain, _account, signerId) => {
+        sessionReads.push(signerId ?? null)
+        return session
+      },
       putSession: async (_network, _domain, _account, value) => {
         session = value
       },
       putBalances: async () => {}
     },
     signer: {
+      nearShieldLoginKind: async () => null,
       resolveIdentity: async () => {
         identityReads += 1
         return {
-          address: '0x1111111111111111111111111111111111111111',
+          address,
           context: {
             keyDomainSource: { kind: 'software' },
             chainAccount: {
@@ -106,7 +112,8 @@ test('passive Confidential balance reads skip identity setup without a session',
   await expect(coordinator.refreshBalances(scope, false)).rejects.toThrow(
     'Confidential authorization is required'
   )
-  expect(identityReads).toBe(0)
+  expect(identityReads).toBe(1)
+  expect(sessionReads).toEqual([address])
   expect(balanceReads).toBe(0)
 
   session = usableSession
@@ -114,6 +121,8 @@ test('passive Confidential balance reads skip identity setup without a session',
   await expect(coordinator.refreshBalances(scope, false)).rejects.toThrow(
     'Active Wallet Account changed'
   )
+  expect(identityReads).toBe(2)
+  expect(sessionReads).toEqual([address])
   expect(balanceReads).toBe(0)
 
   identityAccountId = scope.accountId

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { resolveConfidentialIdentity } from '../../../src/core/accounts/confidential-identity.ts'
+import {
+  resolveConfidentialIdentity,
+  resolveShieldLoginKind
+} from '../../../src/core/accounts/confidential-identity.ts'
 
 function identity(walletSource, accountIndex = 0) {
   return resolveConfidentialIdentity({ walletSource, accountIndex }).kind
@@ -58,5 +61,58 @@ describe('Confidential identity dispatch', () => {
     assert.equal(identity({ kind: 'hardware' }), 'unavailable')
     assert.equal(resolveConfidentialIdentity(null).kind, 'unavailable')
     assert.equal(resolveConfidentialIdentity(undefined).kind, 'unavailable')
+  })
+
+  it('keeps EVM-only hardware on the EVM Shield account and NEAR Ledger on the NEAR account', () => {
+    const login = (walletSource, accountIndex = 0) =>
+      resolveShieldLoginKind({ walletSource, accountIndex })
+    assert.equal(login({ kind: 'software' }), 'evm')
+    assert.equal(login({ kind: 'private-key', chainFamily: 'eip155' }, 4), 'evm')
+    assert.equal(login({ kind: 'private-key', chainFamily: 'near' }, 0), 'near')
+    assert.equal(login({ kind: 'private-key', chainFamily: 'near' }, 1), 'unavailable')
+    assert.equal(
+      login({
+        kind: 'hardware',
+        vendor: 'ledger',
+        firmwareProfile: 'multi-app',
+        capabilities: ['evm', 'near']
+      }),
+      'near-ledger'
+    )
+    assert.equal(
+      login({
+        kind: 'hardware',
+        vendor: 'ledger',
+        firmwareProfile: 'multi-app',
+        capabilities: ['evm']
+      }),
+      'evm'
+    )
+    assert.equal(
+      login({
+        kind: 'hardware',
+        vendor: 'keystone',
+        firmwareProfile: 'multi-coin',
+        capabilities: ['evm']
+      }),
+      'evm'
+    )
+    assert.equal(
+      login({
+        kind: 'hardware',
+        vendor: 'keystone',
+        firmwareProfile: 'multi-coin',
+        capabilities: ['near']
+      }),
+      'unavailable'
+    )
+    assert.equal(
+      login({
+        kind: 'hardware',
+        hardware: { vendor: 'keystone', capabilities: ['evm'] }
+      }),
+      'evm'
+    )
+    assert.equal(resolveShieldLoginKind(null), 'unavailable')
   })
 })

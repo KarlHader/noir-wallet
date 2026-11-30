@@ -1,3 +1,4 @@
+import { resolveShieldLoginKind, type ShieldLoginKind } from '@/core/accounts/confidential-identity'
 import type { ChainId } from '@/core/chains/domain'
 import { supportsEvmConfidentialShield } from '@/core/chains/evm'
 import {
@@ -182,6 +183,17 @@ export class ConfidentialFundingSigner {
     return this.resolveEvmIdentity(chainId)
   }
 
+  async nearShieldLoginKind(chainId: ChainId): Promise<ShieldLoginKind | null> {
+    const near = this.nearChain
+    if (!near || near.chainId !== chainId) return null
+    const context = await near.loadContext(chainId)
+    if (!context) return null
+    return resolveShieldLoginKind({
+      walletSource: context.keyDomainSource,
+      accountIndex: context.accountIndex
+    })
+  }
+
   private async resolveEvmIdentity(chainId: ChainId): Promise<ConfidentialSigningIdentity> {
     const context = await this.loadContext(chainId)
     if (!context || !supportsEvmConfidentialShield(context.keyDomainSource)) {
@@ -300,7 +312,22 @@ export class ConfidentialFundingSigner {
     if (!Number.isSafeInteger(accountIndex) || accountIndex < 0) {
       throw new Error('Confidential funding requires an active NEAR Account')
     }
+    const loginKind = resolveShieldLoginKind({
+      walletSource: context.keyDomainSource,
+      accountIndex
+    })
+    if (loginKind === 'near-ledger') {
+      return Object.freeze({
+        kind: 'near' as const,
+        context,
+        address,
+        addressIndex: accountIndex
+      })
+    }
+    // A mnemonic Shield login is the EVM account, but its NEAR account still
+    // derives a PEA. Only an imported NEAR key at index 0 is login kind `near`.
     if (
+      loginKind !== 'near' &&
       !supportsNearPrivateExecution(
         nearPrivateExecutionSource(context.keyDomainSource, accountIndex)
       )
@@ -327,11 +354,16 @@ export class ConfidentialFundingSigner {
     readonly identity: ConfidentialSigningIdentity
     readonly chainId: ChainId
     readonly payload: string
+    readonly hardwareReview?: ConfidentialHardwareMessageReview
   }): Promise<ConfidentialSignedPayload> {
     const near = this.nearChain
     if (!near) throw new Error('Confidential NEAR signing chain is unavailable')
     return this.runActiveOperation(async () => {
       const current = await this.resolveIdentity(input.chainId)
+      const loginKind = resolveShieldLoginKind({
+        walletSource: current.context.keyDomainSource,
+        accountIndex: current.addressIndex
+      })
       if (
         current.kind !== 'near' ||
         current.context.chainAccount.scope.keyDomainId !==
@@ -339,10 +371,7 @@ export class ConfidentialFundingSigner {
         current.context.chainAccount.scope.accountId !==
           input.identity.context.chainAccount.scope.accountId ||
         !sameConfidentialAddress(current.address, input.identity.address) ||
-        !sameConfidentialAddress(
-          requireConfidentialPea(current),
-          requireConfidentialPea(input.identity)
-        ) ||
+        !confidentialPeasMatch(loginKind, current, input.identity) ||
         current.addressIndex !== input.identity.addressIndex
       ) {
         throw new Error('Active Wallet Account changed before confidential signing')
@@ -373,9 +402,15 @@ export class ConfidentialFundingSigner {
         if (prepared.operation !== 'message' || prepared.expiresAt <= Date.now()) {
           throw new Error('Confidential signing request cannot be approved')
         }
+        await input.hardwareReview?.validate()
         const result = await near.client.confirm(
           input.identity.context.chainAccount.scope.keyDomainId,
-          prepared.commandId
+          prepared.commandId,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          input.hardwareReview?.purpose
         )
         consumed = true
         if (
@@ -783,6 +818,26 @@ function sameConfidentialAddress(left: string, right: string): boolean {
   return /^0x[0-9a-fA-F]{40}$/.test(left) && /^0x[0-9a-fA-F]{40}$/.test(right)
     ? left.toLowerCase() === right.toLowerCase()
     : left === right
+}
+
+function sameOptionalConfidentialPea(left?: string, right?: string): boolean {
+  if (!left && !right) return true
+  if (!left || !right) return false
+  return sameConfidentialAddress(left, right)
+}
+
+function confidentialPeasMatch(
+  loginKind: ShieldLoginKind,
+  current: ConfidentialSigningIdentity,
+  requested: ConfidentialSigningIdentity
+): boolean {
+  if (loginKind !== 'near-ledger') {
+    return sameConfidentialAddress(
+      requireConfidentialPea(current),
+      requireConfidentialPea(requested)
+    )
+  }
+  return sameOptionalConfidentialPea(current.peaAddress, requested.peaAddress)
 }
 
 function parseNep413SigningPayload(payload: string): {

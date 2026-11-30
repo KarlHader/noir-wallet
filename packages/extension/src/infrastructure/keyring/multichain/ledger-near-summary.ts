@@ -32,6 +32,28 @@ function decimal(value: unknown, label: string): string {
   return value
 }
 
+function canonicalNearMessageNonce(value: unknown): {
+  readonly nonce: Uint8Array
+  readonly nonceBase64: string
+} {
+  const invalid = new Error('NEAR message nonce must be 32 canonical bytes')
+  if (typeof value === 'string') {
+    const nonceBase64 = text(value, 'NEAR nonce')
+    const nonce = base64ToBytes(nonceBase64)
+    if (nonce.byteLength !== 32 || bytesToBase64(nonce) !== nonceBase64) throw invalid
+    return { nonce, nonceBase64 }
+  }
+  if (
+    !Array.isArray(value) ||
+    value.length !== 32 ||
+    !value.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+  ) {
+    throw invalid
+  }
+  const nonce = Uint8Array.from(value)
+  return { nonce, nonceBase64: bytesToBase64(nonce) }
+}
+
 export interface LedgerNearPreparedPayload {
   readonly payloadBase64: string
   readonly summary: NearTransactionSummary | NearNep413MessageSummary
@@ -143,11 +165,7 @@ export async function buildLedgerNearMessage(
   }
   const message = text(request.message, 'NEAR message')
   const recipient = text(request.recipient, 'NEAR recipient')
-  const nonceBase64 = text(request.nonce, 'NEAR nonce')
-  const nonce = base64ToBytes(nonceBase64)
-  if (nonce.byteLength !== 32 || bytesToBase64(nonce) !== nonceBase64) {
-    throw new Error('NEAR message nonce must be 32 canonical bytes')
-  }
+  const { nonce, nonceBase64 } = canonicalNearMessageNonce(request.nonce)
   const callbackUrl =
     request.callbackUrl === null ? null : text(request.callbackUrl, 'NEAR callback URL')
   const encoded = utils.serialize.serialize(NEP413_SCHEMA, {

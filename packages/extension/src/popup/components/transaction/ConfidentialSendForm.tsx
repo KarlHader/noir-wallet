@@ -17,8 +17,7 @@ import { useShieldBalances } from '@/popup/hooks/useShieldBalances'
 import { resolveEffectiveActiveAccountIdentity } from '@/popup/lib/effective-active-account'
 import { useAssetPrices } from '@/popup/hooks/useAssetPrices'
 import { findAssetPrice } from '@/core/prices'
-import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
-import { getPrivateTransferChainIds } from '@/popup/services/private-balance-transfer'
+import { canAuthorizeNearConfidentialShield } from '@/popup/services/shield-login'
 import { formatSendFiatValue } from '@/popup/services/send-transfer-model'
 import { useNavigate } from '@/popup/provider/Router'
 import { useSwapPreferences } from '@/store/swap-store'
@@ -149,9 +148,7 @@ export function ConfidentialSendForm({
     nativeAccount: activeAccount
   })
   const canManageNear =
-    providerIsNear &&
-    (getShieldTransferChainIds(activeAccount, network === 'mainnet').length > 0 ||
-      getPrivateTransferChainIds(activeAccount, network === 'mainnet').length > 0)
+    providerIsNear && canAuthorizeNearConfidentialShield(activeAccount, network === 'mainnet')
   const scopeKey = `${network}:${account?.walletId ?? ''}:${account?.accountId ?? ''}`
   const latestScope = useRef(scopeKey)
   latestScope.current = scopeKey

@@ -192,7 +192,10 @@ function projectionCoordinator(resolveIdentity) {
       listPlans: async () => plans
     },
     api: {},
-    signer: { resolveIdentity },
+    signer: {
+      nearShieldLoginKind: async () => null,
+      resolveIdentity
+    },
     repository: {},
     assets: { get: () => undefined },
     evmNetworks: [{ chainId: 'eip155:1', rpcUrl: 'https://rpc.example.test' }],

@@ -506,6 +506,7 @@ function directPreparationHarness(protocolTokens, getNativeZecActiveAccount) {
     putBalances: async () => {}
   }
   const signer = {
+    nearShieldLoginKind: async () => null,
     resolveIdentity: async chainId => {
       state.identityChains.push(chainId)
       return {

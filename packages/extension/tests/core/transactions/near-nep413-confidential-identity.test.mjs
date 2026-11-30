@@ -15,6 +15,12 @@ const IMPLICIT = 'ab'.repeat(32)
 const PEA = 'cd'.repeat(32)
 const EVM = '0x1111111111111111111111111111111111111111'
 const MIXED_EVM = '0xAbCdEf0123456789AbCdEf0123456789AbCdEf01'
+const LEDGER_NEAR = {
+  kind: 'hardware',
+  vendor: 'ledger',
+  firmwareProfile: 'multi-app',
+  capabilities: ['evm', 'near']
+}
 
 const apiConfig = {
   oneClickApiUrl: 'https://example.test/1click',
@@ -51,7 +57,15 @@ function authEnvelope(signerId) {
   })
 }
 
-function createNearSigner({ address, source, accountIndex = 0, pea = PEA, hasKey = false }) {
+function createNearSigner({
+  address,
+  source,
+  accountIndex = 0,
+  pea = PEA,
+  hasKey = false,
+  loadContext,
+  execution
+}) {
   const prepares = []
   let views = 0
   let broadcasts = 0
@@ -68,7 +82,8 @@ function createNearSigner({ address, source, accountIndex = 0, pea = PEA, hasKey
       return {
         operation: payload.kind === 'near-nep413-message' ? 'message' : 'transaction',
         expiresAt: Date.now() + 60_000,
-        commandId: `cmd-${prepares.length}`
+        commandId: `cmd-${prepares.length}`,
+        ...(execution ? { execution } : {})
       }
     },
     async confirm() {
@@ -114,7 +129,7 @@ function createNearSigner({ address, source, accountIndex = 0, pea = PEA, hasKey
       client,
       rpc,
       chainId: 'near:mainnet',
-      loadContext: async () => nearContext(address, source, accountIndex)
+      loadContext: loadContext ?? (async () => nearContext(address, source, accountIndex))
     }
   )
   return {
@@ -348,6 +363,126 @@ test('rejects hardware and non-zero imported NEAR keys before deriving a confide
   await expect(sameAccount.signer.resolveIdentity('near:mainnet')).rejects.toThrow(
     'Confidential address must differ from the NEAR account'
   )
+})
+
+test('resolves a NEAR Ledger account as the Shield identity and signs NEP-413', async () => {
+  const ledger = createNearSigner({
+    address: IMPLICIT,
+    source: LEDGER_NEAR,
+    execution: { kind: 'external' }
+  })
+  const identity = await ledger.signer.resolveIdentity('near:mainnet')
+  expect(identity.kind).toBe('near')
+  expect(identity.address).toBe(IMPLICIT)
+  expect(identity.addressIndex).toBe(0)
+  expect(identity.peaAddress).toBeUndefined()
+  expect(ledger.counts().derives).toBe(0)
+
+  const envelope = JSON.parse(authEnvelope(IMPLICIT))
+  const signed = await ledger.signer.signMessage({
+    identity,
+    chainId: 'near:mainnet',
+    payload: authEnvelope(IMPLICIT)
+  })
+  expect(signed.standard).toBe('nep413')
+  expect(signed.public_key).toBe('ed25519:message-key')
+  expect(ledger.prepares).toHaveLength(1)
+  expect(ledger.prepares[0]).toMatchObject({
+    kind: 'near-nep413-message',
+    chainId: 'near:mainnet',
+    accountIndex: 0,
+    request: {
+      chainId: 'near:mainnet',
+      accountIndex: 0,
+      accountId: IMPLICIT,
+      message: envelope.message,
+      recipient: envelope.recipient,
+      callbackUrl: null,
+      state: null
+    }
+  })
+  expect(ledger.prepares[0].request.nonce).toHaveLength(32)
+  expect(ledger.prepares.some(payload => payload.kind === 'near-transaction')).toBe(false)
+  expect(ledger.counts()).toMatchObject({ views: 0, broadcasts: 0, derives: 0 })
+
+  await expect(
+    ledger.signer.signMessage({
+      identity: { ...identity, peaAddress: PEA },
+      chainId: 'near:mainnet',
+      payload: authEnvelope(IMPLICIT)
+    })
+  ).rejects.toThrow('Active Wallet Account changed before confidential signing')
+  expect(ledger.prepares).toHaveLength(1)
+  expect(ledger.counts().derives).toBe(0)
+
+  const named = createNearSigner({
+    address: NAMED,
+    source: LEDGER_NEAR,
+    execution: { kind: 'external' }
+  })
+  const namedIdentity = await named.signer.resolveIdentity('near:mainnet')
+  expect(namedIdentity.address).toBe(NAMED)
+  expect(namedIdentity.peaAddress).toBeUndefined()
+  await named.signer.signMessage({
+    identity: namedIdentity,
+    chainId: 'near:mainnet',
+    payload: authEnvelope(NAMED)
+  })
+  expect(named.prepares.map(payload => payload.kind)).toEqual([
+    'near-nep413-message',
+    'near-transaction'
+  ])
+  expect(named.prepares[0].request.accountId).toBe(NAMED)
+  expect(named.prepares[1].transaction.actions[0].methodName).toBe('add_public_key')
+  expect(named.counts()).toMatchObject({ views: 2, broadcasts: 1, derives: 0 })
+})
+
+test('reports the NEAR Shield login kind without deriving a PEA', async () => {
+  const software = createNearSigner({
+    address: IMPLICIT,
+    source: { kind: 'software' }
+  })
+  await expect(software.signer.nearShieldLoginKind('near:mainnet')).resolves.toBe('evm')
+  await expect(software.signer.nearShieldLoginKind('near:testnet')).resolves.toBe(null)
+  expect(software.counts().derives).toBe(0)
+
+  const ledger = createNearSigner({
+    address: IMPLICIT,
+    source: LEDGER_NEAR
+  })
+  await expect(ledger.signer.nearShieldLoginKind('near:mainnet')).resolves.toBe('near-ledger')
+  expect(ledger.counts().derives).toBe(0)
+
+  const missing = createNearSigner({
+    address: IMPLICIT,
+    source: { kind: 'software' },
+    loadContext: async () => null
+  })
+  await expect(missing.signer.nearShieldLoginKind('near:mainnet')).resolves.toBe(null)
+  expect(missing.counts().derives).toBe(0)
+
+  const absent = new ConfidentialFundingSigner(
+    {
+      async deriveGlobalPea() {
+        throw new Error('EVM derivation should not run')
+      }
+    },
+    async () => null
+  )
+  await expect(absent.nearShieldLoginKind('near:mainnet')).resolves.toBe(null)
+
+  const imported = createNearSigner({
+    address: NAMED,
+    source: { kind: 'private-key', chainFamily: 'near' },
+    accountIndex: 0
+  })
+  await expect(imported.signer.resolveIdentity('near:mainnet')).resolves.toMatchObject({
+    kind: 'near',
+    address: NAMED,
+    addressIndex: 0,
+    peaAddress: PEA
+  })
+  expect(imported.counts().derives).toBe(1)
 })
 
 test('stores a NEAR session and balance without replacing the EVM cache', async () => {

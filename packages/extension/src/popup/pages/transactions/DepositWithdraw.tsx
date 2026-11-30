@@ -137,6 +137,7 @@ import {
   shieldPortfolioBalances,
   shieldQuoteFeeRaw
 } from '@/popup/services/shield-transfer'
+import { canAuthorizeNearConfidentialShield } from '@/popup/services/shield-login'
 import { TransactionReviewView } from '@/popup/components/transaction/TransactionReviewView'
 import { TransactionReviewParty } from '@/popup/components/transaction/TransactionReviewParty'
 import {
@@ -706,7 +707,10 @@ function DepositWithdrawForm({
     () => getPrivateTransferChainIds(activeAccount, currentNetwork === 'mainnet'),
     [activeAccount, currentNetwork]
   )
-  const canLoadShield = shieldChainIds.length > 0 || privateChainIds.length > 0
+  const canLoadShield =
+    shieldChainIds.length > 0 ||
+    privateChainIds.length > 0 ||
+    canAuthorizeNearConfidentialShield(activeAccount, currentNetwork === 'mainnet')
   const hardwareShield = canLoadShield && activeAccount?.walletSource.kind === 'hardware'
   const shieldPickerOpen =
     domainPicker !== null &&

@@ -12,6 +12,7 @@ import {
 } from '@/core/keyring/ports'
 import { parseNearAccountId, parseNearBase58, parseNearPublicKey } from '@/core/chains/near'
 import { parseChainId } from '@/core/chains/registry'
+import type { LedgerConfidentialSigningPurpose } from '@/core/keyring/protocol/ledger-signing'
 import { ed25519 } from '@noble/curves/ed25519'
 import * as utils from 'near-api-js/lib/utils/index.js'
 import { base64ToBytes } from '@/lib/bytes'
@@ -330,7 +331,8 @@ export class NearMultichainSigningClient {
     signal?: AbortSignal,
     origin?: string,
     execution?: SigningExecution,
-    resume?: LedgerSigningResume<NearSigningPreparePayload>
+    resume?: LedgerSigningResume<NearSigningPreparePayload>,
+    purpose?: LedgerConfidentialSigningPurpose
   ): Promise<SigningResult> {
     if (this.confirming.has(commandId))
       throw new Error('NEAR signing command is already confirming')
@@ -407,6 +409,7 @@ export class NearMultichainSigningClient {
             throw new Error('Ledger NEAR account changed')
         }
         await validate()
+        const confidentialPurpose = confidentialNearPurpose(purpose)
         const response = await this.options.ledger.requestSignature(pending.request, {
           scope: {
             keyDomainId,
@@ -418,7 +421,10 @@ export class NearMultichainSigningClient {
           summary: pending.prepared.summary,
           validate,
           ...(origin === undefined ? {} : { origin }),
-          ...(signal === undefined ? {} : { signal })
+          ...(signal === undefined ? {} : { signal }),
+          ...(confidentialPurpose !== undefined && pending.request.kind === 'near-nep413-message'
+            ? { purpose: confidentialPurpose }
+            : {})
         })
         await validate()
         if (
@@ -498,4 +504,12 @@ export class NearMultichainSigningClient {
   destroy(): Promise<void> {
     return this.commandClient.destroy()
   }
+}
+
+function confidentialNearPurpose(
+  purpose: LedgerConfidentialSigningPurpose | undefined
+): LedgerConfidentialSigningPurpose | undefined {
+  return purpose === 'confidential-session' || purpose === 'confidential-order-status'
+    ? purpose
+    : undefined
 }
