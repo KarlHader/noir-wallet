@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ShieldWinApiError,
   claimReward,
@@ -77,6 +78,8 @@ const PUBLIC_TOOLTIP_SRC = '/shield-and-win/select-public-tooltip.png'
 const ENTRY_REFRESH_COOLDOWN_MS = 60_000
 const NO_ZCASH_ADDRESS = 'This account has no Zcash address. Enter a transparent address.'
 const INVALID_TRANSPARENT_ADDRESS = 'Enter a valid transparent Zcash address.'
+const ODDS_INDEPENDENCE_NOTE =
+  'Every draw is independent. Your odds stay 1 in 444, no matter what happened in previous draws.'
 
 /** Reveal waits a moment before the result opens; less with reduced motion */
 const REVEAL_DELAY_MS = 1200
@@ -436,6 +439,126 @@ function CloseIcon() {
   )
 }
 
+function InfoIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4M12 8h.01" />
+    </svg>
+  )
+}
+
+function OddsInfoButton({ content }: { content: string }) {
+  const popoverId = useId()
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const [point, setPoint] = useState<{ left: number; top: number } | null>(null)
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPoint(null)
+      return
+    }
+    const margin = 12
+    const gap = 10
+    const place = () => {
+      const button = buttonRef.current
+      const popover = popoverRef.current
+      if (!button || !popover) return
+      const anchor = button.getBoundingClientRect()
+      const box = popover.getBoundingClientRect()
+      const maxLeft = Math.max(margin, window.innerWidth - box.width - margin)
+      const left = Math.min(
+        Math.max(margin, anchor.left + anchor.width / 2 - box.width / 2),
+        maxLeft
+      )
+      const above = anchor.top - box.height - gap
+      const below = anchor.bottom + gap
+      const top =
+        above >= margin || below + box.height > window.innerHeight - margin
+          ? Math.max(margin, above)
+          : below
+      setPoint({ left, top })
+    }
+
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (buttonRef.current?.contains(target) || popoverRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      buttonRef.current?.focus()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className={
+          open
+            ? "relative inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-[#3dffbe] transition-colors before:absolute before:-inset-1.5 before:content-[''] [&_svg]:size-3.5"
+            : "relative inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-[#8b8e93] transition-colors hover:text-white before:absolute before:-inset-1.5 before:content-[''] [&_svg]:size-3.5"
+        }
+        aria-label="About odds per draw"
+        aria-expanded={open}
+        aria-controls={open ? popoverId : undefined}
+        onClick={() => setOpen(current => !current)}
+      >
+        <InfoIcon />
+      </button>
+      {open
+        ? createPortal(
+            <div
+              ref={popoverRef}
+              id={popoverId}
+              role="note"
+              className="fixed z-[80] w-max max-w-[min(280px,calc(100vw-24px))] rounded-lg border border-[#3a3a3a] bg-[#1c1c1c] px-3.5 py-2.5 text-left font-['DM_Sans',system-ui,sans-serif] text-[13px] leading-[1.5] font-normal whitespace-normal text-[#f2f4f3] shadow-[0_16px_32px_rgba(0,0,0,0.5)]"
+              style={
+                point
+                  ? { left: point.left, top: point.top }
+                  : { left: 0, top: 0, visibility: 'hidden' }
+              }
+            >
+              {content}
+            </div>,
+            document.body
+          )
+        : null}
+    </>
+  )
+}
+
 function selectedTransparentAddress(
   source: PayoutSource,
   walletAddress: string | null,
@@ -603,6 +726,9 @@ function RulesCopy({
         <li>
           <b>Instant Draw:</b> Each eligible transfer automatically gets one draw with a{' '}
           <b>1 in 444 chance of winning (~0.225%)</b>. Each transfer can only be drawn once.
+        </li>
+        <li>
+          <b>Probability:</b> {ODDS_INDEPENDENCE_NOTE}
         </li>
         <li>
           <b>Prize Pool:</b>{' '}
@@ -2073,7 +2199,10 @@ export default function ShieldAndWinPage() {
               ) : campaignState === 'ready' && campaign ? (
                 <div className="mt-[clamp(16px,2.6vh,24px)] grid grid-cols-2 gap-3.5 max-[440px]:grid-cols-1">
                   <div className="@container min-w-0 rounded-[14px] border border-[#2a2a33] bg-white/[0.03] px-[18px] py-4 max-[760px]:p-3.5 max-[440px]:flex max-[440px]:items-baseline max-[440px]:justify-between max-[440px]:gap-3">
-                    <span className="block text-sm text-[#a7a9ad]">{board.oddsLabel}</span>
+                    <div className="flex items-center gap-1.5 text-sm text-[#a7a9ad]">
+                      <span>{board.oddsLabel}</span>
+                      <OddsInfoButton content={ODDS_INDEPENDENCE_NOTE} />
+                    </div>
                     <b className="mt-2 block max-w-full font-['Doto',ui-monospace,monospace] text-[clamp(15px,12.5cqi,36px)] leading-[1.1] font-bold whitespace-nowrap text-white max-[440px]:mt-0 max-[440px]:text-[clamp(14px,11cqi,26px)]">
                       {board.oddsValue}
                     </b>

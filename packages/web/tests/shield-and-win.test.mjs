@@ -1021,7 +1021,12 @@ test('the campaign page reserves a skeleton and keeps rules on the interface', (
   assert.equal(page.includes('so the full {prize} arrives.'), false)
   assert.equal(page.includes('4,444'), false)
   assert.equal(page.includes('{prize} ZEC'), false)
-  assert.equal(page.includes('Every draw is independent'), false)
+  assert.match(
+    page,
+    /Every draw is independent\. Your odds stay 1 in 444, no matter what happened in previous draws\./
+  )
+  assert.match(page, /<b>Probability:<\/b> \{ODDS_INDEPENDENCE_NOTE\}/)
+  assert.match(page, /aria-label="About odds per draw"/)
   assert.equal(page.includes('Fees may apply.'), false)
   assert.match(page, /board\.prizePoolLabel/)
   const participateClick = page.indexOf('onClick={onParticipate}')
