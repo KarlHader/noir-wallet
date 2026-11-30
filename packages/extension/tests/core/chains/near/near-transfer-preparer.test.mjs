@@ -29,6 +29,18 @@ function account(accountId, amountRaw = '5000000000000000000000000') {
   }
 }
 
+function smallImplicitCosts() {
+  return {
+    chainId: 'near:testnet',
+    minGasPurchasePriceRaw: '1000000000',
+    storageAmountPerByteRaw: '10000000000000000000',
+    actionReceiptCreation: { executionGas: '2', sendNotSirGas: '3', sendSirGas: '4' },
+    transfer: { executionGas: '5', sendNotSirGas: '6', sendSirGas: '7' },
+    createAccount: { executionGas: '8', sendNotSirGas: '9', sendSirGas: '10' },
+    addFullAccessKey: { executionGas: '11', sendNotSirGas: '12', sendSirGas: '13' }
+  }
+}
+
 function harness(overrides = {}) {
   const calls = []
   const rpc = {
@@ -64,6 +76,16 @@ function harness(overrides = {}) {
           executionGas: '115123062500',
           sendNotSirGas: '115123062500',
           sendSirGas: '115123062500'
+        },
+        createAccount: {
+          executionGas: '1000',
+          sendNotSirGas: '2000',
+          sendSirGas: '3000'
+        },
+        addFullAccessKey: {
+          executionGas: '4000',
+          sendNotSirGas: '5000',
+          sendSirGas: '6000'
         }
       }
     },
@@ -190,6 +212,113 @@ test.describe('NEAR native transfer preparation', () => {
         })
       ).rejects.toMatchObject({ code: entry.code })
     }
+  })
+
+  test('prepares a transfer that creates a missing implicit account', async () => {
+    const implicitReceiver = 'ab'.repeat(32)
+    const state = harness({
+      getAccount: async accountId => (accountId === implicitReceiver ? null : account(accountId)),
+      getNativeTransferCostConfig: async () => smallImplicitCosts()
+    })
+    const prepared = await prepareNearNativeTransfer({
+      chainId: 'near:testnet',
+      accountIndex: 0,
+      signerId,
+      publicKey,
+      receiverId: implicitReceiver,
+      depositYocto: '1',
+      rpc: state.rpc
+    })
+
+    expect(prepared.transaction.actions).toEqual([{ type: 'transfer', depositYocto: '1' }])
+    expect(prepared).toMatchObject({
+      receiverId: implicitReceiver,
+      depositYocto: '1',
+      estimatedFeeYocto: '5600000000',
+      maximumFeeYocto: '56000000000',
+      storageReserveYocto: '1000000000000000000000',
+      totalRequiredYocto: '1000000000056000000001'
+    })
+  })
+
+  test('charges implicit-account gas when the 64-hex receiver already exists', async () => {
+    const implicitReceiver = 'ab'.repeat(32)
+    const state = harness({
+      getNativeTransferCostConfig: async () => smallImplicitCosts()
+    })
+    const prepared = await prepareNearNativeTransfer({
+      chainId: 'near:testnet',
+      accountIndex: 0,
+      signerId,
+      publicKey,
+      receiverId: implicitReceiver,
+      depositYocto: '1',
+      rpc: state.rpc
+    })
+    expect(prepared).toMatchObject({
+      receiverId: implicitReceiver,
+      depositYocto: '1',
+      estimatedFeeYocto: '5600000000',
+      maximumFeeYocto: '56000000000',
+      transaction: {
+        actions: [{ type: 'transfer', depositYocto: '1' }]
+      }
+    })
+
+    const self = harness({
+      getNativeTransferCostConfig: async () => smallImplicitCosts()
+    })
+    const selfPrepared = await prepareNearNativeTransfer({
+      chainId: 'near:testnet',
+      accountIndex: 0,
+      signerId,
+      publicKey,
+      receiverId: signerId,
+      depositYocto: '1',
+      rpc: self.rpc
+    })
+    expect(selfPrepared).toMatchObject({
+      estimatedFeeYocto: '6000000000',
+      maximumFeeYocto: '60000000000',
+      transaction: {
+        actions: [{ type: 'transfer', depositYocto: '1' }]
+      }
+    })
+  })
+
+  test('rejects a missing named account and an implicit fee the sender cannot cover', async () => {
+    const missingNamed = harness({
+      getAccount: async accountId => (accountId === receiverId ? null : account(accountId)),
+      getNativeTransferCostConfig: async () => smallImplicitCosts()
+    })
+    await expect(
+      prepareNearNativeTransfer({
+        chainId: 'near:testnet',
+        accountIndex: 0,
+        signerId,
+        publicKey,
+        receiverId,
+        depositYocto: '1',
+        rpc: missingNamed.rpc
+      })
+    ).rejects.toMatchObject({ code: 'recipient-not-found' })
+
+    const implicitReceiver = 'ab'.repeat(32)
+    const short = harness({
+      getAccount: async accountId => account(accountId, '1000000000016000000001'),
+      getNativeTransferCostConfig: async () => smallImplicitCosts()
+    })
+    await expect(
+      prepareNearNativeTransfer({
+        chainId: 'near:testnet',
+        accountIndex: 0,
+        signerId,
+        publicKey,
+        receiverId: implicitReceiver,
+        depositYocto: '1',
+        rpc: short.rpc
+      })
+    ).rejects.toMatchObject({ code: 'insufficient-funds' })
   })
 
   test('supports a verified named signer, rejects an implicit key mismatch and nonce overflow', async () => {

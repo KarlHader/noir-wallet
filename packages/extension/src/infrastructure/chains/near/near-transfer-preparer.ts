@@ -8,7 +8,7 @@ import { parseChainId } from '@/core/chains/registry'
 import type { PreparedSigningCommand } from '@/core/keyring/ports'
 import { buildLedgerNearTransaction } from '@/infrastructure/keyring/multichain/ledger-near-summary'
 
-import type { NearReadRpc } from './near-rpc-types'
+import type { NearGasCostComponents, NearReadRpc } from './near-rpc-types'
 import { NEAR_FT_TRANSFER_GAS as FUNGIBLE_TOKEN_TRANSFER_GAS } from '@/core/chains/near/near-intents-deposit-actions'
 import { nearAccountStorageReserveYocto } from '@/core/chains/near/near-native-reserve'
 import { encodeNearFunctionArgs } from './near-rpc-codecs'
@@ -23,6 +23,7 @@ import {
 
 const MAXIMUM_U64 = 18_446_744_073_709_551_615n
 const MAXIMUM_U128 = 340_282_366_920_938_463_463_374_607_431_768_211_455n
+const NEAR_IMPLICIT_ACCOUNT_ID = /^[0-9a-f]{64}$/
 
 export type NearTransferErrorCode =
   | 'sender-not-found'
@@ -419,20 +420,53 @@ export function parsePreparedNearTransfer(value: unknown): PreparedNearTransfer 
   return parsePreparedNearNativeTransfer(record)
 }
 
+function componentGas(
+  cost: NearGasCostComponents,
+  selfTransfer: boolean,
+  sendLabel: string,
+  executionLabel: string
+): bigint {
+  return (
+    parseUnsigned(selfTransfer ? cost.sendSirGas : cost.sendNotSirGas, MAXIMUM_U64, sendLabel) +
+    parseUnsigned(cost.executionGas, MAXIMUM_U64, executionLabel)
+  )
+}
+
 function nativeTransferGas(
   selfTransfer: boolean,
+  implicitReceiver: boolean,
   costs: Awaited<ReturnType<NearReadRpc['getNativeTransferCostConfig']>>
 ): bigint {
-  const sendField = selfTransfer ? 'sendSirGas' : 'sendNotSirGas'
-  return (
-    parseUnsigned(costs.actionReceiptCreation[sendField], MAXIMUM_U64, 'NEAR receipt send gas') +
-    parseUnsigned(
-      costs.actionReceiptCreation.executionGas,
-      MAXIMUM_U64,
+  const receiptAndTransfer =
+    componentGas(
+      costs.actionReceiptCreation,
+      selfTransfer,
+      'NEAR receipt send gas',
       'NEAR receipt execution gas'
     ) +
-    parseUnsigned(costs.transfer[sendField], MAXIMUM_U64, 'NEAR transfer send gas') +
-    parseUnsigned(costs.transfer.executionGas, MAXIMUM_U64, 'NEAR transfer execution gas')
+    componentGas(
+      costs.transfer,
+      selfTransfer,
+      'NEAR transfer send gas',
+      'NEAR transfer execution gas'
+    )
+  if (!implicitReceiver) return receiptAndTransfer
+  // Implicit accounts are created by this Transfer when absent. The protocol
+  // prices create-account and full-access-key gas on every 64-hex receiver.
+  return (
+    receiptAndTransfer +
+    componentGas(
+      costs.createAccount,
+      selfTransfer,
+      'NEAR create account send gas',
+      'NEAR create account execution gas'
+    ) +
+    componentGas(
+      costs.addFullAccessKey,
+      selfTransfer,
+      'NEAR full access key send gas',
+      'NEAR full access key execution gas'
+    )
   )
 }
 
@@ -467,7 +501,8 @@ export async function prepareNearNativeTransfer(
   if (sender === null) {
     throw new NearTransferError('sender-not-found', 'NEAR sender account was not found')
   }
-  if (receiver === null) {
+  const implicitReceiver = NEAR_IMPLICIT_ACCOUNT_ID.test(receiverId)
+  if (receiver === null && !implicitReceiver) {
     throw new NearTransferError(
       'recipient-not-found',
       'NEAR recipient account must exist before this transfer can be prepared'
@@ -488,7 +523,7 @@ export async function prepareNearNativeTransfer(
 
   const nonce = parseUnsigned(accessKey.nonce, MAXIMUM_U64, 'NEAR access key nonce')
   if (nonce === MAXIMUM_U64) throw new Error('NEAR access key nonce is exhausted')
-  const gasUnits = nativeTransferGas(signerId === receiverId, costs)
+  const gasUnits = nativeTransferGas(signerId === receiverId, implicitReceiver, costs)
   const gasPrice = parseUnsigned(gasPriceRaw, MAXIMUM_U128, 'NEAR gas price')
   const minimumPurchasePrice = parseUnsigned(
     costs.minGasPurchasePriceRaw,

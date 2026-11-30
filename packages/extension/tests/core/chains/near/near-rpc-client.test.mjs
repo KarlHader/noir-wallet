@@ -293,10 +293,27 @@ test.describe('NEAR JSON-RPC client', () => {
               send_sir: 108059500000
             },
             action_creation_config: {
+              create_account_cost: {
+                execution: 385000000000,
+                send_not_sir: 99606000000,
+                send_sir: 99606000001
+              },
               transfer_cost: {
                 execution: 115123062500,
                 send_not_sir: 115123062500,
                 send_sir: 115123062500
+              },
+              add_key_cost: {
+                full_access_cost: {
+                  execution: 101765125000,
+                  send_not_sir: 101765125001,
+                  send_sir: 101765125002
+                },
+                function_call_cost: {
+                  execution: 102217625000,
+                  send_not_sir: 102217625000,
+                  send_sir: 102217625000
+                }
               },
               function_call_cost: {
                 execution: 780000000000,
@@ -327,6 +344,16 @@ test.describe('NEAR JSON-RPC client', () => {
         executionGas: '115123062500',
         sendNotSirGas: '115123062500',
         sendSirGas: '115123062500'
+      },
+      createAccount: {
+        executionGas: '385000000000',
+        sendNotSirGas: '99606000000',
+        sendSirGas: '99606000001'
+      },
+      addFullAccessKey: {
+        executionGas: '101765125000',
+        sendNotSirGas: '101765125001',
+        sendSirGas: '101765125002'
       },
       functionCall: {
         executionGas: '780000000000',
@@ -368,6 +395,44 @@ test.describe('NEAR JSON-RPC client', () => {
     await expect(mismatch.client.getNativeTransferCostConfig()).rejects.toMatchObject({
       code: 'chain-mismatch'
     })
+
+    const fee = () => ({ execution: 1, send_not_sir: 1, send_sir: 1 })
+    const implicitGasConfig = () => ({
+      chain_id: 'testnet',
+      runtime_config: {
+        min_gas_purchase_price: '1',
+        storage_amount_per_byte: '1',
+        transaction_costs: {
+          action_receipt_creation_config: fee(),
+          action_creation_config: {
+            create_account_cost: fee(),
+            transfer_cost: fee(),
+            function_call_cost: fee(),
+            function_call_cost_per_byte: fee(),
+            add_key_cost: { full_access_cost: fee(), function_call_cost: fee() }
+          }
+        }
+      }
+    })
+    const actionCreation = config => config.runtime_config.transaction_costs.action_creation_config
+    for (const mutate of [
+      config => {
+        delete actionCreation(config).create_account_cost
+      },
+      config => {
+        delete actionCreation(config).add_key_cost.full_access_cost
+      },
+      config => {
+        actionCreation(config).add_key_cost.full_access_cost = { execution: 1, send_not_sir: 1 }
+      }
+    ]) {
+      const config = implicitGasConfig()
+      mutate(config)
+      const invalid = harness(body => jsonResult(body, config))
+      await expect(invalid.client.getNativeTransferCostConfig()).rejects.toMatchObject({
+        code: 'invalid-response'
+      })
+    }
   })
 
   test('broadcasts only a bounded canonical signed transaction', async () => {

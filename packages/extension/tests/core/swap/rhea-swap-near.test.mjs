@@ -868,6 +868,8 @@ function nearCostConfig(minGasPurchasePriceRaw = '100000000') {
     storageAmountPerByteRaw: '10000000000000000000',
     actionReceiptCreation: nearActionCost(),
     transfer: nearActionCost(),
+    createAccount: nearActionCost(),
+    addFullAccessKey: nearActionCost(),
     functionCall: nearActionCost(),
     functionCallPerByte: nearActionCost()
   }

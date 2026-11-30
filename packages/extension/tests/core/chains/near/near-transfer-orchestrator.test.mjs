@@ -123,6 +123,16 @@ function rpc(overrides = {}) {
         executionGas: '115123062500',
         sendNotSirGas: '115123062500',
         sendSirGas: '115123062500'
+      },
+      createAccount: {
+        executionGas: '0',
+        sendNotSirGas: '0',
+        sendSirGas: '0'
+      },
+      addFullAccessKey: {
+        executionGas: '0',
+        sendNotSirGas: '0',
+        sendSirGas: '0'
       }
     }),
     getFinalBlock: async () => ({

@@ -230,6 +230,11 @@ function parseGasCostComponents(value: unknown, label: string): NearGasCostCompo
   })
 }
 
+function parseFullAccessKeyCost(value: unknown): NearGasCostComponents {
+  if (!isRecord(value)) throw invalid('NEAR add key cost')
+  return parseGasCostComponents(value.full_access_cost, 'NEAR full access key cost')
+}
+
 export function parseNearNativeTransferCostConfig(
   value: unknown,
   expectedChainId: string
@@ -269,6 +274,11 @@ export function parseNearNativeTransferCostConfig(
       actionCreationConfig.transfer_cost,
       'NEAR transfer action cost'
     ),
+    createAccount: parseGasCostComponents(
+      actionCreationConfig.create_account_cost,
+      'NEAR create account cost'
+    ),
+    addFullAccessKey: parseFullAccessKeyCost(actionCreationConfig.add_key_cost),
     functionCall: parseGasCostComponents(
       actionCreationConfig.function_call_cost,
       'NEAR function call cost'

@@ -518,6 +518,8 @@ function createCoordinator(options) {
           storageAmountPerByteRaw: '10000000000000000000',
           actionReceiptCreation: zero,
           transfer: zero,
+          createAccount: zero,
+          addFullAccessKey: zero,
           functionCall: zero,
           functionCallPerByte: zero
         }
