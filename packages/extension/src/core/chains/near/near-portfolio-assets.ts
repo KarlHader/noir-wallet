@@ -45,6 +45,16 @@ export function isNearFungibleContractId(contractId: string): boolean {
   )
 }
 
+/** Intents id for a NEAR wallet asset. Catalog icons are keyed by this id, not the wallet id. */
+export function nearProtocolAssetIdFromWalletAsset(assetId: string): string | null {
+  const marker = '/nep141:'
+  const split = assetId.indexOf(marker)
+  if (!assetId.startsWith('near:') || split <= 'near:'.length) return null
+  const contractId = decodeNearContractId(assetId.slice(split + marker.length))
+  if (!isNearFungibleContractId(contractId)) return null
+  return `nep141:${contractId}`
+}
+
 /** Intents `nep141:` id for a NEAR chain asset. Bridge omft and omdep assets are not chain holdings. */
 export function nearConfidentialPortfolioAssetId(protocolAssetId: string): string | null {
   if (!protocolAssetId.startsWith('nep141:')) return null
@@ -60,6 +70,7 @@ export interface NearPortfolioTokenCandidate {
   readonly symbol: string
   readonly decimals: number
   readonly name: string
+  readonly iconUrl?: string
   readonly discovered: boolean
 }
 

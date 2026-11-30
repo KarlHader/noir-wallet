@@ -13,6 +13,7 @@ import {
 import {
   nearFungibleAssetId,
   nearPortfolioPrivateAccountId,
+  nearProtocolAssetIdFromWalletAsset,
   selectNearPortfolioTokens
 } from '../../../../src/core/chains/near/near-portfolio-assets.ts'
 import {
@@ -20,7 +21,12 @@ import {
   selectDomainBalanceRaw
 } from '../../../../src/core/portfolio/domain-balance-policy.ts'
 import { parsePortfolioBalanceSnapshot } from '../../../../src/core/portfolio/portfolio-parsing.ts'
-import { getDetectedNearAssetCatalogStorageKey } from '../../../../src/infrastructure/chains/near/near-detected-asset-catalog.ts'
+import {
+  ChromeDetectedNearAssetCatalogRepository,
+  getDetectedNearAssetCatalogStorageKey,
+  parseDetectedNearAssetRecord
+} from '../../../../src/infrastructure/chains/near/near-detected-asset-catalog.ts'
+import { createNearSupplementalAssetRegistry } from '../../../../src/infrastructure/chains/near/near-supplemental-asset-registry.ts'
 import { readNearPortfolioSource } from '../../../../src/infrastructure/chains/near/near-portfolio-source.ts'
 
 const nearChainId = NEAR_NETWORKS.testnet.chainId
@@ -335,6 +341,247 @@ test('keeps a totalRaw-only NEAR cache row on the public domain until refresh', 
   expect(selectDomainBalanceRaw(zcash, 'public')).toBe('3')
   expect(selectDomainBalanceRaw(zcash, 'shield')).toBe('7')
   expect(selectDomainBalanceRaw(zcash, 'private')).toBe('0')
+})
+
+function discoveredToken(contractId, metadata) {
+  return {
+    chainId: nearChainId,
+    namespace: 'nep141',
+    reference: contractId,
+    kind: 'token',
+    metadata,
+    source: 'discovered',
+    verification: 'unverified'
+  }
+}
+
+function catalogRecord(contractId, metadata) {
+  return {
+    assetId: nearFungibleAssetId(nearChainId, contractId),
+    chainId: nearChainId,
+    contractId,
+    metadata
+  }
+}
+
+test('maps a NEAR wallet asset id to the Intents protocol id', () => {
+  expect(nearProtocolAssetIdFromWalletAsset('near:mainnet/nep141:usdc.near')).toBe(
+    'nep141:usdc.near'
+  )
+  expect(nearProtocolAssetIdFromWalletAsset('near:mainnet/nep141:foo%5Fbar.near')).toBe(
+    'nep141:foo_bar.near'
+  )
+  expect(nearProtocolAssetIdFromWalletAsset('near:mainnet/nep141:usdc.omft.near')).toBeNull()
+  expect(nearProtocolAssetIdFromWalletAsset('eip155:1/erc20:0xabc')).toBeNull()
+})
+
+test('keeps https ft_metadata icons and drops data and ipfs icons', async () => {
+  const rows = ['https.near', 'data.near', 'ipfs.near'].map(contractId => ({
+    contractId,
+    amountRaw: '4',
+    lastUpdateBlockHeight: 1
+  }))
+  const detected = []
+  await readNearPortfolioSource({
+    chainAccount: chainAccount(),
+    assets: nativeAssets(),
+    rpc: {
+      ...rpc(async requested => accountView(requested, '1', '0')),
+      viewFunction: async contractId => ({
+        name: contractId,
+        symbol: 'T',
+        decimals: 6,
+        icon:
+          contractId === 'https.near'
+            ? 'https://cdn.example/token.png'
+            : contractId === 'data.near'
+              ? 'data:image/svg+xml,abc'
+              : 'https://ipfs.io/ipfs/abc'
+      })
+    },
+    tokenInventory: { getFungibleTokenBalances: async () => rows },
+    onDetectedTokens: async tokens => {
+      detected.push(...tokens)
+    },
+    now: () => 1_700_000_000_000
+  })
+  expect(detected.map(token => [token.contractId, token.iconUrl])).toEqual([
+    ['https.near', 'https://cdn.example/token.png'],
+    ['data.near', undefined],
+    ['ipfs.near', undefined]
+  ])
+})
+
+test('reads ft_metadata once when a discovered holding has no saved icon', async () => {
+  const calls = []
+  const detected = []
+  await readNearPortfolioSource({
+    chainAccount: chainAccount(),
+    assets: createAssetRegistry(chains, [
+      ...filterAssetDefinitionsForChains(
+        getBundledInitialProductAssetDefinitions('testnet'),
+        chains
+      ),
+      discoveredToken('iconless.near', { name: 'Iconless', symbol: 'ICN', decimals: 6 })
+    ]),
+    rpc: {
+      ...rpc(async requested => accountView(requested, '1', '0')),
+      viewFunction: async contractId => {
+        calls.push(contractId)
+        return {
+          name: 'Renamed',
+          symbol: 'NEW',
+          decimals: 8,
+          icon: 'https://cdn.example/iconless.png'
+        }
+      }
+    },
+    tokenInventory: {
+      getFungibleTokenBalances: async () => [
+        { contractId: 'iconless.near', amountRaw: '2', lastUpdateBlockHeight: 1 }
+      ]
+    },
+    onDetectedTokens: async tokens => {
+      detected.push(...tokens)
+    },
+    now: () => 1_700_000_000_000
+  })
+  expect(calls).toEqual(['iconless.near'])
+  expect(detected).toMatchObject([
+    {
+      contractId: 'iconless.near',
+      name: 'Iconless',
+      symbol: 'ICN',
+      decimals: 6,
+      iconUrl: 'https://cdn.example/iconless.png'
+    }
+  ])
+})
+
+test('does not read ft_metadata again when the discovered holding already has an icon', async () => {
+  const calls = []
+  const detected = []
+  await readNearPortfolioSource({
+    chainAccount: chainAccount(),
+    assets: createAssetRegistry(chains, [
+      ...filterAssetDefinitionsForChains(
+        getBundledInitialProductAssetDefinitions('testnet'),
+        chains
+      ),
+      discoveredToken('ready.near', {
+        name: 'Ready',
+        symbol: 'RDY',
+        decimals: 6,
+        iconUrl: 'https://cdn.example/ready.png'
+      })
+    ]),
+    rpc: {
+      ...rpc(async requested => accountView(requested, '1', '0')),
+      viewFunction: async contractId => {
+        calls.push(contractId)
+        return { name: 'Ready', symbol: 'RDY', decimals: 6 }
+      }
+    },
+    tokenInventory: {
+      getFungibleTokenBalances: async () => [
+        { contractId: 'ready.near', amountRaw: '2', lastUpdateBlockHeight: 1 }
+      ]
+    },
+    onDetectedTokens: async tokens => {
+      detected.push(...tokens)
+    },
+    now: () => 1_700_000_000_000
+  })
+  expect(calls).toEqual([])
+  expect(detected[0]?.iconUrl).toBe('https://cdn.example/ready.png')
+})
+
+test('keeps an https icon on a detected NEAR token and still parses records without one', () => {
+  const legacy = parseDetectedNearAssetRecord(
+    'testnet',
+    catalogRecord('kept.near', { name: 'Kept', symbol: 'KEEP', decimals: 8 })
+  )
+  expect(legacy.metadata).toEqual({ name: 'Kept', symbol: 'KEEP', decimals: 8 })
+  const saved = parseDetectedNearAssetRecord(
+    'testnet',
+    catalogRecord('kept.near', {
+      name: 'Kept',
+      symbol: 'KEEP',
+      decimals: 8,
+      iconUrl: 'https://cdn.example/kept.png'
+    })
+  )
+  expect(saved.metadata.iconUrl).toBe('https://cdn.example/kept.png')
+  expect(() =>
+    parseDetectedNearAssetRecord(
+      'testnet',
+      catalogRecord('kept.near', {
+        name: 'Kept',
+        symbol: 'KEEP',
+        decimals: 8,
+        iconUrl: 'http://cdn.example/kept.png'
+      })
+    )
+  ).toThrow('Invalid asset icon URL')
+})
+
+test('persists an icon added to an existing detected NEAR token', async () => {
+  const key = getDetectedNearAssetCatalogStorageKey('testnet')
+  const values = new Map()
+  const originalChrome = globalThis.chrome
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          const requested = Array.isArray(keys) ? keys : [keys]
+          return Object.fromEntries(
+            requested.filter(name => values.has(name)).map(name => [name, values.get(name)])
+          )
+        },
+        async set(entries) {
+          for (const [name, value] of Object.entries(entries)) values.set(name, value)
+        }
+      }
+    }
+  }
+  try {
+    const repository = new ChromeDetectedNearAssetCatalogRepository('testnet')
+    const withoutIcon = catalogRecord('kept.near', { name: 'Kept', symbol: 'KEEP', decimals: 8 })
+    expect(await repository.save([withoutIcon])).toBe(true)
+    expect(await repository.save([withoutIcon])).toBe(false)
+    const withIcon = catalogRecord('kept.near', {
+      name: 'Kept',
+      symbol: 'KEEP',
+      decimals: 8,
+      iconUrl: 'https://cdn.example/kept.png'
+    })
+    expect(await repository.save([withIcon])).toBe(true)
+    expect((await repository.list())[0]?.metadata.iconUrl).toBe('https://cdn.example/kept.png')
+    expect(values.get(key)?.assets[0]?.metadata.iconUrl).toBe('https://cdn.example/kept.png')
+  } finally {
+    if (originalChrome === undefined) delete globalThis.chrome
+    else globalThis.chrome = originalChrome
+  }
+})
+
+test('shows a newly found https icon on an already registered NEAR token', () => {
+  const assets = createNearSupplementalAssetRegistry(
+    createAssetRegistry(chains, [
+      discoveredToken('iconless.near', { name: 'Iconless', symbol: 'ICN', decimals: 6 })
+    ]),
+    chains
+  )
+  const assetId = nearFungibleAssetId(nearChainId, 'iconless.near')
+  expect(assets.inspect(assetId)?.metadata.iconUrl).toBeUndefined()
+  assets.includeDiscovered([
+    discoveredToken('iconless.near', {
+      name: 'Iconless',
+      symbol: 'ICN',
+      decimals: 6,
+      iconUrl: 'https://cdn.example/iconless.png'
+    })
+  ])
+  expect(assets.inspect(assetId)?.metadata.iconUrl).toBe('https://cdn.example/iconless.png')
 })
 
 test('selects NEAR tokens in user, holding, bundled order and drops bridge contracts', () => {

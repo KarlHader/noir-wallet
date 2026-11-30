@@ -97,13 +97,33 @@ test('hydrates the persisted Swap catalog before a network refresh', async () =>
     swap_token_catalog_cache_v1: {
       version: 1,
       fetchedAt: now,
-      tokens: [{ ...swapToken(), priceUpdatedAt: new Date(now).toISOString() }]
+      tokens: [
+        { ...swapToken(), priceUpdatedAt: new Date(now).toISOString() },
+        {
+          ...swapToken('nep141:foo_bar.near'),
+          symbol: 'FOO',
+          price: 1,
+          icon: 'https://cdn.example/foo.png',
+          priceUpdatedAt: new Date(now).toISOString()
+        }
+      ]
     }
   })
   try {
     await expect(swapTokenCatalogClient.readCached()).resolves.toMatchObject([
-      { assetId: 'nep141:eth.bridge.near', symbol: 'ETH', price: 2500 }
+      { assetId: 'nep141:eth.bridge.near', symbol: 'ETH', price: 2500 },
+      { assetId: 'nep141:foo_bar.near', symbol: 'FOO', price: 1 }
     ])
+    expect(swapTokenCatalogClient.getIcon('near:mainnet/nep141:eth.bridge.near')).toBe(
+      'https://img.rhea.finance/images/eth.svg'
+    )
+    expect(swapTokenCatalogClient.getIcon('near:mainnet/nep141:foo%5Fbar.near')).toBe(
+      'https://cdn.example/foo.png'
+    )
+    expect(swapTokenCatalogClient.getIcon('nep141:eth.bridge.near')).toBe(
+      'https://img.rhea.finance/images/eth.svg'
+    )
+    expect(swapTokenCatalogClient.getIcon('near:mainnet/nep141:usdc.omft.near')).toBeUndefined()
   } finally {
     storage.restore()
   }

@@ -17,6 +17,7 @@ export interface DetectedNearAssetRecord {
     readonly name: string
     readonly symbol: string
     readonly decimals: number
+    readonly iconUrl?: string
   }>
 }
 
@@ -64,9 +65,24 @@ export function parseDetectedNearAssetRecord(
     metadata: Object.freeze({
       name: metadata.name,
       symbol: metadata.symbol,
-      decimals: metadata.decimals
+      decimals: metadata.decimals,
+      ...(metadata.iconUrl ? { iconUrl: metadata.iconUrl } : {})
     })
   })
+}
+
+function sameDetectedRecord(
+  left: DetectedNearAssetRecord,
+  right: DetectedNearAssetRecord | undefined
+): boolean {
+  return (
+    right !== undefined &&
+    left.assetId === right.assetId &&
+    left.metadata.name === right.metadata.name &&
+    left.metadata.symbol === right.metadata.symbol &&
+    left.metadata.decimals === right.metadata.decimals &&
+    left.metadata.iconUrl === right.metadata.iconUrl
+  )
 }
 
 export function parseDetectedNearAssetCatalogSnapshot(
@@ -131,7 +147,7 @@ export class ChromeDetectedNearAssetCatalogRepository {
       )
       const unchanged =
         merged.length === existing.assets.length &&
-        merged.every((record, index) => record.assetId === existing.assets[index]?.assetId)
+        merged.every((record, index) => sameDetectedRecord(record, existing.assets[index]))
       if (unchanged) return false
       await chrome.storage.local.set({
         [this.storageKey]: { version: CATALOG_VERSION, assets: merged }

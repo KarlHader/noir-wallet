@@ -8,6 +8,7 @@ import { getUserEvmAssetCatalogStorageKey } from '@/infrastructure/chains/evm/ch
 import { getDetectedEvmAssetCatalogStorageKey } from '@/infrastructure/chains/evm/chrome-detected-evm-asset-catalog'
 import { DedupPromise } from '@/lib/async-utils'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
+import { nearProtocolAssetIdFromWalletAsset } from '@/core/chains/near/near-portfolio-assets'
 import { userEvmAssetsClient } from './user-evm-assets-client'
 
 const cache = new ChromeSwapTokenCatalogCacheRepository()
@@ -90,29 +91,18 @@ function onCatalogChanged(
   }
 }
 
-function onCatalogIconsUpdated(message: unknown): void {
-  if (
-    DEFAULT_NETWORK !== 'mainnet' ||
-    !message ||
-    typeof message !== 'object' ||
-    !('type' in message) ||
-    message.type !== 'SWAP_TOKEN_CATALOG_ICONS_UPDATED'
-  )
-    return
-  const pending = requests.isPending
-  void swapTokenCatalogClient
-    .refresh()
-    .then(() => {
-      if (pending && iconListeners.size > 0) return swapTokenCatalogClient.refresh()
-    })
-    .catch(() => {})
+function catalogIcon(assetId: string | undefined): string | undefined {
+  if (!assetId) return undefined
+  const direct = catalogIcons.get(assetId)
+  if (direct) return direct
+  const protocolAssetId = nearProtocolAssetIdFromWalletAsset(assetId)
+  return protocolAssetId ? catalogIcons.get(protocolAssetId) : undefined
 }
 
 export const swapTokenCatalogClient = Object.freeze({
   getCachedTokens: (): readonly SwapToken[] => catalogTokens,
   getIcon: (assetId?: string, contractIdentity?: string | null): string | undefined =>
-    (contractIdentity ? managedIcons.get(contractIdentity) : undefined) ??
-    (assetId ? catalogIcons.get(assetId) : undefined),
+    (contractIdentity ? managedIcons.get(contractIdentity) : undefined) ?? catalogIcon(assetId),
   subscribeIcons: (notify: () => void): (() => void) => {
     if (iconListeners.size === 0) {
       chrome.storage.onChanged.addListener(onCatalogChanged)

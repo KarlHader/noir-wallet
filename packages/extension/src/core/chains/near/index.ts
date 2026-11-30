@@ -7,6 +7,7 @@ export {
   isNearFungibleContractId,
   isNearWrappedProtocolAsset,
   nearConfidentialPortfolioAssetId,
+  nearProtocolAssetIdFromWalletAsset,
   nearFungibleAssetId,
   nearPortfolioPrivateAccountId,
   selectNearPortfolioTokens,

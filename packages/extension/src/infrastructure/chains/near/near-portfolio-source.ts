@@ -88,7 +88,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function tokenCandidate(
   chainId: string,
   contractId: string,
-  metadata: Readonly<{ name: string; symbol: string; decimals: number }>,
+  metadata: Readonly<{ name: string; symbol: string; decimals: number; iconUrl?: string }>,
   discovered: boolean
 ): NearPortfolioTokenCandidate {
   return Object.freeze({
@@ -97,6 +97,7 @@ function tokenCandidate(
     symbol: metadata.symbol,
     decimals: metadata.decimals,
     name: metadata.name,
+    ...(metadata.iconUrl ? { iconUrl: metadata.iconUrl } : {}),
     discovered
   })
 }
@@ -133,11 +134,48 @@ function nonZeroHolding(row: NearIndexedFungibleTokenBalance): boolean {
   )
 }
 
+function isDisallowedNearTokenIconUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    const host = url.hostname.toLowerCase()
+    return (
+      url.protocol === 'ipfs:' ||
+      url.pathname.toLowerCase().includes('/ipfs/') ||
+      host === 'ipfs.io' ||
+      host.startsWith('ipfs.') ||
+      host.includes('.ipfs.') ||
+      host === 'cloudflare-ipfs.com' ||
+      host === 'dweb.link' ||
+      host === 'gateway.pinata.cloud' ||
+      host === 'nftstorage.link'
+    )
+  } catch {
+    return true
+  }
+}
+
+/** Keeps only the https icon form already accepted by asset metadata. Data and IPFS icons stay off the record. */
+function readNearTokenIconUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) return undefined
+  try {
+    const parsed = parseAssetDisplayMetadata({
+      name: 'Token',
+      symbol: 'T',
+      decimals: 0,
+      iconUrl: value
+    })
+    if (!parsed.iconUrl || isDisallowedNearTokenIconUrl(parsed.iconUrl)) return undefined
+    return parsed.iconUrl
+  } catch {
+    return undefined
+  }
+}
+
 async function readHoldingMetadata(
   rpc: ReadNearPortfolioSourceInput['rpc'],
   contractId: string,
   signal: AbortSignal | undefined
-): Promise<Readonly<{ name: string; symbol: string; decimals: number }> | null> {
+): Promise<Readonly<{ name: string; symbol: string; decimals: number; iconUrl?: string }> | null> {
   if (!rpc.viewFunction) return null
   try {
     const value = await rpc.viewFunction(contractId, 'ft_metadata', {}, { signal })
@@ -147,10 +185,12 @@ async function readHoldingMetadata(
       symbol: value.symbol,
       decimals: value.decimals
     })
+    const iconUrl = readNearTokenIconUrl(value.icon)
     return Object.freeze({
       name: metadata.name,
       symbol: metadata.symbol,
-      decimals: metadata.decimals
+      decimals: metadata.decimals,
+      ...(iconUrl ? { iconUrl } : {})
     })
   } catch (error) {
     if (signal?.aborted || (error instanceof NearRpcError && error.code === 'cancelled'))
@@ -230,6 +270,25 @@ export async function readNearPortfolioSource(
       seenHoldings.add(row.contractId)
       const known = byContract.get(row.contractId)
       if (known) {
+        if (known.discovered && !known.iconUrl) {
+          const metadata = await readHoldingMetadata(input.rpc, row.contractId, input.signal)
+          if (metadata?.iconUrl) {
+            holdings.push(
+              tokenCandidate(
+                chainId,
+                row.contractId,
+                {
+                  name: known.name,
+                  symbol: known.symbol,
+                  decimals: known.decimals,
+                  iconUrl: metadata.iconUrl
+                },
+                true
+              )
+            )
+            continue
+          }
+        }
         holdings.push(known)
         continue
       }
