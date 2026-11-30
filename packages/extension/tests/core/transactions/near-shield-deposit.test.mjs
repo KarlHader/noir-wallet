@@ -1083,6 +1083,14 @@ test('a direct NEAR Unshield spends the EVM confidential principal', async () =>
           const deadline = new Date(now + 60_000).toISOString()
           const quote = {
             correlationId: 'near-unshield',
+            ...(input.viewer
+              ? {
+                  oneClickOrder: {
+                    depositAddress: nearAccount,
+                    viewer: input.viewer
+                  }
+                }
+              : {}),
             quoteRequest: {
               swapType: 'EXACT_INPUT',
               confidentiality: 'basic',
@@ -1230,6 +1238,15 @@ test('a direct NEAR Unshield spends the EVM confidential principal', async () =>
     expect(plan.source.address).toBe(nearAccount)
     expect(evm.state.quotes.every(quote => quote.signerId === lowercaseRecipient)).toBe(true)
     expect(evm.state.quotes.every(quote => quote.recipient === nearAccount)).toBe(true)
+    expect(evm.state.quotes.filter(quote => quote.dry === false).map(quote => quote.viewer)).toEqual(
+      [
+        {
+          chainFamily: 'evm',
+          walletAddress: lowercaseRecipient,
+          signingMode: 'public'
+        }
+      ]
+    )
     expect(evm.state.sessionSigners.every(signer => signer === lowercaseRecipient)).toBe(true)
     await expect(evm.coordinator.confirm(review.planId, review.payloadFingerprint)).rejects.toThrow(
       'sign-reached'
@@ -1255,6 +1272,9 @@ test('a direct NEAR Unshield spends the EVM confidential principal', async () =>
     expect(nearPlan.signerId).toBe(nearAccount)
     expect(nearOnly.state.quotes.every(quote => quote.signerId === nearAccount)).toBe(true)
     expect(nearOnly.state.quotes.every(quote => quote.recipient === nearAccount)).toBe(true)
+    expect(nearOnly.state.quotes.filter(quote => quote.dry === false).map(quote => quote.viewer)).toEqual(
+      [{ chainFamily: 'near', walletAddress: nearAccount }]
+    )
     expect(nearOnly.state.sessionSigners.every(signer => signer === nearAccount)).toBe(true)
   } finally {
     globalThis.__ENABLED_CHAIN_FEATURE_FLAGS__ = previousFlags

@@ -88,7 +88,10 @@ function assertStableEvidence(
   if (
     current.externalReference != null &&
     next.externalReference != null &&
-    current.externalReference !== next.externalReference
+    current.externalReference !== next.externalReference &&
+    // A deposit handle can move until a transaction hash exists. Broadcast
+    // references stay fixed for the life of the segment.
+    (cause !== 'progress' || current.transactionHash != null || next.transactionHash != null)
   ) {
     throw new Error('externalReference cannot change within one transaction segment')
   }

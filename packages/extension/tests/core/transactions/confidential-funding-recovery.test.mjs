@@ -18,6 +18,7 @@ import { buildActivityReadModel } from '../../../src/core/activity/index.ts'
 import { parseTransactionGraph } from '../../../src/core/transactions/domain/index.ts'
 import { confidentialPrivateTokenId } from '../../../src/core/services/confidential-funding/confidential-funding-portfolio.ts'
 import { ZCASH_CHAIN_IDS } from '../../../src/core/chains/registry/chain-ids.ts'
+import { getEvmNetworkConfig } from '../../../src/config/networks.ts'
 import { createConfidentialFundingClient } from '../../../src/popup/services/confidential-funding-client.ts'
 import { getActivityAction } from '../../../src/popup/services/activity-action-label.ts'
 import { getShieldFundsNotice } from '../../../src/popup/services/shield-transfer.ts'
@@ -372,6 +373,7 @@ async function harness(
       state.cancelledDeposits += 1
     }
   }
+  const hooks = {}
   const repository = new SignedTransactionRepository()
   const graph = createConfidentialFundingGraph({
     planId: initial.planId,
@@ -426,6 +428,7 @@ async function harness(
       assets: { list: () => [] },
       evmNetworks: [],
       assetMappings: [],
+      ...(hooks.nearDeposit ? { nearDeposit: hooks.nearDeposit } : {}),
       now: () => state.now,
       scheduleMonitoring: async () => {
         state.monitoring += 1
@@ -435,7 +438,7 @@ async function harness(
         state.refreshTargets.push(target ?? null)
       }
     })
-  return { initial, state, store, repository, api, restart, signer }
+  return { initial, state, store, repository, api, restart, signer, hooks }
 }
 
 function directPreparationHarness(protocolTokens, getNativeZecActiveAccount) {
@@ -4741,4 +4744,255 @@ test.describe('confidential funding persisted recovery', () => {
       })
     })
   }
+
+  for (const near of [false, true]) {
+    for (const frozen of [false, true]) {
+      test(`requires an owner-scoped ${near ? 'NEAR' : 'EVM'} viewer before freezing a NEAR unshield${frozen ? ' over an unbound review quote' : ''}`, async () => {
+        const h = await harness('submitting', true, false, false, true)
+        const protocolAssetId = 'nep141:usdt.tether-token.near'
+        const signerId = near
+          ? h.initial.signerId
+          : '0xa1bf5fd8413d771e62f325d22a49a930c92fdb9b'
+        const requests = []
+        let signatures = 0
+        h.api.quote = async input => {
+          requests.push(input)
+          return { quote: { depositAddress: `unowned-${requests.length}.near` } }
+        }
+        h.signer.signMessage = async () => {
+          signatures += 1
+          throw new Error('must not sign an unbound withdraw')
+        }
+        const row = { ...h.initial.withdraws[0], token: protocolAssetId }
+        delete row.signedPayload
+        delete row.oneClickOrder
+        const plan = {
+          ...h.initial,
+          signerId,
+          source: { ...h.initial.source, protocolAssetId },
+          destination: { ...h.initial.destination, protocolAssetId },
+          withdraws: [row],
+          frozenRequest: undefined,
+          ...(frozen
+            ? {
+                swapQuote: {
+                  correlationId: 'unbound-review',
+                  quoteRequest: { dry: false, recipientType: 'DESTINATION_CHAIN' },
+                  quote: {
+                    depositAddress: 'frozen-unbound.near',
+                    amountOut: row.amountRaw,
+                    minAmountOut: h.initial.minimumOutputRaw,
+                    deadline: new Date(60_000).toISOString()
+                  }
+                }
+              }
+            : { swapQuote: undefined })
+        }
+        await expect(h.restart().signAndFreezeDirectWithdraw(plan)).rejects.toThrow(
+          'Cluster withdraw quote is missing its owner-scoped status order'
+        )
+        expect(requests.map(input => input.viewer)).toEqual([
+          near
+            ? { chainFamily: 'near', walletAddress: signerId }
+            : { chainFamily: 'evm', walletAddress: signerId, signingMode: 'public' }
+        ])
+        expect(requests.map(input => input.originAsset)).toEqual([protocolAssetId])
+        expect(signatures).toBe(0)
+        expect(h.state.submissions).toHaveLength(0)
+      })
+    }
+  }
+
+  async function stuckNearUnshield(deadline) {
+    const h = await harness('submitting', true, false, false, true)
+    const evmSigner = '0xa1bf5fd8413d771e62f325d22a49a930c92fdb9b'
+    const protocolAssetId = 'nep141:usdt.tether-token.near'
+    const assetId = `near:mainnet/${protocolAssetId}`
+    const row = { ...h.initial.withdraws[0], token: protocolAssetId, deadline }
+    delete row.oneClickOrder
+    const frozenRequest = {
+      from_amount: h.initial.source.amountRaw,
+      from_chain: h.initial.source.chainName,
+      from_token: protocolAssetId,
+      mode: 'TRANSFER',
+      signer_id: evmSigner,
+      withdraws: [
+        {
+          amount: row.amountRaw,
+          deposit_address: row.depositAddress,
+          destination_address: h.initial.destination.address,
+          destination_chain: h.initial.destination.chainName,
+          execution_type: 'CONFIDENTIAL_1CLICK',
+          sequence: 0,
+          signed_payload: row.signedPayload,
+          token: protocolAssetId
+        }
+      ]
+    }
+    const plan = {
+      ...h.initial,
+      signerId: evmSigner,
+      approvalExpiresAt: 500,
+      source: { ...h.initial.source, assetId, protocolAssetId },
+      destination: { ...h.initial.destination, assetId, protocolAssetId },
+      withdraws: [row],
+      frozenRequest,
+      requestFingerprint: await fingerprintConfidentialValue(frozenRequest),
+      swapQuote: {
+        correlationId: 'unbound-review',
+        quoteRequest: { dry: false, recipientType: 'DESTINATION_CHAIN' },
+        quote: {
+          depositAddress: row.depositAddress,
+          amountOut: row.amountRaw,
+          minAmountOut: h.initial.minimumOutputRaw,
+          deadline: new Date(deadline).toISOString()
+        }
+      }
+    }
+    await h.store.putPlan(plan)
+    return { h, plan, evmSigner, oldPayload: row.signedPayload }
+  }
+
+  test('re-quotes and submits a stuck NEAR unshield with the EVM owner order', async () => {
+    const { h, plan, evmSigner, oldPayload } = await stuckNearUnshield(60_000)
+    const newDeposit = 'c'.repeat(64)
+    const deadline = new Date(120_000).toISOString()
+    const quotes = []
+    const signs = []
+    const trace = []
+    h.api.quote = async input => {
+      quotes.push(input)
+      return {
+        correlationId: 'rebound-quote',
+        oneClickOrder: { depositAddress: newDeposit, viewer: input.viewer },
+        quoteRequest: {
+          swapType: 'EXACT_INPUT',
+          confidentiality: 'basic',
+          originAsset: input.originAsset,
+          destinationAsset: input.destinationAsset,
+          amount: input.amountRaw,
+          refundTo: input.refundTo ?? input.signerId,
+          depositType: input.depositType,
+          refundType: input.refundType,
+          recipient: input.recipient,
+          recipientType: input.recipientType,
+          slippageTolerance: input.slippageBps,
+          deadline,
+          dry: input.dry
+        },
+        quote: {
+          amountIn: input.amountRaw,
+          amountOut: '990',
+          minAmountOut: '980',
+          depositAddress: newDeposit,
+          deadline
+        }
+      }
+    }
+    h.api.generateIntent = async ({ depositAddress, signerId, standard }) => ({
+      intent: {
+        standard: standard ?? 'erc191',
+        payload: JSON.stringify({
+          verifying_contract: 'intents.far',
+          signer_id: signerId,
+          deadline,
+          nonce: Buffer.alloc(32, 7).toString('base64'),
+          intents: [
+            {
+              intent: 'transfer',
+              receiver_id: depositAddress,
+              tokens: {
+                [confidentialPrivateTokenId(quotes.at(-1).originAsset)]: quotes.at(-1).amountRaw
+              }
+            }
+          ]
+        })
+      }
+    })
+    h.api.getStatus = async address => {
+      trace.push(`status:${address}`)
+      if (address === newDeposit) return { status: 'PENDING_DEPOSIT' }
+      throw new Error(`unexpected status ${address}`)
+    }
+    const submit = h.api.submitIntent.bind(h.api)
+    h.api.submitIntent = async signed => {
+      trace.push(`submit:${signed.signature}`)
+      return submit(signed)
+    }
+    h.signer.resolveIdentity = async chainId => {
+      const evm = String(chainId).startsWith('eip155:')
+      return {
+        kind: evm ? 'evm' : 'near',
+        address: evm ? evmSigner : plan.source.address,
+        peaAddress: evm ? evmSigner : plan.destination.address,
+        addressIndex: 0,
+        context: {
+          keyDomainSource: { kind: 'software' },
+          chainAccount: {
+            scope: { ...scope, accountId: h.state.identityAccount, chainId }
+          }
+        }
+      }
+    }
+    h.signer.signMessage = async input => {
+      if (input.payload === 'history-challenge' || input.payload === 'authorize-session') {
+        throw new Error('unexpected auth signature')
+      }
+      signs.push(input)
+      h.state.intentSignatures += 1
+      return { standard: 'erc191', payload: input.payload, signature: 'recovered-signature' }
+    }
+    h.hooks.nearDeposit = {
+      async resolveAccount() {
+        return {
+          accountIndex: 0,
+          mainAccountId: plan.source.address,
+          publicKey: 'ed25519:11111111111111111111111111111111',
+          peaAccountId: plan.destination.address,
+          walletSource: { kind: 'software' }
+        }
+      }
+    }
+
+    const result = await h.restart().continuePlan(plan.planId)
+    expect(quotes.map(input => input.viewer)).toEqual([
+      { chainFamily: 'evm', walletAddress: evmSigner, signingMode: 'public' }
+    ])
+    expect(quotes[0].originAsset).toBe('nep141:usdt.tether-token.near')
+    expect(signs).toHaveLength(1)
+    expect(signs[0].chainId).toBe(getEvmNetworkConfig('mainnet').chainId)
+    expect(signs[0].expiresAt).toBe(120_000)
+    expect(signs[0].identity).toMatchObject({ kind: 'evm', address: evmSigner })
+    expect(result.phase).toBe('processing')
+    expect(result.phase).not.toBe('signing-withdraws')
+    expect(h.state.submissions).toHaveLength(1)
+    expect(h.state.submissions[0].signature).toBe('recovered-signature')
+    expect(h.state.submissions[0].payload).toContain(newDeposit)
+    expect(h.state.submissions[0]).not.toEqual(oldPayload)
+    expect(trace[0]).toBe(`status:${newDeposit}`)
+    expect(trace.filter(event => event.startsWith('submit:'))).toEqual(['submit:recovered-signature'])
+    expect(trace.some(event => event === 'status:deposit-0.near')).toBe(false)
+    expect(result.withdraws[0].depositAddress).toBe(newDeposit)
+    expect(result.withdraws[0].oneClickOrder).toMatchObject({
+      depositAddress: newDeposit,
+      viewer: { chainFamily: 'evm', walletAddress: evmSigner, signingMode: 'public' }
+    })
+    const graph = await h.repository.get(scope, plan.transactionId)
+    expect(graph.segments.find(row => row.role === 'destination').evidence.externalReference).toBe(
+      newDeposit
+    )
+  })
+
+  test('fails a stuck NEAR unshield whose intent deadline has passed', async () => {
+    const { h, plan, oldPayload } = await stuckNearUnshield(500)
+    const result = await h.restart().continuePlan(plan.planId)
+    expect(result.phase).toBe('failed')
+    expect(result.errorStatus).toBe('INTENT_DEADLINE_EXPIRED')
+    expect(h.state.submissions).toHaveLength(0)
+    expect(h.state.intentSignatures).toBe(0)
+    expect(h.state.submissions).not.toContainEqual(oldPayload)
+    const graph = await h.repository.get(scope, plan.transactionId)
+    expect(graph.segments.find(row => row.role === 'relay').status).toBe('failed')
+    expect(graph.segments.find(row => row.role === 'destination').status).toBe('failed')
+  })
 })

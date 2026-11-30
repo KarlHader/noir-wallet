@@ -341,6 +341,22 @@ function keepsFrozenConfidentialQuote(plan: {
   )
 }
 
+function confidentialSpendViewer(signerId: string): OneClickViewer {
+  return isConfidentialEvmSigner(signerId)
+    ? { chainFamily: 'evm', walletAddress: signerId, signingMode: 'public' }
+    : { chainFamily: 'near', walletAddress: signerId }
+}
+
+function confidentialOwnerOrderMatches(quote: ConfidentialQuote, viewer: OneClickViewer): boolean {
+  const order = quote.oneClickOrder
+  return (
+    order?.depositAddress === quote.quote.depositAddress &&
+    order.viewer?.chainFamily === viewer.chainFamily &&
+    order.viewer.walletAddress === viewer.walletAddress &&
+    order.viewer.signingMode === viewer.signingMode
+  )
+}
+
 type ClusterFundingInput = Extract<PrepareConfidentialFundingInput, { operation: 'cluster' }>
 
 function clusterDepositBinding(
@@ -2752,7 +2768,10 @@ export class ConfidentialFundingCoordinator {
               ? { chainFamily: 'near' as const, walletAddress: depositRefundTo }
               : evmRefundViewer(depositRefundTo, sourceIdentity)
           }
-        : { refundType: 'CONFIDENTIAL_INTENTS' as const }),
+        : {
+            refundType: 'CONFIDENTIAL_INTENTS' as const,
+            viewer: confidentialSpendViewer(spendIdentity.address)
+          }),
       recipient: isDeposit ? spendIdentity.address : destinationAddress,
       depositType: isDeposit ? 'ORIGIN_CHAIN' : 'CONFIDENTIAL_INTENTS',
       refundType: isDeposit ? 'ORIGIN_CHAIN' : 'CONFIDENTIAL_INTENTS',
@@ -4993,9 +5012,7 @@ export class ConfidentialFundingCoordinator {
   }
 
   private async quoteClusterWithdraws(plan: ConfidentialFundingPlan, slippageBps: number) {
-    const viewer: OneClickViewer = isConfidentialEvmSigner(plan.signerId)
-      ? { chainFamily: 'evm', walletAddress: plan.signerId, signingMode: 'public' }
-      : { chainFamily: 'near', walletAddress: plan.signerId }
+    const viewer = confidentialSpendViewer(plan.signerId)
     const quotes = await Promise.all(
       plan.splitSourceAmounts.map(sourceAmountRaw =>
         this.quoteBound({
@@ -5017,12 +5034,7 @@ export class ConfidentialFundingCoordinator {
     )
     const depositAddresses = new Set<string>()
     quotes.forEach((quote, sequence) => {
-      if (
-        quote.oneClickOrder?.depositAddress !== quote.quote.depositAddress ||
-        quote.oneClickOrder.viewer?.chainFamily !== viewer.chainFamily ||
-        quote.oneClickOrder.viewer.walletAddress !== viewer.walletAddress ||
-        quote.oneClickOrder.viewer.signingMode !== viewer.signingMode
-      ) {
+      if (!confidentialOwnerOrderMatches(quote, viewer)) {
         throw new Error('Cluster withdraw quote is missing its owner-scoped status order')
       }
       this.assertQuoteBinding(
@@ -5185,6 +5197,25 @@ export class ConfidentialFundingCoordinator {
     return frozen
   }
 
+  private directSpendQuoteInput(plan: ConfidentialFundingPlan, viewer: OneClickViewer) {
+    return {
+      referral: withdrawalReferral(plan),
+      originAsset: plan.source.protocolAssetId,
+      destinationAsset: plan.destination.protocolAssetId,
+      amountRaw: plan.source.amountRaw,
+      signerId: plan.signerId,
+      recipient: plan.destination.address,
+      depositType: 'CONFIDENTIAL_INTENTS' as const,
+      refundType: 'CONFIDENTIAL_INTENTS' as const,
+      recipientType: directConfidentialRecipientType(
+        plan.purpose === 'native-zec-swap' ? 'withdraw' : plan.operation
+      ),
+      slippageBps: plan.slippageBps,
+      dry: false as const,
+      viewer
+    }
+  }
+
   private async signAndFreezeDirectWithdraw(
     plan: ConfidentialFundingPlan,
     approvalExpiresAt?: number
@@ -5194,6 +5225,7 @@ export class ConfidentialFundingCoordinator {
     let formalMinimumOutputRaw = plan.minimumOutputRaw
     if (!row) throw new Error('Shield withdraw intent is unavailable')
     if (!row.signedPayload) {
+      const viewer = confidentialSpendViewer(plan.signerId)
       const frozenQuote =
         keepsFrozenConfidentialQuote(plan) && plan.swapQuote?.quoteRequest.dry === false
           ? plan.swapQuote
@@ -5201,23 +5233,15 @@ export class ConfidentialFundingCoordinator {
       if (plan.purpose === 'native-zec-swap' && !frozenQuote) {
         throw new Error('Native ZEC swap quote is unavailable')
       }
+      const quoteInput = this.directSpendQuoteInput(plan, viewer)
+      // A frozen review quote without this signer's owner order cannot be signed.
       const quote =
-        frozenQuote ??
-        (await this.quoteBound({
-          referral: withdrawalReferral(plan),
-          originAsset: plan.source.protocolAssetId,
-          destinationAsset: plan.destination.protocolAssetId,
-          amountRaw: plan.source.amountRaw,
-          signerId: plan.signerId,
-          recipient: plan.destination.address,
-          depositType: 'CONFIDENTIAL_INTENTS',
-          refundType: 'CONFIDENTIAL_INTENTS',
-          recipientType: directConfidentialRecipientType(
-            plan.purpose === 'native-zec-swap' ? 'withdraw' : plan.operation
-          ),
-          slippageBps: plan.slippageBps,
-          dry: false
-        }))
+        frozenQuote && confidentialOwnerOrderMatches(frozenQuote, viewer)
+          ? frozenQuote
+          : await this.quoteBound(quoteInput)
+      if (!confidentialOwnerOrderMatches(quote, viewer)) {
+        throw new Error('Cluster withdraw quote is missing its owner-scoped status order')
+      }
       this.assertQuoteBinding(
         quote,
         {
@@ -5332,6 +5356,156 @@ export class ConfidentialFundingCoordinator {
     return plan
   }
 
+  private async recoverMissingOwnerOrder(
+    plan: ConfidentialFundingPlan
+  ): Promise<
+    | { readonly action: 'continue' }
+    | { readonly action: 'wait' }
+    | { readonly action: 'stop'; readonly plan: ConfidentialFundingPlan }
+    | { readonly action: 'retry'; readonly plan: ConfidentialFundingPlan }
+  > {
+    const targets = plan.withdraws.filter(
+      row =>
+        normalizeStatus(row.status) === 'SIGNED' &&
+        row.signedPayload !== undefined &&
+        !row.oneClickOrder &&
+        row.intentHash === undefined &&
+        row.transactionHash === undefined
+    )
+    // Cluster batches settle together. Requoting one child as a direct spend would
+    // submit the full amount on a route the batch signature does not cover.
+    if (plan.operation === 'cluster' || targets.length === 0) return { action: 'continue' }
+    if (targets.some(row => row.deadline <= this.now())) {
+      for (const row of targets) {
+        await this.applyGraphStatus(
+          plan,
+          `withdraw:${row.sequence}`,
+          'failed',
+          undefined,
+          'expired'
+        )
+      }
+      await this.applyGraphStatus(plan, 'relay', 'failed', undefined, 'expired')
+      return {
+        action: 'stop',
+        plan: await this.updatePlan(plan, {
+          phase: 'failed',
+          resumePhase: undefined,
+          errorStatus: 'INTENT_DEADLINE_EXPIRED'
+        })
+      }
+    }
+    const viewer = confidentialSpendViewer(plan.signerId)
+    const signed: Array<{
+      readonly sequence: number
+      readonly quote: ConfidentialQuote
+      readonly order: NonNullable<ConfidentialQuote['oneClickOrder']>
+      readonly binding: { readonly deadline: number }
+      readonly signedPayload: NonNullable<ConfidentialWithdrawRow['signedPayload']>
+    }> = []
+    for (const row of targets) {
+      const quote = await this.quoteBound(this.directSpendQuoteInput(plan, viewer))
+      const order = quote.oneClickOrder
+      if (
+        !order ||
+        !confidentialOwnerOrderMatches(quote, viewer) ||
+        BigInt(quote.quote.amountOut) < BigInt(plan.minimumOutputRaw) ||
+        BigInt(quote.quote.minAmountOut) < BigInt(plan.minimumOutputRaw)
+      ) {
+        await this.scheduleMonitoring()
+        return { action: 'wait' }
+      }
+      this.assertQuoteBinding(
+        quote,
+        {
+          originAsset: plan.source.protocolAssetId,
+          destinationAsset: plan.destination.protocolAssetId,
+          amountRaw: plan.source.amountRaw,
+          signerId: plan.signerId,
+          recipient: plan.destination.address,
+          depositType: 'CONFIDENTIAL_INTENTS',
+          refundType: 'CONFIDENTIAL_INTENTS',
+          recipientType: directConfidentialRecipientType(
+            plan.purpose === 'native-zec-swap' ? 'withdraw' : plan.operation
+          ),
+          slippageBps: plan.slippageBps
+        },
+        this.now()
+      )
+      const identity = await this.requirePlanIdentity(plan)
+      const signingChainId = this.directSpendSigningChainId(plan)
+      const generated = await this.options.api.generateIntent({
+        signerId: plan.signerId,
+        depositAddress: quote.quote.depositAddress,
+        standard: confidentialIntentStandard(signingChainId)
+      })
+      const binding = assertDirectConfidentialWithdrawIntentBinding({
+        intent: generated.intent,
+        quote,
+        signerId: plan.signerId,
+        sourceAsset: plan.source.protocolAssetId,
+        sourceAmountRaw: plan.source.amountRaw,
+        destinationAsset: plan.destination.protocolAssetId,
+        destinationAddress: plan.destination.address,
+        now: this.now()
+      })
+      const signedPayload = await this.options.signer.signMessage({
+        identity,
+        chainId: signingChainId,
+        payload: binding.payload,
+        expiresAt: binding.deadline
+      })
+      signed.push({ sequence: row.sequence, quote, order, binding, signedPayload })
+    }
+    const rows = plan.withdraws.map(row => {
+      const replacement = signed.find(item => item.sequence === row.sequence)
+      if (!replacement) return row
+      return Object.freeze({
+        ...row,
+        amountRaw: replacement.quote.quote.amountOut,
+        depositAddress: replacement.quote.quote.depositAddress,
+        oneClickOrder: replacement.order,
+        deadline: replacement.binding.deadline,
+        status: 'SIGNED' as const,
+        signedPayload: replacement.signedPayload
+      })
+    })
+    const frozenRequest = normalizeConfidentialWithdrawRequest({
+      from_amount: plan.source.amountRaw,
+      from_chain: plan.source.chainName,
+      from_token: plan.source.protocolAssetId,
+      mode: plan.source.protocolAssetId === plan.destination.protocolAssetId ? 'TRANSFER' : 'SWAP',
+      signer_id: plan.signerId,
+      withdraws: Object.freeze(
+        rows.map(row =>
+          Object.freeze({
+            amount: row.amountRaw,
+            deposit_address: row.depositAddress,
+            destination_address: plan.destination.address,
+            destination_chain: plan.destination.chainName,
+            execution_type: 'CONFIDENTIAL_1CLICK' as const,
+            sequence: row.sequence,
+            signed_payload: row.signedPayload!,
+            token: plan.destination.protocolAssetId
+          })
+        )
+      )
+    })
+    const requestFingerprint = await fingerprintConfidentialValue(frozenRequest)
+    const updated = await this.updatePlan(plan, {
+      withdraws: Object.freeze(rows),
+      frozenRequest,
+      requestFingerprint
+    })
+    for (const row of rows) {
+      if (!signed.some(item => item.sequence === row.sequence)) continue
+      await this.applyGraphStatus(updated, `withdraw:${row.sequence}`, 'confirming', {
+        externalReference: row.depositAddress
+      })
+    }
+    return { action: 'retry', plan: updated }
+  }
+
   private async recoverOrSubmit(
     plan: ConfidentialFundingPlan,
     accessToken: string
@@ -5343,6 +5517,10 @@ export class ConfidentialFundingCoordinator {
     if ((await fingerprintConfidentialValue(frozenRequest)) !== plan.requestFingerprint) {
       throw new Error('Frozen private withdraw request was modified')
     }
+    const recovered = await this.recoverMissingOwnerOrder(plan)
+    if (recovered.action === 'wait') return plan
+    if (recovered.action === 'stop') return recovered.plan
+    if (recovered.action === 'retry') return this.recoverOrSubmit(recovered.plan, accessToken)
     const shieldIntent = plan.operation === 'swap' || plan.operation === 'confidential-transfer'
     let current = plan
     for (const requestRow of frozenRequest.withdraws) {
