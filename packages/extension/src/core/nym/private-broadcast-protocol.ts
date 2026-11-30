@@ -170,10 +170,14 @@ export interface NymRouteSwitches {
   readonly zecSwap: boolean
 }
 
-/** Only ZEC swap requests reach the tunnel at an Intents quote or status path. */
+/**
+ * Only ZEC swap requests reach the tunnel at a 1Click quote or order status path; status
+ * covers the owner read and the sign-in before it.
+ */
 function intentsSwapMethod(url: URL): string | null {
-  const method = url.pathname.slice(url.pathname.lastIndexOf('/') + 1)
-  return method === 'quote' || method === 'status' ? method : null
+  const segments = url.pathname.split('/').filter(Boolean)
+  if (segments.at(-1) === 'quote') return 'quote'
+  return segments.includes('status') ? 'status' : null
 }
 
 /** The node height read accompanies transaction monitoring. */

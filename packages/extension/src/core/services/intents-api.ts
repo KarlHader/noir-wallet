@@ -19,10 +19,9 @@ import {
 } from '@/lib/fetch-utils'
 import { DedupPromise } from '@/lib/async-utils'
 import { assertMainnetProtocolFeature } from '@/lib/runtime-network'
-import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
-import { NymPrivateFetchError, nymPrivateFetch } from '@/core/nym/private-fetch-relay'
+import { NymPrivateFetchError } from '@/core/nym/private-fetch-relay'
+import { zecSwapRouteOptions } from '@/core/nym/zec-swap-route'
 import { NYM_BROADCAST_UNAVAILABLE_MESSAGE } from '@/core/zcash/wallet-rpc-errors'
-import { readNymPrivateBroadcastEnabled } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import Big from 'big.js'
 import { formatUnits } from 'viem'
 import type { QuoteBinding } from '@/types/wallet'
@@ -692,20 +691,6 @@ export function getDefaultToToken(tokens: SwapToken[]): SwapToken | null {
 export function isZecToken(token: SwapToken | null): boolean {
   if (!token) return false
   return token.blockchain === 'zec' || token.blockchain === 'zcash'
-}
-
-/**
- * Options that send a swap request spending ZEC through the Nym tunnel while the user routes
- * Zcash requests there. An unreadable routing choice rejects instead of sending directly.
- */
-async function zecSwapRouteOptions(
-  spendsZec: boolean
-): Promise<{ transport: typeof fetch; timeoutMs: number } | null> {
-  if (!spendsZec || !NYM_PRIVATE_BROADCAST.available || !NYM_PRIVATE_BROADCAST.routes.zecSwap) {
-    return null
-  }
-  if (!(await readNymPrivateBroadcastEnabled())) return null
-  return { transport: nymPrivateFetch, timeoutMs: NYM_PRIVATE_BROADCAST.relayTimeoutMs }
 }
 
 function getSwapQuoteErrorMessage(error: unknown): string {

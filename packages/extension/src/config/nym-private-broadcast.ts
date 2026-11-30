@@ -27,9 +27,10 @@ export const NYM_PRIVATE_BROADCAST = Object.freeze({
     // Includes address balance reads and the streaming UTXO endpoint used during sync.
     transparentUtxos: true,
     /**
-     * Intents quotes and status reads for swaps that spend ZEC: they hand the swap service the
-     * refund and deposit addresses seconds before and after the routed broadcast. Confidential
-     * quotes stay direct because their signed session already identifies the account there.
+     * Intents quotes and status reads for swaps that spend ZEC, with the sign-in a status read
+     * needs: they hand the swap service the refund and deposit addresses seconds before and
+     * after the routed broadcast. Confidential quotes and status reads stay direct because
+     * their signed session already identifies the account there.
      */
     zecSwap: true
   }),

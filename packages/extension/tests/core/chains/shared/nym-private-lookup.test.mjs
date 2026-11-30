@@ -13,6 +13,10 @@ const { parseNymTextReply, parseNymTextRequest, setNymPrivateFetchRelay } =
 const { fetchQuote } = await import('../../../../src/core/services/intents-api.ts')
 const { NYM_BROADCAST_UNAVAILABLE_MESSAGE } =
   await import('../../../../src/core/zcash/wallet-rpc-errors.ts')
+const { OneClickStatusClient } =
+  await import('../../../../src/core/services/near-intents/one-click-status-client.ts')
+const { zecSwapJsonRequest } = await import('../../../../src/core/nym/zec-swap-route.ts')
+const { nymRequestLabel } = await import('../../../../src/core/nym/private-broadcast-protocol.ts')
 
 const NODE = 'https://node.example'
 const TXID = 'ab'.repeat(32)
@@ -25,13 +29,63 @@ const ZEC_QUOTE = {
   viewer: null
 }
 const QUOTE_URL = 'https://api.rhea.finance/proxy/1click/v0/quote'
+const STATUS_ENDPOINT = 'https://api.rhea.finance/proxy/1click/v0'
+const STATUS_ORDER = { depositAddress: `t1${'Z'.repeat(33)}` }
+const STATUS_SCOPE = {
+  endpoint: STATUS_ENDPOINT,
+  network: 'mainnet',
+  walletId: 'wallet-1',
+  accountId: 'account-1',
+  viewer: { chainFamily: 'zcash', walletAddress: ZEC_QUOTE.refundTo, signingMode: 'transparent' }
+}
+/** A status read signs in first: challenge, proof, then the owner's order status. */
+const STATUS_REQUESTS = [
+  ['POST', 'https://api.rhea.finance/api/1click/status/auth/challenge'],
+  ['POST', 'https://api.rhea.finance/api/1click/status/auth/verify'],
+  ['GET', `${STATUS_ENDPOINT}/status/owner?depositAddress=${STATUS_ORDER.depositAddress}`]
+]
 
-function stubDirectSwapFetch(t) {
+function statusAnswer(url) {
+  if (url.endsWith('/challenge')) {
+    return {
+      data: {
+        challengeId: 'challenge-id',
+        signingMethod: 'signmessage',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        signingInput: {
+          message: 'Rhea 1Click Order Status Read Authorization v1\nNonce: 0123456789abcdef'
+        }
+      }
+    }
+  }
+  if (url.endsWith('/verify')) return { data: { token: 'status-token' } }
+  return { status: 'SUCCESS' }
+}
+
+/** The status client as the background builds it for swaps that spend ZEC outside Confidential. */
+function zecSwapStatusClient() {
+  let token = null
+  return new OneClickStatusClient({
+    tokens: {
+      read: async () => token,
+      write: async (_scope, next) => {
+        token = next
+      },
+      invalidate: async () => {
+        token = null
+      }
+    },
+    resolveSigner: async () => async () => ({ signature: 'test-signature' }),
+    request: zecSwapJsonRequest
+  })
+}
+
+function stubDirectSwapFetch(t, answer = () => ({ message: 'No route' })) {
   const calls = []
   const original = globalThis.fetch
   globalThis.fetch = async input => {
     calls.push(String(input))
-    return Response.json({ message: 'No route' })
+    return Response.json(answer(String(input)))
   }
   t.after(() => {
     globalThis.fetch = original
@@ -363,6 +417,82 @@ test('with Nym routing turned off ZEC swap quotes use the direct path', async t 
 
   await fetchQuote(ZEC_QUOTE)
   assert.deepEqual(directCalls, [QUOTE_URL])
+})
+
+test('status reads for swaps that spend ZEC sign in and read through the Nym relay only', async t => {
+  stubNymPreference(t, true)
+  const directCalls = stubDirectSwapFetch(t, statusAnswer)
+  const relayed = []
+  setNymPrivateFetchRelay(async request => {
+    relayed.push(request)
+    return reply(200, statusAnswer(request.url))
+  })
+
+  assert.deepEqual(await zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER), {
+    status: 'SUCCESS'
+  })
+  assert.deepEqual(
+    relayed.map(({ method, url }) => [method, url]),
+    STATUS_REQUESTS
+  )
+  assert.equal(JSON.parse(relayed[0].bodyText).walletAddress, STATUS_SCOPE.viewer.walletAddress)
+  assert.deepEqual(
+    relayed[2].headers.find(([name]) => name === 'authorization'),
+    ['authorization', 'Bearer status-token']
+  )
+  assert.deepEqual(directCalls, [])
+})
+
+test('a Nym failure fails ZEC swap status reads without a direct fallback', async t => {
+  stubNymPreference(t, true)
+  const directCalls = stubDirectSwapFetch(t, statusAnswer)
+  setNymPrivateFetchRelay(async () => {
+    throw new Error('Private broadcast network unavailable: no gateway')
+  })
+
+  await assert.rejects(
+    zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER),
+    error => error.name === 'NymPrivateFetchError'
+  )
+  assert.deepEqual(directCalls, [])
+})
+
+test('an unreadable Nym preference blocks ZEC swap status reads without any request', async t => {
+  stubNymPreference(t, null)
+  const directCalls = stubDirectSwapFetch(t, statusAnswer)
+  let relayCalls = 0
+  setNymPrivateFetchRelay(async request => {
+    relayCalls += 1
+    return reply(200, statusAnswer(request.url))
+  })
+
+  await assert.rejects(zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER))
+  assert.deepEqual(directCalls, [])
+  assert.equal(relayCalls, 0)
+})
+
+test('with Nym routing turned off ZEC swap status reads use the direct path', async t => {
+  stubNymPreference(t, false)
+  const directCalls = stubDirectSwapFetch(t, statusAnswer)
+  setNymPrivateFetchRelay(async () => {
+    throw new Error('relay must not be used')
+  })
+
+  assert.deepEqual(await zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER), {
+    status: 'SUCCESS'
+  })
+  assert.deepEqual(
+    directCalls,
+    STATUS_REQUESTS.map(([, url]) => url)
+  )
+})
+
+test('tunnel logs label ZEC swap quote, sign-in and status requests', () => {
+  const label = (method, url) => nymRequestLabel({ url, method, headers: [], body: null })
+  assert.equal(label('POST', QUOTE_URL), '【nym-ZEC兑换】 quote @ api.rhea.finance')
+  for (const [method, url] of STATUS_REQUESTS) {
+    assert.equal(label(method, url), '【nym-ZEC兑换】 status @ api.rhea.finance')
+  }
 })
 
 test('relay messages accept only bounded HTTPS text requests and well-formed replies', () => {
