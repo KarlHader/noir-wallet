@@ -218,7 +218,8 @@ export function routeConfidentialFundingMessage(
     return true
   }
   if (
-    message.type === 'CHECK_CONFIDENTIAL_FUNDING_SUBMISSION' &&
+    (message.type === 'CHECK_CONFIDENTIAL_FUNDING_SUBMISSION' ||
+      message.type === 'ENSURE_CONFIDENTIAL_DEPOSIT_ORDER_STATUS') &&
     getOwnExtensionSenderContext(sender, chrome.runtime.id) !== 'extension-page'
   ) {
     sendResponse({ error: 'Unauthorized confidential funding request' })

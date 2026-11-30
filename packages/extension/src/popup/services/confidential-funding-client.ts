@@ -475,6 +475,8 @@ export function createConfidentialFundingClient(
       parsePlan(unwrap(await send({ type: 'GET_CONFIDENTIAL_FUNDING', planId }))),
     checkSubmission: async (planId: string): Promise<ConfidentialFundingPlan> =>
       parsePlan(unwrap(await send({ type: 'CHECK_CONFIDENTIAL_FUNDING_SUBMISSION', planId }))),
+    ensureDepositOrderStatus: async (planId: string): Promise<ConfidentialFundingPlan> =>
+      parsePlan(unwrap(await send({ type: 'ENSURE_CONFIDENTIAL_DEPOSIT_ORDER_STATUS', planId }))),
     cancel: async (planId: string): Promise<void> => {
       unwrap(await send({ type: 'CANCEL_CONFIDENTIAL_FUNDING', planId }))
     }

@@ -372,6 +372,7 @@ export interface ConfidentialFundingCoordinatorOptions {
   readonly network: Network
   readonly api: ConfidentialFundingApi
   readonly queryOneClickOrderStatus: typeof queryOneClickOrderStatus
+  readonly authorizeOneClickOrderOwner?: typeof authorizeOneClickOrderOwner
   readonly store: ChromeConfidentialFundingStore
   readonly signer: ConfidentialFundingSigner
   readonly getActiveGenerationId?: () => Promise<string | null>
@@ -3383,6 +3384,16 @@ export class ConfidentialFundingCoordinator {
         throw new Error('Confidential funding deposit is signed and will retry broadcasting')
       }
       plan = broadcast
+      // A rejected status proof must not unwind a deposit that already broadcast.
+      try {
+        await this.authorizeNearHardwareDepositStatus(plan, depositIdentity)
+      } catch (error) {
+        logDevelopmentError(
+          '[Confidential Funding] NEAR deposit status authorization failed',
+          error
+        )
+        logger.warn('[Confidential Funding] NEAR deposit status authorization failed')
+      }
     } else {
       try {
         diagnostic.stage = 'deposit-broadcast'
@@ -3407,6 +3418,21 @@ export class ConfidentialFundingCoordinator {
     await this.scheduleMonitoring()
     void this.continuePlan(plan.planId)
     return plan
+  }
+
+  async ensureDepositOrderStatus(planId: string): Promise<ConfidentialFundingPlan> {
+    const plan = await this.requirePlan(planId)
+    if (!this.isOpenNearShieldDeposit(plan)) return plan
+    const identity = await this.requirePlanIdentity(plan)
+    const depositIdentity =
+      identity.kind === 'near'
+        ? identity
+        : await this.options.signer.resolveIdentity(
+            confidentialSigningChainId(plan.source.chainId, plan.destination.chainId, plan.network)
+          )
+    if (!this.nearHardwareDepositViewer(plan, depositIdentity)) return plan
+    await this.authorizeNearHardwareDepositStatus(plan, depositIdentity)
+    return this.continuePlan(plan.planId)
   }
 
   async getPlan(planId: string): Promise<ConfidentialFundingPlan> {
@@ -6286,6 +6312,86 @@ export class ConfidentialFundingCoordinator {
     } catch {
       return null
     }
+  }
+
+  private isOpenNearShieldDeposit(plan: ConfidentialFundingPlan): boolean {
+    return (
+      plan.operation === 'deposit' &&
+      plan.requiresDeposit &&
+      parseChainId(plan.source.chainId).namespace === 'near' &&
+      plan.phase !== 'ready' &&
+      plan.phase !== 'failed' &&
+      plan.phase !== 'cancelled' &&
+      plan.phase !== 'expired' &&
+      plan.phase !== 'refunded'
+    )
+  }
+
+  private nearHardwareDepositViewer(
+    plan: ConfidentialFundingPlan,
+    identity: ConfidentialSigningIdentity
+  ): OneClickViewer | null {
+    if (!this.isOpenNearShieldDeposit(plan)) return null
+    if (identity.kind !== 'near' || identity.context.keyDomainSource?.kind !== 'hardware')
+      return null
+    if (
+      identity.context.chainAccount.scope.keyDomainId !== plan.keyDomainId ||
+      identity.context.chainAccount.scope.accountId !== plan.accountId ||
+      identity.addressIndex !== plan.addressIndex
+    ) {
+      return null
+    }
+    const quote = plan.depositQuote
+    const order = quote?.oneClickOrder
+    const viewer = order?.viewer
+    if (
+      !quote ||
+      !order ||
+      !viewer ||
+      viewer.chainFamily !== 'near' ||
+      order.depositAddress !== quote.quote.depositAddress ||
+      (order.depositMemo !== undefined && order.depositMemo !== quote.quote.depositMemo) ||
+      viewer.walletAddress !== identity.address ||
+      plan.source.address !== viewer.walletAddress
+    ) {
+      return null
+    }
+    return viewer
+  }
+
+  private authorizeOrderOwner(
+    ...args: Parameters<typeof authorizeOneClickOrderOwner>
+  ): ReturnType<typeof authorizeOneClickOrderOwner> {
+    const authorize = this.options.authorizeOneClickOrderOwner ?? authorizeOneClickOrderOwner
+    return authorize(...args)
+  }
+
+  private async authorizeNearHardwareDepositStatus(
+    plan: ConfidentialFundingPlan,
+    identity: ConfidentialSigningIdentity
+  ): Promise<void> {
+    const viewer = this.nearHardwareDepositViewer(plan, identity)
+    if (!viewer) return
+    const chainId = parseChainId(plan.source.chainId).id
+    await this.authorizeOrderOwner(
+      {
+        network: plan.network,
+        walletId: plan.keyDomainId,
+        accountId: plan.accountId,
+        viewer
+      },
+      async challenge => {
+        if (!challenge.near) throw new Error('Confidential order status challenge is invalid')
+        return this.options.signer.signNearOrderStatus({
+          identity,
+          chainId,
+          message: challenge.message,
+          recipient: challenge.near.recipient,
+          nonce: challenge.near.nonce,
+          expiresAt: challenge.expiresAt
+        })
+      }
+    )
   }
 
   private async broadcastNearDeposit(

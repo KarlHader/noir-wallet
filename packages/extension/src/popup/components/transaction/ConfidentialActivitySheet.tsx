@@ -55,6 +55,22 @@ export interface ConfidentialActivityDisplay {
   readonly network?: string
 }
 
+const CLOSED_NEAR_DEPOSIT_PHASES = new Set<ConfidentialFundingPlan['phase']>([
+  'ready',
+  'failed',
+  'cancelled',
+  'expired',
+  'refunded'
+])
+
+function isOpenNearShieldDeposit(plan: ConfidentialFundingPlan): boolean {
+  return (
+    plan.operation === 'deposit' &&
+    plan.source.chainId.startsWith('near:') &&
+    !CLOSED_NEAR_DEPOSIT_PHASES.has(plan.phase)
+  )
+}
+
 export function ConfidentialActivityView({
   plan,
   display,
@@ -75,6 +91,7 @@ export function ConfidentialActivityView({
   const [confidentialPlan, setConfidentialPlan] = useState<ConfidentialFundingPlan | null>(null)
   const activityRef = useRef<ActivityItem | null>(null)
   const targetRef = useRef('')
+  const depositStatusPlanId = useRef<string | null>(null)
   const [stillLoading, setStillLoading] = useState(false)
   const endpointSettings = useSettingsStore(state => state.chainEndpointSettings)
   const catalog = useMemo(
@@ -246,6 +263,12 @@ export function ConfidentialActivityView({
     confidentialPlan.accountId === plan.accountId
       ? confidentialPlan
       : null
+  useEffect(() => {
+    if (!matchesAccount || !scopedPlan || !isOpenNearShieldDeposit(scopedPlan)) return
+    if (depositStatusPlanId.current === scopedPlan.planId) return
+    depositStatusPlanId.current = scopedPlan.planId
+    void confidentialFundingClient.ensureDepositOrderStatus(scopedPlan.planId).catch(() => {})
+  }, [matchesAccount, scopedPlan])
   const refunded = scopedPlan?.phase === 'refunded' || scopedActivity?.failureCode === 'refunded'
   const activityView = scopedActivity
     ? buildActivityTransactionView({

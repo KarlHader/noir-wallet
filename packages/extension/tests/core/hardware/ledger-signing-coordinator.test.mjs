@@ -286,6 +286,16 @@ it('accepts a confidential purpose on NEAR NEP-413 messages only', async () => {
       }),
     /purpose/
   )
+  assert.throws(
+    () =>
+      parseLedgerPendingSigning({
+        ...pending,
+        request: { ...pending.request, kind: 'near-transaction' },
+        purpose: 'confidential-order-status'
+      }),
+    /purpose/
+  )
+  assert.equal(parseLedgerPendingSigning(pending).purpose, undefined)
   const personal = await begin({ purpose: 'confidential-session' })
   assert.equal(parseLedgerPendingSigning(personal.record).purpose, 'confidential-session')
   await cancelAllLedgerSigning('Test cleanup')

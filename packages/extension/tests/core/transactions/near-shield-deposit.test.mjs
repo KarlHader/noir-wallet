@@ -1572,3 +1572,188 @@ test('Ledger NEAR deposits use the public account and reject private execution',
   ).rejects.toThrow('NEAR Shield signing request cannot be approved')
   expect(calls.cancel).toBe(1)
 })
+
+test('a rejected hardware NEAR status proof leaves the broadcast deposit confirming', async () => {
+  const previousFlags = globalThis.__ENABLED_CHAIN_FEATURE_FLAGS__
+  globalThis.__ENABLED_CHAIN_FEATURE_FLAGS__ = ['chain.near']
+  const chains = createInitialProductChainRegistry('mainnet')
+  const assets = createAssetRegistry(chains, getBundledInitialProductAssetDefinitions('mainnet'))
+  const now = 1_000_000
+  const events = []
+  const plans = new Map()
+  const hardware = {
+    kind: 'hardware',
+    vendor: 'ledger',
+    firmwareProfile: 'generic',
+    capabilities: ['evm', 'near']
+  }
+  const coordinator = new ConfidentialFundingCoordinator({
+    network: 'mainnet',
+    api: {
+      async getBalances() {
+        return [{ tokenId: 'nep141:wrap.near', available: '5000', source: 'confidential' }]
+      },
+      async quote(input) {
+        const deadline = new Date(now + 60_000).toISOString()
+        return {
+          correlationId: 'near-hardware',
+          oneClickOrder: {
+            depositAddress: nearAccount,
+            viewer: { chainFamily: 'near', walletAddress: input.refundTo }
+          },
+          quoteRequest: {
+            swapType: 'EXACT_INPUT',
+            confidentiality: 'basic',
+            originAsset: input.originAsset,
+            destinationAsset: input.destinationAsset,
+            amount: input.amountRaw,
+            refundTo: input.refundTo ?? input.signerId,
+            depositType: input.depositType,
+            refundType: input.refundType,
+            recipient: input.recipient,
+            recipientType: input.recipientType,
+            slippageTolerance: input.slippageBps,
+            deadline,
+            dry: input.dry
+          },
+          quote: {
+            amountIn: input.amountRaw,
+            amountOut: input.amountRaw,
+            minAmountOut: input.amountRaw,
+            depositAddress: nearAccount,
+            deadline
+          }
+        }
+      }
+    },
+    queryOneClickOrderStatus: async () => {
+      events.push('status')
+      return null
+    },
+    authorizeOneClickOrderOwner: async (_scope, sign) => {
+      events.push('authorize')
+      await sign({
+        id: 'challenge-id',
+        message: 'Rhea 1Click Order Status Read Authorization v1',
+        expiresAt: now + 60_000,
+        near: { recipient: 'rhea.near', nonce: Uint8Array.from(Buffer.alloc(32, 3)) }
+      })
+    },
+    store: {
+      async getSession() {
+        return {
+          accessToken: 'near-access',
+          refreshToken: 'near-refresh',
+          expiresAt: now + 1_000_000,
+          refreshExpiresAt: now + 2_000_000,
+          signerId: nearAccount
+        }
+      },
+      async putBalances() {},
+      async putPlan(plan) {
+        plans.set(plan.planId, plan)
+      },
+      async getPlan(planId) {
+        return plans.get(planId) ?? null
+      },
+      async listPlans() {
+        return [...plans.values()]
+      },
+      async deletePlan(planId) {
+        plans.delete(planId)
+      }
+    },
+    signer: {
+      async resolveIdentity() {
+        return {
+          kind: 'near',
+          address: nearAccount,
+          addressIndex: 0,
+          context: {
+            chainAccount: { scope: { ...scope, chainId: 'near:mainnet' } },
+            keyDomainSource: hardware
+          }
+        }
+      },
+      async signNearOrderStatus() {
+        events.push('sign')
+        throw new Error('User rejected')
+      }
+    },
+    repository: new InMemoryTransactionRepository(),
+    assets,
+    evmNetworks: [getEvmNetworkConfigs('mainnet')[0]],
+    assetMappings: Object.freeze([
+      { assetId: 'near:mainnet/slip44:397', protocolAssetId: 'nep141:wrap.near' }
+    ]),
+    now: () => now,
+    scheduleMonitoring: async () => {},
+    nearDeposit: {
+      async resolveAccount() {
+        return {
+          accountIndex: 0,
+          mainAccountId: nearAccount,
+          publicKey: 'ed25519:11111111111111111111111111111111',
+          peaAccountId: null,
+          walletSource: { kind: 'hardware' }
+        }
+      },
+      adapter: {
+        kind: 'near',
+        async prepareDeposit() {
+          return {
+            commandId: 'command-one',
+            payloadFingerprint: 'c'.repeat(64),
+            expiresAt: now + 60_000,
+            preparedTransfer: { kind: 'intents-deposit' }
+          }
+        },
+        async confirmDeposit() {
+          return { rawTransaction: 'AQ==', transactionHash: 'near-broadcast-hash' }
+        },
+        async cancelDeposit() {}
+      },
+      async broadcastSignedTransaction(rawTransaction) {
+        expect(rawTransaction).toBe('AQ==')
+        return 'near-broadcast-hash'
+      },
+      async getTransactionStatus() {
+        return { status: 'pending' }
+      }
+    }
+  })
+  try {
+    const review = await coordinator.prepare({
+      network: 'mainnet',
+      ...scope,
+      operation: 'deposit',
+      sourceDomain: 'public',
+      destinationDomain: 'shield',
+      source: {
+        chainId: 'near:mainnet',
+        chainName: 'near',
+        assetId: 'near:mainnet/slip44:397',
+        protocolAssetId: 'nep141:wrap.near',
+        amountRaw: '1000'
+      },
+      destination: {
+        chainId: 'near:mainnet',
+        chainName: 'near',
+        assetId: 'near:mainnet/slip44:397',
+        protocolAssetId: 'nep141:wrap.near'
+      },
+      slippageBps: 50
+    })
+    const confirmed = await coordinator.confirm(review.planId, review.payloadFingerprint)
+    expect(confirmed.phase).toBe('deposit-confirming')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(plans.get(review.planId).phase).toBe('deposit-confirming')
+    expect(plans.get(review.planId).errorStatus).toBeUndefined()
+    expect(events.indexOf('sign')).toBeGreaterThanOrEqual(0)
+    expect(events.indexOf('authorize')).toBeLessThan(events.indexOf('sign'))
+    const statusAt = events.indexOf('status')
+    if (statusAt >= 0) expect(statusAt).toBeGreaterThan(events.indexOf('sign'))
+  } finally {
+    globalThis.__ENABLED_CHAIN_FEATURE_FLAGS__ = previousFlags
+  }
+})

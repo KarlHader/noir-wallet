@@ -9,7 +9,7 @@ import {
 import { parseChainId } from '@/core/chains/registry'
 import type { KeyDomainSource } from '@/core/keyring/domain'
 import type { ConfidentialSignedPayload } from '@/core/services/confidential-funding'
-import { base64ToBytes } from '@/lib/bytes'
+import { base64ToBytes, bytesToBase64 } from '@/lib/bytes'
 import { encodeNearFunctionArgs } from '@/infrastructure/chains/near/near-rpc-codecs'
 import { secp256k1 } from '@noble/curves/secp256k1'
 import { hashMessage, hexToBytes, toHex, type Hex } from 'viem'
@@ -439,6 +439,111 @@ export class ConfidentialFundingSigner {
           public_key: publicKey,
           signature: `ed25519:${encodeBase58(signatureBytes)}`
         })
+      } finally {
+        if (!consumed) {
+          await near.client
+            .cancel(input.identity.context.chainAccount.scope.keyDomainId, prepared.commandId)
+            .catch(() => {})
+        }
+      }
+    })
+  }
+
+  /**
+   * Hardware order-status proofs stay raw base64. Intent submit uses
+   * ed25519:<base58> and may register the key; this read does neither.
+   * The recipient comes from the status challenge, not intents.near.
+   */
+  async signNearOrderStatus(input: {
+    readonly identity: ConfidentialSigningIdentity
+    readonly chainId: ChainId
+    readonly message: string
+    readonly recipient: string
+    readonly nonce: Uint8Array
+    readonly expiresAt: number
+  }): Promise<{ accountId: string; publicKey: string; signature: string }> {
+    const near = this.nearChain
+    if (!near) throw new Error('Confidential NEAR signing chain is unavailable')
+    if (
+      input.identity.kind !== 'near' ||
+      input.message.length === 0 ||
+      input.message.length > 512 ||
+      !/^[a-z0-9._-]{2,64}$/.test(input.recipient) ||
+      input.nonce.length !== 32 ||
+      !Number.isSafeInteger(input.expiresAt)
+    ) {
+      throw new Error('Confidential order status challenge is invalid')
+    }
+    return this.runActiveOperation(async () => {
+      await this.assertCurrentIdentity(input.identity, input.chainId)
+      if (Date.now() >= input.expiresAt) {
+        throw new Error('Confidential order status challenge expired')
+      }
+      const prepared = await near.client.prepare(
+        input.identity.context.chainAccount.scope.keyDomainId,
+        {
+          kind: 'near-nep413-message',
+          chainId: input.chainId,
+          accountIndex: input.identity.addressIndex,
+          request: Object.freeze({
+            chainId: input.chainId,
+            accountIndex: input.identity.addressIndex,
+            accountId: input.identity.address,
+            message: input.message,
+            recipient: input.recipient,
+            nonce: Array.from(input.nonce),
+            callbackUrl: null,
+            state: null
+          })
+        }
+      )
+      let consumed = false
+      try {
+        const summary = prepared.summary
+        if (
+          prepared.operation !== 'message' ||
+          Date.now() >= Math.min(input.expiresAt, prepared.expiresAt) ||
+          summary.schema !== 'near.nep413-message.v1' ||
+          summary.review.level === 'blocked'
+        ) {
+          throw new Error('Confidential order status challenge cannot be signed')
+        }
+        if (
+          summary.fields.signerId !== input.identity.address ||
+          summary.fields.recipient !== input.recipient ||
+          summary.fields.nonceBase64 !== bytesToBase64(input.nonce) ||
+          summary.fields.message.encoding !== 'utf8' ||
+          summary.fields.message.value !== input.message
+        ) {
+          throw new Error('Confidential order status challenge cannot be signed')
+        }
+        const result = await near.client.confirm(
+          input.identity.context.chainAccount.scope.keyDomainId,
+          prepared.commandId,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          'confidential-order-status'
+        )
+        consumed = true
+        if (
+          result.kind !== 'signature' ||
+          result.signature.encoding !== 'base64' ||
+          result.address !== input.identity.address ||
+          !result.publicKey
+        ) {
+          throw new Error('Confidential order status signature is invalid')
+        }
+        const signatureBytes = base64ToBytes(result.signature.value)
+        if (signatureBytes.length !== 64) {
+          throw new Error('Confidential order status signature is invalid')
+        }
+        return {
+          accountId: input.identity.address,
+          publicKey: result.publicKey,
+          signature: result.signature.value
+        }
       } finally {
         if (!consumed) {
           await near.client

@@ -779,6 +779,7 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
   },
   GET_CONFIDENTIAL_FUNDING: { required: { planId: isShortString } },
   CHECK_CONFIDENTIAL_FUNDING_SUBMISSION: { required: { planId: isShortString } },
+  ENSURE_CONFIDENTIAL_DEPOSIT_ORDER_STATUS: { required: { planId: isShortString } },
   CANCEL_CONFIDENTIAL_FUNDING: { required: { planId: isShortString } },
   GET_ASSET_MARKET_HISTORY: {
     required: {
@@ -1234,6 +1235,7 @@ const TRUSTED_RUNTIME_CONTEXTS: Readonly<Record<string, readonly OwnExtensionSen
     CONFIRM_CONFIDENTIAL_FUNDING: ['extension-page'],
     GET_CONFIDENTIAL_FUNDING: ['extension-page'],
     CHECK_CONFIDENTIAL_FUNDING_SUBMISSION: ['extension-page'],
+    ENSURE_CONFIDENTIAL_DEPOSIT_ORDER_STATUS: ['extension-page'],
     CANCEL_CONFIDENTIAL_FUNDING: ['extension-page'],
     GET_ASSET_MARKET_HISTORY: ['extension-page'],
     GET_ADDITIONAL_RECEIVE_TARGETS: ['extension-page'],
