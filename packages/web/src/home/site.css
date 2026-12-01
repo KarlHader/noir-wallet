@@ -324,8 +324,9 @@
 .hero-copy .inner > * {
   pointer-events: auto;
 }
-/* The week-long note about a new release, above the headline (Hero.tsx). It takes most of the
-   column's top padding, so the copy grows by only ~20 px. */
+/* The note about a new release, above the headline, for 7 days from its GitHub publication
+   (Hero.tsx, useReleaseNews.ts). It takes most of the column's top padding, so the copy grows by
+   only ~20 px. */
 .hero-copy .inner.has-news {
   padding-top: 8px;
 }
@@ -349,6 +350,10 @@
   transition:
     border-color 0.15s,
     background-color 0.15s;
+}
+/* Waiting for GitHub: the note holds its place but is not seen, read or focused */
+.hero-news.is-checking {
+  visibility: hidden;
 }
 .hero-news:hover {
   border-color: var(--mint);
@@ -604,7 +609,7 @@
   height: 16px;
   color: var(--mint);
 }
-/* The update mark, for 24 hours after a wallet release (useNewRelease.ts) */
+/* The update mark, for 24 hours after a wallet release (useReleaseNews.ts) */
 .hero-phone-new {
   position: absolute;
   top: -8px;

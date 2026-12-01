@@ -2,14 +2,13 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
-  RELEASE_NEWS_DAYS,
+  RELEASE_NEWS_MS,
   UPDATE_MARK_MS,
   changelogDates,
   compareVersions,
   formatReleaseDay,
   isMajorRelease,
   isNewRelease,
-  isReleaseNews,
   mayBeNewRelease,
   publishedAtOf,
   releaseLines,
@@ -163,13 +162,26 @@ test("the repository's own release notes read cleanly", () => {
   assert.notEqual(releases[0].date, null, `CHANGELOG.md has no day for ${releases[0].version}`)
 })
 
-test('the home page announces a release for a week from its CHANGELOG.md day', () => {
+test('the hero note lasts 7 days from the GitHub release, and GitHub is asked only near it', () => {
+  const published = Date.parse('2026-11-27T18:55:12Z')
+  assert.equal(isNewRelease(published, published, RELEASE_NEWS_MS), true)
+  assert.equal(isNewRelease(published, published + RELEASE_NEWS_MS - 1, RELEASE_NEWS_MS), true)
+  assert.equal(isNewRelease(published, published + RELEASE_NEWS_MS, RELEASE_NEWS_MS), false)
+  // The 24-hour mark is over long before the note
+  assert.equal(isNewRelease(published, published + 2 * 24 * HOUR), false)
+  assert.equal(isNewRelease(published, published + 2 * 24 * HOUR, RELEASE_NEWS_MS), true)
+
+  // The publication can be a day either side of the CHANGELOG.md day, so the question window
+  // runs until two days after that day plus the note's week
   const day = Date.parse('2026-11-27T00:00:00Z')
-  const week = RELEASE_NEWS_DAYS * 24 * HOUR
-  assert.equal(isReleaseNews('2026-11-27', day - 1), false)
-  assert.equal(isReleaseNews('2026-11-27', day), true)
-  assert.equal(isReleaseNews('2026-11-27', day + week - 1), true)
-  assert.equal(isReleaseNews('2026-11-27', day + week), false)
-  assert.equal(isReleaseNews(null, day), false)
-  assert.equal(isReleaseNews('soon', day), false)
+  assert.equal(mayBeNewRelease('2026-11-27', day - 24 * HOUR, RELEASE_NEWS_MS), true)
+  assert.equal(
+    mayBeNewRelease('2026-11-27', day + 48 * HOUR + RELEASE_NEWS_MS - 1, RELEASE_NEWS_MS),
+    true
+  )
+  assert.equal(
+    mayBeNewRelease('2026-11-27', day + 48 * HOUR + RELEASE_NEWS_MS, RELEASE_NEWS_MS),
+    false
+  )
+  assert.equal(mayBeNewRelease('2026-11-27', day - 24 * HOUR - 1, RELEASE_NEWS_MS), false)
 })

@@ -16,8 +16,7 @@ import { loadDemo } from './demoLoader'
 import { Icon } from './Icon'
 import { prefersReducedMotion, useInView } from './motion'
 import { TypeIn } from './TypeIn'
-import { isReleaseNews } from './releases'
-import { useNewRelease } from './useNewRelease'
+import { useReleaseNews } from './useReleaseNews'
 
 /** Each chain is drawn in its own color (see .tone-* in site.css). */
 type Tone = 'eth' | 'zec' | 'arb' | 'bnb' | 'base'
@@ -403,20 +402,21 @@ export function Hero({ onTry }: { onTry: () => void }) {
   }, [reduced, visible])
 
   const warm = () => void loadDemo()
-  // For 24 hours after a wallet release, the pill carries an update mark (useNewRelease.ts)
-  const newRelease = useNewRelease(__LATEST_RELEASE__)
-  // For a week after a release, a note above the headline links to its notes (releases.ts)
-  const [news] = useState(() => isReleaseNews(__LATEST_RELEASE__.date, Date.now()))
+  // The latest wallet release, counted from its publication on GitHub (useReleaseNews.ts): an
+  // update mark on the pill for 24 hours and a note above the headline for 7 days. While GitHub
+  // is asked, the note keeps its place unseen, so the copy does not move when it shows.
+  const news = useReleaseNews(__LATEST_RELEASE__)
+  const noteSpace = news.note || news.checking
 
   return (
     <section className={`hero${shielded ? ' is-shield' : ''}`} aria-labelledby="hero-title">
       <div ref={stageRef} className="hero-stage">
         <div className="hero-copy">
           <div ref={columnRef} className="hero-wrap">
-            <div className={news ? 'inner has-news' : 'inner'} data-dim="26">
-              {news ? (
+            <div className={noteSpace ? 'inner has-news' : 'inner'} data-dim="26">
+              {noteSpace ? (
                 <a
-                  className="hero-news"
+                  className={news.note ? 'hero-news' : 'hero-news is-checking'}
                   href={`/changelog#v${__LATEST_RELEASE__.version}`}
                   data-reveal="up"
                 >
@@ -500,7 +500,7 @@ export function Hero({ onTry }: { onTry: () => void }) {
               <span className="hero-phone-hint">
                 <Icon name="pointer" />
                 Try the extension
-                {newRelease ? (
+                {news.mark ? (
                   <span
                     className="hero-phone-new"
                     title={`Updated to v${__LATEST_RELEASE__.version}`}

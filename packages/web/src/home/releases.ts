@@ -33,8 +33,8 @@ const HOUR = 60 * 60 * 1000
 
 /** How long the "Try the extension" pill marks a new release, from its publication on GitHub */
 export const UPDATE_MARK_MS = 24 * HOUR
-/** How many days the home page announces a new release above its headline */
-export const RELEASE_NEWS_DAYS = 7
+/** How long the home page announces a new release above its headline, from the same moment */
+export const RELEASE_NEWS_MS = 7 * 24 * HOUR
 
 const DAY_FORMAT = new Intl.DateTimeFormat('en-US', {
   month: 'short',
@@ -120,30 +120,20 @@ export function formatReleaseDay(date: string): string {
 }
 
 /**
- * Whether a release dated `date` in CHANGELOG.md could still be in its first 24 hours on GitHub.
- * Those days are the release team's local day, so the publication can fall a day either side of
- * it. Outside this window the site does not ask GitHub at all.
+ * Whether a release dated `date` in CHANGELOG.md could still be within `span` of its publication
+ * on GitHub. Those days are the release team's local day, so the publication can fall a day either
+ * side of it. Outside this window the site does not ask GitHub at all.
  */
-export function mayBeNewRelease(date: string | null, now: number): boolean {
+export function mayBeNewRelease(date: string | null, now: number, span = UPDATE_MARK_MS): boolean {
   if (date === null) return false
   const day = Date.parse(`${date}T00:00:00Z`)
   if (Number.isNaN(day)) return false
-  return now >= day - 24 * HOUR && now < day + 72 * HOUR
+  return now >= day - 24 * HOUR && now < day + 48 * HOUR + span
 }
 
-/**
- * Whether the home page announces the release: from its day in CHANGELOG.md (UTC) for
- * RELEASE_NEWS_DAYS days. A day is close enough for a week, and it needs nothing but the build.
- */
-export function isReleaseNews(date: string | null, now: number): boolean {
-  if (date === null) return false
-  const day = Date.parse(`${date}T00:00:00Z`)
-  if (Number.isNaN(day)) return false
-  return now >= day && now < day + RELEASE_NEWS_DAYS * 24 * HOUR
-}
-
-export function isNewRelease(publishedAt: number, now: number): boolean {
-  return now >= publishedAt && now - publishedAt < UPDATE_MARK_MS
+/** Whether `now` is within `span` of the release's publication on GitHub */
+export function isNewRelease(publishedAt: number, now: number, span = UPDATE_MARK_MS): boolean {
+  return now >= publishedAt && now - publishedAt < span
 }
 
 /** When GitHub published the release (GET /repos/{owner}/{repo}/releases/tags/v{version}) */
