@@ -18,7 +18,9 @@ export {
 } from './near-fastnear-client'
 export { readNearPortfolioSource, type ReadNearPortfolioSourceInput } from './near-portfolio-source'
 export {
+  applyNearNamedAccountDiscovery,
   discoverNearAccounts,
+  nearImportPreviewAddress,
   type DiscoverNearAccountsInput,
   type NearAccountDiscoveryResult
 } from './near-account-discovery'

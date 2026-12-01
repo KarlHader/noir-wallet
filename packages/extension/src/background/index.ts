@@ -2137,6 +2137,9 @@ async function prepareSoftwareWalletNetworkMetadata(target: Network): Promise<vo
 }
 
 async function synchronizeCurrentSoftwareWalletNetworkMetadata(): Promise<void> {
+  if (nearBetaEnabled) {
+    await credentialLifecycle.reconcileImportedNearAccounts(DEFAULT_NETWORK)
+  }
   if (!solanaBetaEnabled && !nearBetaEnabled) return
   await prepareSoftwareWalletNetworkMetadata(DEFAULT_NETWORK)
   const currentWalletId = useWalletStore.getState().currentWalletId

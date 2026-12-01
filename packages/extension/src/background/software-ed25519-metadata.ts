@@ -8,7 +8,12 @@ import {
 import { parseSolanaPublicKey } from '@/core/chains/solana'
 import type { Network } from '@/types'
 import type { DerivedEd25519NetworkAccount } from '@/infrastructure/keyring/network-account-metadata-coordinator'
-import { createConfiguredNearRpcClient, discoverNearAccounts } from '@/infrastructure/chains/near'
+import {
+  applyNearNamedAccountDiscovery,
+  createConfiguredNearRpcClient,
+  discoverNearAccounts,
+  type NearAccountDiscoveryResult
+} from '@/infrastructure/chains/near'
 import { BackgroundMultichainTransport } from '@/infrastructure/keyring/multichain/background-transport'
 import { formatWalletLogPrefix } from '@/lib/log-format'
 import {
@@ -179,8 +184,9 @@ export async function deriveSoftwareEd25519NetworkMetadata(
     await commandClient.destroy()
   }
   if (near) {
+    let discovered: NearAccountDiscoveryResult | null = null
     try {
-      const discovered = await discoverNearAccounts({
+      discovered = await discoverNearAccounts({
         network: input.network,
         publicKey: near.publicKey,
         rpc: createConfiguredNearRpcClient({
@@ -188,18 +194,15 @@ export async function deriveSoftwareEd25519NetworkMetadata(
           rpcUrl: getNearNetworkConfig(input.network).rpcUrl
         })
       })
-      near = Object.freeze({
-        ...near,
-        address: discovered.primaryAccountId,
-        implicitAddress: discovered.implicitAccountId,
-        accountIds: discovered.accountIds
-      })
     } catch (error) {
       console.warn(
         `${formatWalletLogPrefix('Wallet', input.keyDomainId)} NEAR named account discovery failed; using the implicit account`,
         error
       )
     }
+    // A failed lookup keeps the implicit account and marks discovery unavailable
+    // so a previously verified named account is not replaced.
+    near = applyNearNamedAccountDiscovery(near, discovered)
   }
   return Object.freeze({
     ...(solana === undefined ? {} : { solana }),

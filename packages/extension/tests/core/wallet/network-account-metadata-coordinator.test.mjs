@@ -186,6 +186,65 @@ test.describe('Network Account metadata coordinator', () => {
     ])
   })
 
+  test('keeps a verified named NEAR account when a later lookup fails', async () => {
+    const repository = repositories()
+    const coordinator = new NetworkAccountMetadataCoordinator({
+      storageRepository: repository.storage,
+      credentialRepository: {},
+      commitPointer: async (storage, _credentials, pointer, expected) =>
+        storage.commit(pointer, expected),
+      now: () => 2
+    })
+    await coordinator.synchronize([input])
+    const failedLookup = {
+      ...input,
+      near: {
+        ...input.near,
+        address: input.near.implicitAddress,
+        implicitAddress: input.near.implicitAddress,
+        accountIds: [input.near.implicitAddress],
+        namedAccountDiscovery: 'unavailable'
+      }
+    }
+    await expect(coordinator.synchronize([failedLookup])).resolves.toMatchObject({
+      status: 'already-synchronized',
+      addedChainAccounts: 0
+    })
+    const nearAccount = repository
+      .readActive()
+      .chainAccounts.find(account => account.scope.chainId === 'near:testnet')
+    expect(nearAccount.identity.value).toBe('alice.testnet')
+  })
+
+  test('creates the implicit NEAR account when the first named-account lookup fails', async () => {
+    const repository = repositories()
+    const coordinator = new NetworkAccountMetadataCoordinator({
+      storageRepository: repository.storage,
+      credentialRepository: {},
+      commitPointer: async (storage, _credentials, pointer, expected) =>
+        storage.commit(pointer, expected),
+      now: () => 2
+    })
+    const failedLookup = {
+      ...input,
+      near: {
+        ...input.near,
+        address: input.near.implicitAddress,
+        implicitAddress: input.near.implicitAddress,
+        accountIds: [input.near.implicitAddress],
+        namedAccountDiscovery: 'unavailable'
+      }
+    }
+    await expect(coordinator.synchronize([failedLookup])).resolves.toMatchObject({
+      status: 'synchronized',
+      addedChainAccounts: 4
+    })
+    const nearAccount = repository
+      .readActive()
+      .chainAccounts.find(account => account.scope.chainId === 'near:testnet')
+    expect(nearAccount.identity.value).toBe(input.near.implicitAddress)
+  })
+
   test('rejects derivation metadata crossing the Account index', async () => {
     const repository = repositories()
     const coordinator = new NetworkAccountMetadataCoordinator({

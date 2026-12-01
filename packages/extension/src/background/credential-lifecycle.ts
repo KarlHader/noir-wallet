@@ -36,6 +36,7 @@ import {
   isNativeV2CredentialKeyDomain
 } from '@/core/wallet/native-hardware-identity'
 import type { ActiveWalletSetMode } from '@/core/wallet/wallet-unlock-path'
+import type { Network } from '@/types'
 import {
   PrivateKeyProvisioningCoordinator,
   type PrivateKeyPreviewInput,
@@ -425,6 +426,17 @@ export class CredentialLifecycleCoordinator {
       await this.reconcileNativeWalletDeletions(result.keyDomainId)
       return result
     })
+    this.synchronizationQueue = operation.then(
+      () => undefined,
+      () => undefined
+    )
+    return operation
+  }
+
+  reconcileImportedNearAccounts(network: Network) {
+    const operation = this.synchronizationQueue
+      .catch(() => {})
+      .then(() => this.privateKeyProvisioning.reconcileImplicitNearAccounts(network))
     this.synchronizationQueue = operation.then(
       () => undefined,
       () => undefined
