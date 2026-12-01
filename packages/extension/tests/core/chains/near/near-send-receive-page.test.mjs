@@ -13,6 +13,7 @@ import {
   nearIncognitoReceiveUnavailableMessage,
   nearPrivatePreparationMatches,
   readNearSendAccount,
+  revealNearIncognitoAddress,
   selectNearReceiveAddress
 } from '../../../../src/popup/services/near-send-receive-page.ts'
 
@@ -138,6 +139,36 @@ describe('NEAR send and receive page decisions', () => {
     )
     assert.match(nearIncognitoReceiveUnavailableMessage('hardware'), /hardware account has no/)
     assert.match(nearIncognitoReceiveUnavailableMessage('software'), /no Incognito NEAR address/)
+  })
+
+  it('reveals the NEAR Incognito address only after the shared account confirmation', () => {
+    const selection = selectNearReceiveAddress({
+      mode: 'incognito',
+      keySource: 'software',
+      mainAccountId: main,
+      persistedPeaAccountId: pea
+    })
+    const hidden = revealNearIncognitoAddress({ selection, setupCompleted: false })
+    assert.deepEqual(hidden, { status: 'setup' })
+    assert.equal(JSON.stringify(hidden).includes(pea), false)
+    assert.deepEqual(revealNearIncognitoAddress({ selection, setupCompleted: true }), {
+      status: 'address',
+      address: pea,
+      notice: NEAR_INCOGNITO_RECEIVE_NOTICE
+    })
+    assert.equal(revealNearIncognitoAddress({ selection: null, setupCompleted: true }), null)
+    assert.deepEqual(
+      revealNearIncognitoAddress({
+        selection: selectNearReceiveAddress({
+          mode: 'incognito',
+          keySource: 'hardware',
+          mainAccountId: main,
+          persistedPeaAccountId: pea
+        }),
+        setupCompleted: true
+      }),
+      { status: 'unavailable' }
+    )
   })
 
   it('does not turn a failed private route into a public transfer', () => {
@@ -282,10 +313,7 @@ describe('NEAR send and receive page decisions', () => {
     assert.equal(form.includes('decideNearSendPage'), true)
     const networkForm = readFileSync(
       fileURLToPath(
-        new URL(
-          '../../../../src/popup/components/transaction/NetworkSendForm.tsx',
-          import.meta.url
-        )
+        new URL('../../../../src/popup/components/transaction/NetworkSendForm.tsx', import.meta.url)
       ),
       'utf8'
     )
@@ -297,17 +325,16 @@ describe('NEAR send and receive page decisions', () => {
     )
     const accountSwitcher = readFileSync(
       fileURLToPath(
-        new URL(
-          '../../../../src/popup/components/account/AccountSwitcher.tsx',
-          import.meta.url
-        )
+        new URL('../../../../src/popup/components/account/AccountSwitcher.tsx', import.meta.url)
       ),
       'utf8'
     )
     assert.equal(networkForm.includes('guardNearPublicPrepare'), true)
     assert.equal(networkForm.includes('prependRheaSwapNearWrap'), false)
     assert.equal(addresses.includes('selectNearReceiveAddress'), true)
+    assert.equal(addresses.includes('revealNearIncognitoAddress'), true)
     assert.equal(accountSwitcher.includes('selectNearReceiveAddress'), true)
+    assert.equal(accountSwitcher.includes('revealNearIncognitoAddress'), true)
     assert.equal(accountSwitcher.includes('nearIncognitoReceiveUnavailableMessage'), true)
   })
 

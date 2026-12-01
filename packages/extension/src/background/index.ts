@@ -296,7 +296,7 @@ import { CONFIDENTIAL_FUNDING_MONITOR_ALARM } from './confidential-funding'
 import type { ConfidentialFundingCoordinator } from './confidential-funding-coordinator'
 import type { NativeZecIntentsSwapReview } from '@/core/services/native-zec-intents-swap'
 import { ChromeConfidentialFundingStore } from './confidential-funding-store'
-import { createEvmWalletRuntimeError, supportsEvmPrivateExecution } from '@/core/chains/evm'
+import { createEvmWalletRuntimeError } from '@/core/chains/evm'
 import {
   applyTokenDisplayPolicy,
   isPortfolioTokenVisible,
@@ -406,6 +406,7 @@ import { connectionHasEvmAuthorization, dappManager } from '@/core/dapp/dapp-man
 import {
   DAppExecutionModeConfirmationRequiredError,
   DAppExecutionModeTransitionCoordinator,
+  accountCanCompleteIncognitoSetup,
   parseDAppExecutionModeScope,
   type DAppExecutionMode,
   type DAppExecutionModeScope,
@@ -5495,11 +5496,7 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
           candidate =>
             candidate.walletId === scope.keyDomainId && candidate.accountId === scope.accountId
         )
-        if (
-          !account ||
-          !supportsEvmPrivateExecution(account.walletSource) ||
-          !account.networks.some(network => parseChainId(network.chainId).namespace === 'eip155')
-        ) {
+        if (!accountCanCompleteIncognitoSetup(account)) {
           throw new Error('Incognito is unavailable for this account.')
         }
         if (walletLockCleanupPending || !(await credentialSession.hasUnlockSession())) {

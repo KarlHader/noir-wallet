@@ -89,6 +89,35 @@ export function nearIncognitoReceiveUnavailableMessage(
     : 'This account has no Incognito NEAR address.'
 }
 
+export type NearIncognitoAddressReveal =
+  | Readonly<{
+      status: 'address'
+      address: string
+      notice: typeof NEAR_INCOGNITO_RECEIVE_NOTICE
+    }>
+  | Readonly<{ status: 'setup' }>
+  | Readonly<{ status: 'unavailable' }>
+
+/**
+ * Incognito confirmation is one account-level record. It reveals NEAR together
+ * with every other Incognito chain, including chains added after the record
+ * was stored. Until that confirmation is complete, the address stays out of
+ * this result. Do not add a NEAR-only setup flag.
+ */
+export function revealNearIncognitoAddress(input: {
+  readonly selection: NearReceiveSelection | null
+  readonly setupCompleted: boolean
+}): NearIncognitoAddressReveal | null {
+  if (input.selection?.mode !== 'incognito') return null
+  if (input.selection.status !== 'address') return Object.freeze({ status: 'unavailable' })
+  if (!input.setupCompleted) return Object.freeze({ status: 'setup' })
+  return Object.freeze({
+    status: 'address',
+    address: input.selection.address,
+    notice: input.selection.notice
+  })
+}
+
 export function createNearPrivateSendDeadline(now: number): string | null {
   if (!Number.isFinite(now)) return null
   const deadline = new Date(now + PRIVATE_SEND_DEADLINE_MS).toISOString()

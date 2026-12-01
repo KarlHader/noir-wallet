@@ -10,6 +10,7 @@ import {
   DAppExecutionModeTransitionCoordinator,
   PrivateExecutionSetupRequiredError,
   PrivateExecutionUnavailableError,
+  accountCanCompleteIncognitoSetup,
   decodePersistedDAppExecutionModes
 } from '../../../src/core/dapp/dapp-execution-mode.ts'
 import { readAccountIncognitoSetup } from '../../../src/background/dapp-execution-mode.ts'
@@ -315,6 +316,24 @@ test.describe('dApp execution mode coordinator', () => {
     await coordinator.clear()
     expect(state.value()).toBeUndefined()
   })
+
+  test('keeps an existing EVM Incognito confirmation without writing it again', async () => {
+    const state = repository({
+      schemaVersion: 1,
+      privateScopes: [],
+      privateSetupScopes: [mainnetAccount]
+    })
+    const coordinator = new DAppExecutionModeCoordinator(state.port, {
+      isAvailable: async () => true
+    })
+
+    await expect(coordinator.readPrivateSetup(mainnetAccount)).resolves.toBe(true)
+    await coordinator.completePrivateSetup(mainnetAccount)
+    await expect(coordinator.read(mainnetAccount)).resolves.toMatchObject({
+      privateSetupCompleted: true
+    })
+    expect(state.writes()).toBe(0)
+  })
 })
 
 test.describe('dApp execution mode transition coordinator', () => {
@@ -507,5 +526,86 @@ test.describe('dApp execution mode transition coordinator', () => {
 
     releaseTransition()
     await transition
+  })
+})
+
+test.describe('Incognito setup eligibility', () => {
+  function setupAccount({ walletSource, accountIndex = 0, chainIds }) {
+    return {
+      accountIndex,
+      walletSource,
+      networks: chainIds.map(chainId => ({ chainId }))
+    }
+  }
+
+  test('accepts an account with any current Incognito chain', () => {
+    const software = { kind: 'software' }
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({ walletSource: software, chainIds: ['eip155:1'] })
+      )
+    ).toBe(true)
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({ walletSource: software, chainIds: ['near:mainnet'] })
+      )
+    ).toBe(true)
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({ walletSource: software, chainIds: ['eip155:1', 'near:mainnet'] })
+      )
+    ).toBe(true)
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({
+          walletSource: { kind: 'private-key', chainFamily: 'eip155' },
+          chainIds: ['eip155:1']
+        })
+      )
+    ).toBe(true)
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({
+          walletSource: { kind: 'private-key', chainFamily: 'near' },
+          chainIds: ['near:mainnet']
+        })
+      )
+    ).toBe(true)
+  })
+
+  test('rejects accounts that cannot open an Incognito chain', () => {
+    expect(accountCanCompleteIncognitoSetup(null)).toBe(false)
+    expect(accountCanCompleteIncognitoSetup(undefined)).toBe(false)
+    const software = { kind: 'software' }
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({ walletSource: software, chainIds: ['zcash:main'] })
+      )
+    ).toBe(false)
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({
+          walletSource: { kind: 'hardware' },
+          chainIds: ['eip155:1', 'near:mainnet']
+        })
+      )
+    ).toBe(false)
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({
+          walletSource: { kind: 'private-key', chainFamily: 'near' },
+          accountIndex: 1,
+          chainIds: ['near:mainnet']
+        })
+      )
+    ).toBe(false)
+    expect(
+      accountCanCompleteIncognitoSetup(
+        setupAccount({
+          walletSource: { kind: 'private-key', chainFamily: 'near' },
+          chainIds: ['eip155:1']
+        })
+      )
+    ).toBe(false)
   })
 })

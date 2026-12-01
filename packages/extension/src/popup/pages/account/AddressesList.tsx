@@ -44,6 +44,7 @@ import { supportsEvmPrivateExecution } from '@/core/chains/evm'
 import type { ActiveAccountIdentity } from '@/popup/lib/effective-active-account'
 import {
   nearIncognitoReceiveUnavailableMessage,
+  revealNearIncognitoAddress,
   selectNearReceiveAddress,
   type NearReceiveSelection
 } from '@/popup/services/near-send-receive-page'
@@ -235,10 +236,50 @@ function nearReceiveSelection(
   })
 }
 
+function NearIncognitoSetupRow({
+  network,
+  status,
+  complete,
+  onRetry
+}: {
+  readonly network: AccountNetworkView
+  readonly status: 'loading' | 'available' | 'complete' | 'error' | 'unsupported'
+  readonly complete: () => Promise<boolean>
+  readonly onRetry: () => void
+}) {
+  const displayName = accountNetworkLabel(network)
+  return (
+    <section
+      className="flex min-h-[72px] min-w-0 items-center gap-[13px] border-b border-border/40 py-2"
+      aria-label={`${displayName} Incognito setup`}
+    >
+      <ChainIcon
+        chain={accountNetworkIconChain(network)}
+        width={32}
+        height={32}
+        className="shrink-0 rounded-lg"
+      />
+      <span className="min-w-0 flex-1 truncate text-base font-medium">{displayName}</span>
+      {status === 'error' ? (
+        <Button type="button" variant="outline" onClick={onRetry}>
+          Retry
+        </Button>
+      ) : status === 'loading' || status === 'unsupported' ? (
+        <div role="status" aria-label="Loading Incognito setup">
+          <Skeleton className="h-8 w-14" />
+        </div>
+      ) : status === 'available' ? (
+        <IncognitoSetupButton complete={complete} />
+      ) : null}
+    </section>
+  )
+}
+
 function AddressNetworkGroup({
   network,
   mode,
   keySource,
+  incognitoSetupCompleted,
   onCopy,
   isCopied,
   onCopyPrivateExecution,
@@ -248,6 +289,7 @@ function AddressNetworkGroup({
   readonly network: AccountNetworkView
   readonly mode: 'public' | 'private'
   readonly keySource: NearPrivateSendKeySource
+  readonly incognitoSetupCompleted: boolean
   readonly onCopy: (address: string, key: string) => void
   readonly isCopied: (key: string) => boolean
   readonly onCopyPrivateExecution: (address: string) => void
@@ -291,8 +333,13 @@ function AddressNetworkGroup({
     />
   )
 
+  const nearIncognito = revealNearIncognitoAddress({
+    selection: mode === 'private' ? nearSelection : null,
+    setupCompleted: incognitoSetupCompleted
+  })
+
   if (mode === 'private' && network.chain.family === 'near') {
-    if (nearSelection?.status !== 'address' || nearSelection.mode !== 'incognito') return null
+    if (nearIncognito?.status !== 'address') return null
     return (
       <section
         className="flex min-h-[72px] min-w-0 items-center gap-[13px] border-b border-border/40 py-2"
@@ -307,10 +354,10 @@ function AddressNetworkGroup({
             </span>
           </h2>
           <AddressValue
-            value={nearSelection.address}
+            value={nearIncognito.address}
             className="mt-0.5 block text-xs leading-4 text-muted"
           />
-          <p className="mt-1 text-xs leading-4 text-muted">{nearSelection.notice}</p>
+          <p className="mt-1 text-xs leading-4 text-muted">{nearIncognito.notice}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <button
@@ -318,7 +365,7 @@ function AddressNetworkGroup({
             title="Copy Incognito address"
             aria-label={`Copy ${displayName} Incognito address`}
             className="wallet-interactive flex size-[26px] items-center justify-center rounded-md text-muted hover:bg-white/10 hover:text-foreground active:bg-white/15 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
-            onClick={() => onCopyPrivateExecution(nearSelection.address)}
+            onClick={() => onCopyPrivateExecution(nearIncognito.address)}
           >
             <Icon icon="lucide:copy" width={17} height={17} />
           </button>
@@ -333,7 +380,7 @@ function AddressNetworkGroup({
                 displayName,
                 confidential: true,
                 address: {
-                  value: nearSelection.address,
+                  value: nearIncognito.address,
                   scheme: 'near',
                   privacy: 'transparent',
                   preferredForReceive: true
@@ -642,8 +689,16 @@ function AccountAddressesList({
   const hasPrivateAddresses = networks.some(
     network => network.chain.family === 'evm' && Boolean(network.privateExecutionAddress)
   )
+  const hasNearIncognito = networks.some(
+    network => nearReceiveSelection(network, 'private', accountKeySource)?.status === 'address'
+  )
 
-  const incognitoSetup = useIncognitoSetup(network, walletId, accountId, hasPrivateAddresses)
+  const incognitoSetup = useIncognitoSetup(
+    network,
+    walletId,
+    accountId,
+    hasPrivateAddresses || hasNearIncognito
+  )
   const privateSetupCompleted = incognitoSetup.status === 'complete'
   useEffect(() => {
     if (privateSetupCompleted) return
@@ -666,9 +721,6 @@ function AccountAddressesList({
     )
   }, [accountKeySource, networkQuery, networks, mode])
   const hasNearAccount = networks.some(network => network.chain.family === 'near')
-  const hasNearIncognito = networks.some(
-    network => nearReceiveSelection(network, 'private', accountKeySource)?.status === 'address'
-  )
   const canOpenIncognito = hasPrivateAddresses || hasNearIncognito || hasNearAccount
   const evmNetworks = filteredNetworks.filter(network => network.chain.family === 'evm')
   const otherNetworks = filteredNetworks.filter(network => network.chain.family !== 'evm')
@@ -690,6 +742,7 @@ function AccountAddressesList({
       network={network}
       mode={mode}
       keySource={accountKeySource}
+      incognitoSetupCompleted={privateSetupCompleted}
       onCopy={(value, key) => void copyToClipboard(value, key)}
       isCopied={isCopied}
       onCopyPrivateExecution={address => setPrivateAddressAction({ address })}
@@ -936,7 +989,27 @@ function AccountAddressesList({
                 {nearIncognitoReceiveUnavailableMessage(accountKeySource)}
               </p>
             )}
-            {otherChainNetworks.map(renderNetwork)}
+            {otherChainNetworks.map(network => {
+              if (mode === 'private' && network.chain.family === 'near') {
+                const reveal = revealNearIncognitoAddress({
+                  selection: nearReceiveSelection(network, 'private', accountKeySource),
+                  setupCompleted: privateSetupCompleted
+                })
+                if (reveal?.status === 'setup') {
+                  return (
+                    <NearIncognitoSetupRow
+                      key={network.chain.id}
+                      network={network}
+                      status={incognitoSetup.status}
+                      complete={incognitoSetup.complete}
+                      onRetry={incognitoSetup.retry}
+                    />
+                  )
+                }
+                if (reveal?.status !== 'address') return null
+              }
+              return renderNetwork(network)
+            })}
           </div>
         )}
       </div>

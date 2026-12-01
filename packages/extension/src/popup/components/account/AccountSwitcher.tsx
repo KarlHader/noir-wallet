@@ -24,6 +24,7 @@ import { switchWalletAccount } from '@/popup/services/account-switch'
 import type { NearPrivateSendKeySource } from '@/popup/services/near-send-routing'
 import {
   nearIncognitoReceiveUnavailableMessage,
+  revealNearIncognitoAddress,
   selectNearReceiveAddress
 } from '@/popup/services/near-send-receive-page'
 import { useNavigate } from '@/popup/provider/Router'
@@ -133,6 +134,10 @@ type OtherChainPreview =
       network: AccountNetworkView
       message: string
     }>
+  | Readonly<{
+      kind: 'setup'
+      network: AccountNetworkView
+    }>
 
 function nearPreviewKeySource(kind: SwitcherAccount['walletSourceKind']): NearPrivateSendKeySource {
   if (kind === 'hardware') return 'hardware'
@@ -168,23 +173,40 @@ function hasNearIncognitoAddress(
 function otherChainPreviews(
   networks: readonly AccountNetworkView[],
   mode: 'public' | 'private',
-  keySource: NearPrivateSendKeySource
+  keySource: NearPrivateSendKeySource,
+  incognitoSetupCompleted: boolean
 ): readonly OtherChainPreview[] {
   return networks.flatMap((network): readonly OtherChainPreview[] => {
     if (network.chain.family === 'zcash' || network.chain.family === 'evm') return []
     if (network.chain.family === 'near') {
       const selection = nearPreviewSelection(network, mode, keySource)
-      if (selection?.status === 'address') {
+      if (mode !== 'private') {
+        return selection?.status === 'address'
+          ? [
+              {
+                kind: 'address' as const,
+                network,
+                value: selection.address,
+                confidential: false
+              }
+            ]
+          : []
+      }
+      const reveal = revealNearIncognitoAddress({
+        selection,
+        setupCompleted: incognitoSetupCompleted
+      })
+      if (reveal?.status === 'address') {
         return [
           {
             kind: 'address' as const,
             network,
-            value: selection.address,
-            confidential: selection.mode === 'incognito'
+            value: reveal.address,
+            confidential: true
           }
         ]
       }
-      if (mode !== 'private') return []
+      if (reveal?.status === 'setup') return [{ kind: 'setup' as const, network }]
       return [
         {
           kind: 'unavailable' as const,
@@ -241,9 +263,14 @@ function AccountAddressPopover({
     network,
     account.walletId,
     account.accountId,
-    addressMode === 'private' && Boolean(evmAddresses.privateAddress)
+    addressMode === 'private' && canToggleAddressMode
   )
-  const otherAddresses = otherChainPreviews(account.networks, addressMode, keySource)
+  const otherAddresses = otherChainPreviews(
+    account.networks,
+    addressMode,
+    keySource,
+    incognitoSetup.status === 'complete'
+  )
   const zcashAddresses = [...(zcash?.addresses ?? [])].sort(
     (left, right) => Number(left.privacy === 'shielded') - Number(right.privacy === 'shielded')
   )
@@ -432,24 +459,61 @@ function AccountAddressPopover({
       {otherAddresses.map(row => (
         <div
           key={row.network.chain.id}
-          className="flex min-h-10 items-center gap-2 border-t border-white/10 py-2"
+          className={cn(
+            'min-h-10 border-t border-white/10 py-2',
+            row.kind === 'address'
+              ? 'grid grid-cols-[26px_minmax(0,1fr)_auto_24px] items-center gap-x-2 @max-[240px]:grid-cols-[26px_minmax(0,1fr)_24px]'
+              : 'flex items-center gap-2'
+          )}
         >
           <ChainIcon
             chain={accountNetworkIconChain(row.network)}
-            width={22}
-            height={22}
-            className="size-[22px] shrink-0 rounded-[4px]"
-          />
-          <span className="min-w-0 flex-1 text-xs">
-            <span className="block truncate">{accountNetworkLabel(row.network)}</span>
-            {row.kind === 'address' ? (
-              <span className="block truncate font-mono text-muted">
-                {formatSortAddress(row.value)}
-              </span>
-            ) : (
-              <span className="block text-xs leading-4 text-muted">{row.message}</span>
+            width={row.kind === 'address' ? 26 : 22}
+            height={row.kind === 'address' ? 26 : 22}
+            className={cn(
+              'shrink-0 rounded-[4px]',
+              row.kind === 'address' ? 'size-[26px]' : 'size-[22px]'
             )}
+          />
+          <span
+            className={cn(
+              'min-w-0 text-xs',
+              row.kind === 'address' ? 'truncate @max-[240px]:col-span-2' : 'flex-1'
+            )}
+          >
+            <span className="block truncate">{accountNetworkLabel(row.network)}</span>
+            {row.kind === 'unavailable' ? (
+              <span className="block text-xs leading-4 text-muted">{row.message}</span>
+            ) : null}
           </span>
+          {row.kind === 'address' && (
+            <span className="whitespace-nowrap font-mono text-xs leading-[18px] text-muted @max-[240px]:col-start-2 @max-[240px]:row-start-2">
+              {formatSortAddress(row.value)}
+            </span>
+          )}
+          {row.kind === 'setup' && (
+            <div className="shrink-0">
+              {incognitoSetup.status === 'available' && (
+                <IncognitoSetupButton
+                  complete={incognitoSetup.complete}
+                  onRequestSetup={onRequestSetup}
+                  className="px-2 text-xs"
+                />
+              )}
+              {incognitoSetup.status === 'loading' && (
+                <Skeleton className="h-7 w-20" aria-label="Loading Incognito setup" />
+              )}
+              {incognitoSetup.status === 'error' && (
+                <button
+                  type="button"
+                  className="text-xs text-primary"
+                  onClick={incognitoSetup.retry}
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
           {row.kind === 'address' && (
             <button
               type="button"
@@ -465,7 +529,7 @@ function AccountAddressPopover({
                   `${keyPrefix}-${row.network.chain.id}${row.confidential ? '-incognito' : ''}`
                 )
               }
-              className="wallet-interactive flex size-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-white/8 hover:text-foreground active:bg-white/12 focus-visible:outline-2 focus-visible:outline-primary"
+              className="wallet-interactive flex size-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-white/8 hover:text-foreground active:bg-white/12 focus-visible:outline-2 focus-visible:outline-primary @max-[240px]:col-start-3 @max-[240px]:row-start-2"
             >
               <CopyFeedbackIcon
                 copied={isCopied(
