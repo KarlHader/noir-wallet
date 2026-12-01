@@ -1,4 +1,5 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { getBitcoinChainId, parseChainId } from '@/core/chains/registry'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import type { ChainId } from '@/core/chains/domain'
@@ -330,12 +331,16 @@ export function createBitcoinEsploraClient(
     let timedOut = false
     const onExternalAbort = () => controller.abort()
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
-    const timeout = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, timeoutMs)
+    const url = new URL(path, baseUrl).toString()
+    const timeout = setTimeout(
+      () => {
+        timedOut = true
+        controller.abort()
+      },
+      nymRequestTimeoutMs({ url, method: init.method ?? 'GET' }, timeoutMs)
+    )
     try {
-      const response = await fetchImplementation(new URL(path, baseUrl).toString(), {
+      const response = await fetchImplementation(url, {
         ...init,
         cache: 'no-store',
         credentials: 'omit',

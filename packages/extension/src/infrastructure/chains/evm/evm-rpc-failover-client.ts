@@ -1,5 +1,6 @@
 import type { EvmDAppReadMethod } from '@/core/dapp/eip1193'
 import type { RpcEndpointOption } from '@/config/rpc-endpoints'
+import { isNymRoutedRequest } from '@/core/nym/routing-state'
 import {
   createEvmRpcClient,
   EvmRpcError,
@@ -29,6 +30,7 @@ export interface EvmRpcFailoverClientConfig {
 
 interface EndpointState {
   readonly key: string
+  readonly rpcUrl: string
   readonly client: EvmRpc
   attested: boolean
 }
@@ -68,6 +70,7 @@ function parseEndpoints(
     if (existing) return existing
     return {
       key,
+      rpcUrl: normalizedUrl,
       client: createEvmRpcClient(
         {
           chainId: config.chainId,
@@ -136,6 +139,11 @@ export function createEvmRpcFailoverClient(
         return result
       } catch (error) {
         if (!isRetryableEndpointFailure(error)) throw error
+        // A routed request that timed out waited on the mixnet, not on this endpoint, and the
+        // tunnel cannot withdraw it: the next endpoint would wait as long again.
+        if (error.code === 'timeout' && isNymRoutedRequest({ url: state.rpcUrl, method: 'POST' })) {
+          throw error
+        }
         state.attested = false
         lastRetryableError = error
       }

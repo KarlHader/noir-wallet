@@ -1,3 +1,4 @@
+import { isNymRoutedRequest, nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import { createRheaSwapFetch } from './rhea-swap-fetch'
 import {
@@ -125,7 +126,11 @@ export class RheaSwapApi {
           !options.retryable ||
           !failure.retryable ||
           attempt >= maxRetries ||
-          options.signal?.aborted
+          options.signal?.aborted ||
+          // The tunnel cannot withdraw the request that timed out; another one would wait as
+          // long again while the first may still be answered.
+          (failure.code === 'REQUEST_TIMEOUT' &&
+            isNymRoutedRequest({ url: url.toString(), method }))
         ) {
           throw failure
         }
@@ -148,7 +153,10 @@ export class RheaSwapApi {
     if (options.signal?.aborted) {
       throw new RheaSwapHttpError('REQUEST_ABORTED', stage, 'Request aborted')
     }
-    const timeoutMs = this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const timeoutMs = nymRequestTimeoutMs(
+      { url: url.toString(), method },
+      this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    )
     const controller = new AbortController()
     let timedOut = false
     const onCallerAbort = () => controller.abort()

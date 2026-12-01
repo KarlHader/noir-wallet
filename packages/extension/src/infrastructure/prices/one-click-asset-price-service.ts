@@ -3,6 +3,7 @@ import { ONE_CLICK_TOKEN_CATALOG_URL } from '@/config/intents'
 import Big from 'big.js'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import { parseAssetId } from '@/core/chains/registry'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { isDeprecatedIntentsToken } from '@/core/services/intents-evm-assets'
 import {
   ASSET_PRICE_EXPIRES_MS,
@@ -314,7 +315,13 @@ export class OneClickAssetPriceService {
     }
 
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs)
+    const timeout = setTimeout(
+      () => controller.abort(),
+      nymRequestTimeoutMs(
+        { url: ONE_CLICK_TOKEN_CATALOG_URL, method: 'GET' },
+        this.options.timeoutMs
+      )
+    )
     try {
       const response = await this.options.fetch(ONE_CLICK_TOKEN_CATALOG_URL, {
         method: 'GET',

@@ -3,6 +3,7 @@ import Big from 'big.js'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 
 import { parseAssetId } from '@/core/chains/registry'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { MAXIMUM_ASSET_PRICE_ITEMS, createMarketAssetId, type MarketAssetId } from '@/core/prices'
 import { DedupPromise } from '@/lib/async-utils'
 
@@ -223,12 +224,19 @@ export class DefiLlamaMarketChangeService {
     now: number
   ): Promise<ReadonlyMap<MarketAssetId, CoinOutcome>> {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs)
+    let timeout: ReturnType<typeof setTimeout> | undefined
     try {
       const coinIds = marketAssetIds.map(remoteCoinId).join(',')
       const percentageUrl = new URL(`${DEFI_LLAMA_PERCENTAGE_URL}/${coinIds}`)
       percentageUrl.searchParams.set('period', '24h')
       const currentPriceUrl = new URL(`${DEFI_LLAMA_CURRENT_PRICE_URL}/${coinIds}`)
+      const waitMs = (url: URL) =>
+        nymRequestTimeoutMs({ url: url.toString(), method: 'GET' }, this.options.timeoutMs)
+      // Both requests leave together, so the longer of their waits bounds the pair.
+      timeout = setTimeout(
+        () => controller.abort(),
+        Math.max(waitMs(percentageUrl), waitMs(currentPriceUrl))
+      )
       const request: RequestInit = {
         method: 'GET',
         cache: 'no-store',

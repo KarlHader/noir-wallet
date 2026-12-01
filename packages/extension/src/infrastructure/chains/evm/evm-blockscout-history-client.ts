@@ -1,6 +1,7 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import { parseAssetId, parseChainId } from '@/core/chains/registry'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { EvmRpcError } from './evm-rpc-client'
 import {
   EVM_HISTORY_LIMIT,
@@ -293,10 +294,13 @@ export function createEvmBlockscoutHistoryClient(
     let timedOut = false
     const onAbort = () => controller.abort()
     signal?.addEventListener('abort', onAbort, { once: true })
-    const timeout = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, timeoutMs)
+    const timeout = setTimeout(
+      () => {
+        timedOut = true
+        controller.abort()
+      },
+      nymRequestTimeoutMs({ url: url.toString(), method: 'GET' }, timeoutMs)
+    )
     try {
       const response = await fetchImplementation(url.toString(), {
         method: 'GET',

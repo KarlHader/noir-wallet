@@ -6,6 +6,7 @@ import {
   type BitcoinTransactionRpc
 } from './bitcoin-esplora-client'
 import { BitcoinRpcError } from './bitcoin-esplora-error'
+import { isNymRoutedRequest } from '@/core/nym/routing-state'
 
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 5 * 60 * 1_000
 const TRANSIENT_FAILURE_COOLDOWN_MS = 30 * 1_000
@@ -37,6 +38,7 @@ interface BitcoinEsploraFailoverDependencies {
 }
 
 interface EndpointState {
+  readonly baseUrl: string
   readonly client: BitcoinDiscoveryRpc & BitcoinTransactionRpc & BitcoinActivityHistoryRpc
   attested: boolean
   readonly attestations: Map<AbortSignal | undefined, Promise<void>>
@@ -173,6 +175,7 @@ function parseEndpoints(
     urls.add(baseUrl)
 
     return {
+      baseUrl,
       client,
       attested: false,
       attestations: new Map(),
@@ -287,6 +290,10 @@ export function createBitcoinEsploraFailoverClient(
         return result
       } catch (error) {
         if (!isRetryableEndpointFailure(error)) throw error
+        // A routed request that timed out waited on the mixnet, not on this endpoint, and the
+        // tunnel cannot withdraw it: cooling the endpoint down or asking the next one would
+        // only wait as long again.
+        if (error.code === 'timeout' && isNymRoutedRequest({ url: state.baseUrl })) throw error
         if (isRateLimited(error)) markRateLimited(state, error)
         else markTransientFailure(state)
         lastRetryableError = error

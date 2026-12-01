@@ -7,6 +7,7 @@ import {
 } from '@/config/rpc-endpoints'
 import type { Network } from '@/types'
 import { isValidMarginalFeeZats } from '@/config/fee'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 
 export interface RpcRegistryChain {
   id: string
@@ -116,7 +117,10 @@ export async function fetchRpcRegistry(
   fetchFunction: typeof fetch = fetch
 ): Promise<RpcRegistryDocument> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), RPC_REGISTRY_FETCH_TIMEOUT_MS)
+  const timer = setTimeout(
+    () => controller.abort(),
+    nymRequestTimeoutMs({ url: RPC_REGISTRY_URL, method: 'GET' }, RPC_REGISTRY_FETCH_TIMEOUT_MS)
+  )
   try {
     const response = await fetchFunction(RPC_REGISTRY_URL, {
       cache: 'no-store',
@@ -161,26 +165,27 @@ export async function probeRpcEndpoint(
   fetchFunction: typeof fetch = fetch,
   timeoutMs = RPC_PROBE_TIMEOUT_MS
 ): Promise<number> {
+  const url = `${endpoint.url}/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock`
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(
+    () => controller.abort(),
+    nymRequestTimeoutMs({ url, method: 'POST' }, timeoutMs)
+  )
   const startedAt = performance.now()
   try {
-    const response = await fetchFunction(
-      `${endpoint.url}/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLatestBlock`,
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/grpc-web+proto',
-          'x-grpc-web': '1'
-        },
-        body: new Uint8Array(5),
-        cache: 'no-store',
-        credentials: 'omit',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer',
-        signal: controller.signal
-      }
-    )
+    const response = await fetchFunction(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/grpc-web+proto',
+        'x-grpc-web': '1'
+      },
+      body: new Uint8Array(5),
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      signal: controller.signal
+    })
     if (response.status !== 200) throw new Error(`RPC probe returned HTTP ${response.status}`)
     const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
     if (!/^application\/grpc-web(?:\+proto)?(?:;|$)/.test(contentType)) {
@@ -305,29 +310,29 @@ async function fetchGrpcWebData(
   signal?: AbortSignal
 ): Promise<Uint8Array[]> {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('RPC request timed out')
+  const url = `${rpcUrl.replace(/\/+$/, '')}/cash.z.wallet.sdk.rpc.CompactTxStreamer/${method}`
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(
+    () => controller.abort(),
+    nymRequestTimeoutMs({ url, method: 'POST' }, timeoutMs)
+  )
   const abort = () => controller.abort()
   signal?.addEventListener('abort', abort, { once: true })
   try {
     if (signal?.aborted) controller.abort()
-    const baseUrl = rpcUrl.replace(/\/+$/, '')
-    const response = await fetchFunction(
-      `${baseUrl}/cash.z.wallet.sdk.rpc.CompactTxStreamer/${method}`,
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/grpc-web+proto',
-          'x-grpc-web': '1'
-        },
-        body: new Uint8Array(body),
-        cache: 'no-store',
-        credentials: 'omit',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer',
-        signal: controller.signal
-      }
-    )
+    const response = await fetchFunction(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/grpc-web+proto',
+        'x-grpc-web': '1'
+      },
+      body: new Uint8Array(body),
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      signal: controller.signal
+    })
     if (response.status !== 200) {
       throw new Error(`RPC ${method} returned HTTP ${response.status}`)
     }

@@ -1,3 +1,4 @@
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import { DedupPromise } from '@/lib/async-utils'
 
@@ -157,10 +158,14 @@ export class FourMemeMarketClient {
   }
 
   private async readJson(path: string, maximumBytes: number): Promise<unknown> {
+    const url = new URL(path, ORIGIN)
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+    const timeout = setTimeout(
+      () => controller.abort(),
+      nymRequestTimeoutMs({ url: url.toString(), method: 'GET' }, REQUEST_TIMEOUT_MS)
+    )
     try {
-      const response = await this.fetcher(new URL(path, ORIGIN), {
+      const response = await this.fetcher(url, {
         method: 'GET',
         headers: { Accept: 'application/json' },
         credentials: 'omit',

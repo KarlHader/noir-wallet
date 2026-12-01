@@ -9,6 +9,7 @@ import {
   createConfiguredBitcoinEsploraClient,
   resolveConfiguredBitcoinEsploraEndpoints
 } from '../../../../src/infrastructure/chains/bitcoin/index.ts'
+import { noteNymRouting, setNymRoutingPolicy } from '../../../../src/core/nym/routing-state.ts'
 
 const MAINNET = 'bip122:000000000019d6689c085ae165831e93'
 const MAINNET_GENESIS = '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f'
@@ -75,6 +76,27 @@ function createClient(transport, options = {}) {
       ...options.dependencies
     }
   )
+}
+
+/** Makes this context behave as if its router sent every request through the Nym tunnel. */
+function routeEverythingThroughNym(t) {
+  setNymRoutingPolicy(() => ({ route: 'nym', group: 'balancesAndHistory' }))
+  noteNymRouting({ enabled: true, routes: {}, groups: { balancesAndHistory: true } })
+  t.after(() => {
+    setNymRoutingPolicy(null)
+    noteNymRouting(null)
+  })
+}
+
+/** Rejects once the request is aborted, like a connection that never answers. */
+function neverAnswers(init) {
+  return new Promise((_, reject) => {
+    init.signal.addEventListener(
+      'abort',
+      () => reject(new DOMException('The operation was aborted', 'AbortError')),
+      { once: true }
+    )
+  })
 }
 
 async function captureError(promise) {
@@ -425,6 +447,45 @@ test.describe('Bitcoin Esplora failover', () => {
       'https://primary.example/api/blocks/tip/height',
       'https://fallback.example/api/block-height/0',
       'https://fallback.example/api/blocks/tip/height'
+    ])
+  })
+
+  test('waits out a request routed through Nym and neither fails over nor cools the endpoint down', async t => {
+    routeEverythingThroughNym(t)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let primaryAnswers = false
+    const transport = createTransport((url, init) => {
+      if (url.endsWith('/block-height/0')) return new Response(MAINNET_GENESIS)
+      if (url === 'https://primary.example/api/blocks/tip/height') {
+        return primaryAnswers ? new Response('900001') : neverAnswers(init)
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const client = createClient(transport, {
+      config: { timeoutMs: 10 },
+      dependencies: { delay: async () => {} }
+    })
+    // Only setTimeout is mocked, so this lets every pending promise step run.
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+
+    let settled = false
+    const failure = captureError(client.getTipHeight()).finally(() => {
+      settled = true
+    })
+    // The direct-connection timeout passes without ending the wait for the mixnet.
+    await settle()
+    t.mock.timers.tick(10_000)
+    await settle()
+    expect(settled).toBe(false)
+    t.mock.timers.tick(240_000)
+    expect(await failure).toMatchObject({ code: 'timeout' })
+
+    primaryAnswers = true
+    await expect(client.getTipHeight()).resolves.toBe(900001)
+    expect(transport.requests.map(request => request.url)).toEqual([
+      'https://primary.example/api/block-height/0',
+      'https://primary.example/api/blocks/tip/height',
+      'https://primary.example/api/blocks/tip/height'
     ])
   })
 

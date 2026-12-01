@@ -5,6 +5,7 @@ import {
   getActiveChainEndpointSettings
 } from '@/core/chains/chain-endpoint-settings'
 import type { AssetRegistryEntry } from '@/core/chains/registry'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import type { Network } from '@/types'
 import { getEvmRpcEndpointOptions } from '../managed-rpc-endpoints'
 import { createEvmRpcClient, EvmRpcError, type EvmContractRpc } from './evm-rpc-client'
@@ -12,6 +13,8 @@ import { createEvmRpcClient, EvmRpcError, type EvmContractRpc } from './evm-rpc-
 const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11'
 const BATCH_SIZE = 50
 const PREFERRED_BALANCE_TIMEOUT_MS = 2_500
+/** The endpoint behind each preferred client, which sizes the wait for it. */
+const preferredRpcUrls = new WeakMap<EvmContractRpc, string>()
 
 export function resolvePreferredEvmPortfolioRpc(
   network: Network,
@@ -31,7 +34,10 @@ export function resolvePreferredEvmPortfolioRpc(
       url.hostname.endsWith('.deltarpc.com')
     )
   })
-  return endpoint ? createEvmRpcClient({ chainId, rpcUrl: endpoint.url }) : undefined
+  if (!endpoint) return undefined
+  const rpc = createEvmRpcClient({ chainId, rpcUrl: endpoint.url })
+  preferredRpcUrls.set(rpc, endpoint.url)
+  return rpc
 }
 
 export async function readPreferredEvmPortfolioBalances(
@@ -41,7 +47,12 @@ export async function readPreferredEvmPortfolioBalances(
   signal?: AbortSignal
 ): Promise<ReadonlyMap<string, ReadonlyMap<string, string>>> {
   const balances = new Map<string, Map<string, string>>()
-  const deadline = AbortSignal.timeout(PREFERRED_BALANCE_TIMEOUT_MS)
+  const rpcUrl = preferredRpcUrls.get(rpc)
+  const deadline = AbortSignal.timeout(
+    rpcUrl
+      ? nymRequestTimeoutMs({ url: rpcUrl, method: 'POST' }, PREFERRED_BALANCE_TIMEOUT_MS)
+      : PREFERRED_BALANCE_TIMEOUT_MS
+  )
   const preferredSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
   const throwIfCancelled = () => {
     if (signal?.aborted) throw new EvmRpcError('cancelled', 'EVM balance read was cancelled')

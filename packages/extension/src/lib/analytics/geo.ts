@@ -1,4 +1,5 @@
 import { ANALYTICS_COUNTRY_ENDPOINT, GA_CONFIG } from '../../config/analytics'
+import { nymRequestTimeoutMs } from '../../core/nym/routing-state'
 import { isGoogleAnalyticsEnabled } from './preferences'
 
 const COUNTRY_CACHE_MS = 45 * 60 * 1000
@@ -65,10 +66,16 @@ export async function getAnalyticsCountry(): Promise<string | undefined> {
           return response.text()
         })(),
         new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => {
-            abortController.abort()
-            reject(new Error('Analytics country lookup timed out'))
-          }, COUNTRY_TIMEOUT_MS)
+          timeout = setTimeout(
+            () => {
+              abortController.abort()
+              reject(new Error('Analytics country lookup timed out'))
+            },
+            nymRequestTimeoutMs(
+              { url: ANALYTICS_COUNTRY_ENDPOINT, method: 'GET' },
+              COUNTRY_TIMEOUT_MS
+            )
+          )
         })
       ])
       if (trace.length > 4096) throw new Error('Analytics country response is too large')

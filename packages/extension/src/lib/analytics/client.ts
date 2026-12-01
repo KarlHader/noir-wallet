@@ -1,5 +1,6 @@
 /** Durable, bounded collector outbox owned by the background service worker. */
 import { CUSTOM_ANALYTICS_CONFIG } from '../../config/analytics.ts'
+import { nymRequestTimeoutMs } from '../../core/nym/routing-state.ts'
 import { encryptAnalyticsPayload } from './crypto.ts'
 import {
   addAnalyticsOutboxEntry,
@@ -166,10 +167,16 @@ export async function flushAnalyticsOutbox(): Promise<void> {
         CUSTOM_ANALYTICS_CONFIG.cryptoPassword
       )
       if (abortController.signal.aborted) return
-      timeout = setTimeout(() => {
-        timedOut = true
-        abortController.abort()
-      }, FETCH_TIMEOUT_MS)
+      timeout = setTimeout(
+        () => {
+          timedOut = true
+          abortController.abort()
+        },
+        nymRequestTimeoutMs(
+          { url: CUSTOM_ANALYTICS_CONFIG.endpoint, method: 'POST' },
+          FETCH_TIMEOUT_MS
+        )
+      )
       const response = await fetch(CUSTOM_ANALYTICS_CONFIG.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

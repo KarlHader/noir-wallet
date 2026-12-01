@@ -1,4 +1,5 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { parseChainId } from '@/core/chains/registry'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import { logDevelopmentError } from '@/lib/development-console'
@@ -357,10 +358,13 @@ export function createEvmRpcClient(
     let timedOut = false
     const onExternalAbort = () => controller.abort()
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
-    const timeout = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, timeoutMs)
+    const timeout = setTimeout(
+      () => {
+        timedOut = true
+        controller.abort()
+      },
+      nymRequestTimeoutMs({ url: rpcUrl, method: 'POST' }, timeoutMs)
+    )
     requestId = requestId >= 2_147_483_647 ? 1 : requestId + 1
     const id = requestId
 

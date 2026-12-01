@@ -10,6 +10,7 @@ import {
   type IntentsAppFee
 } from '@/config/intents'
 import { parseNearAccountId } from '@/core/chains/near/identifiers'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { readRheaDestinationHash } from '@/core/services/rhea-swap/rhea-order-status'
 import {
   createOneClickOrder,
@@ -501,7 +502,17 @@ async function requestJson(
   accessToken?: string
 ): Promise<unknown> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const timer = setTimeout(
+    () => controller.abort(),
+    nymRequestTimeoutMs(
+      {
+        url,
+        method: init.method ?? 'GET',
+        bodyText: typeof init.body === 'string' ? init.body : null
+      },
+      REQUEST_TIMEOUT_MS
+    )
+  )
   const signal = init.signal
   const onAbort = () => controller.abort()
   signal?.addEventListener('abort', onAbort, { once: true })

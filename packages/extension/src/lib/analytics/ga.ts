@@ -6,6 +6,7 @@
 declare const __APP_VERSION__: string
 
 import { GA_CONFIG } from '@/config/analytics'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { DedupPromise } from '@/lib/async-utils'
 import { sanitizeAnalyticsMetadata } from './payload'
 import { getAnalyticsCountry, stopAnalyticsCountryLookup } from './geo'
@@ -214,16 +215,17 @@ export async function sendGaEvent(
     abortController = new AbortController()
     activeRequests.add(abortController)
     const requestController = abortController
-    timeout = setTimeout(() => requestController.abort(), GA_FETCH_TIMEOUT_MS)
-    await fetch(
-      `${GA_CONFIG.endpoint}?measurement_id=${GA_CONFIG.measurementId}&api_secret=${GA_CONFIG.apiSecret}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: abortController.signal
-      }
+    const url = `${GA_CONFIG.endpoint}?measurement_id=${GA_CONFIG.measurementId}&api_secret=${GA_CONFIG.apiSecret}`
+    timeout = setTimeout(
+      () => requestController.abort(),
+      nymRequestTimeoutMs({ url, method: 'POST' }, GA_FETCH_TIMEOUT_MS)
     )
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: abortController.signal
+    })
   } catch {
     // Silently ignore analytics errors
   } finally {

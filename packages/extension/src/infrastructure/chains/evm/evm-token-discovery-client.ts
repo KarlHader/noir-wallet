@@ -2,6 +2,7 @@ import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
 import type { ChainRegistry } from '@/core/chains/registry'
 import { parseAssetDisplayMetadata } from '@/core/chains/registry'
 import { normalizeUserEvmAssetIdentity } from '@/core/chains/user-assets'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 
 const MAXIMUM_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAXIMUM_DISCOVERED_TOKEN_COUNT = 512
@@ -71,7 +72,10 @@ export class EvmTokenDiscoveryClient implements EvmTokenDiscoverySource {
     const controller = new AbortController()
     const abort = () => controller.abort(signal?.reason)
     signal?.addEventListener('abort', abort, { once: true })
-    const timeout = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS)
+    const timeout = setTimeout(
+      () => controller.abort(),
+      nymRequestTimeoutMs({ url: url.toString(), method: 'GET' }, DEFAULT_REQUEST_TIMEOUT_MS)
+    )
     try {
       const response = await this.fetcher(url, {
         headers: { Accept: 'application/json' },

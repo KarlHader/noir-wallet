@@ -9,6 +9,7 @@ import {
 import { DEFAULT_ZERO_INDEXER_REGISTRY, ZERO_INDEXER_REGISTRY_URL } from '@/config/zero-indexer'
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import { nymRoutedCategories } from '@/core/nym/private-broadcast-protocol'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { readNymRouting } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { DedupPromise, SerialTaskQueue } from '@/lib/async-utils'
 import {
@@ -75,7 +76,10 @@ async function readRegistry(): Promise<ZeroIndexerRegistryDocument> {
 
 async function fetchRegistry(): Promise<ZeroIndexerRegistryDocument> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REGISTRY_TIMEOUT_MS)
+  const timer = setTimeout(
+    () => controller.abort(),
+    nymRequestTimeoutMs({ url: ZERO_INDEXER_REGISTRY_URL, method: 'GET' }, REGISTRY_TIMEOUT_MS)
+  )
   try {
     const response = await fetch(ZERO_INDEXER_REGISTRY_URL, {
       cache: 'no-store',

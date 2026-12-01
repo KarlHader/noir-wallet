@@ -2,6 +2,7 @@ import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
 import Big from 'big.js'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import { parseAssetId } from '@/core/chains/registry'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import {
   MAXIMUM_ASSET_PRICE_ITEMS,
   createMarketAssetId,
@@ -364,9 +365,13 @@ export class DexScreenerMarketChangeService {
 
   private async fetchPool(pool: TrustedDexScreenerPool): Promise<PoolOutcome> {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs)
+    let timeout: ReturnType<typeof setTimeout> | undefined
     try {
       const url = `${DEX_SCREENER_PAIR_URL}/${encodeURIComponent(pool.chainId)}/${encodeURIComponent(pool.pairAddress)}`
+      timeout = setTimeout(
+        () => controller.abort(),
+        nymRequestTimeoutMs({ url, method: 'GET' }, this.options.timeoutMs)
+      )
       const response = await this.options.fetch(url, {
         method: 'GET',
         cache: 'no-store',

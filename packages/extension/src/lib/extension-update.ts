@@ -2,7 +2,7 @@ export const EXTENSION_UPDATE_STORAGE_KEY = 'extension_update_notice'
 export const PRODUCT_RELEASE_NOTES_URL = 'https://www.zknoir.com/changelog.json'
 
 const RELEASE_NOTES_SCHEMA_VERSION = 1
-const RELEASE_NOTES_TIMEOUT_MS = 5_000
+export const RELEASE_NOTES_TIMEOUT_MS = 5_000
 const RELEASE_NOTES_MAX_BYTES = 64 * 1024
 const RELEASE_NOTES_MAX_CHANGES = 8
 const RELEASE_NOTES_TOP_LEVEL_KEYS = new Set(['schemaVersion', 'releases'])
@@ -165,9 +165,9 @@ export function shouldNotifyExtensionUpdate(
   return shouldNotify
 }
 
-async function fetchProductReleaseNotesManifest(): Promise<unknown> {
+async function fetchProductReleaseNotesManifest(timeoutMs: number): Promise<unknown> {
   const controller = new AbortController()
-  const timeout = globalThis.setTimeout(() => controller.abort(), RELEASE_NOTES_TIMEOUT_MS)
+  const timeout = globalThis.setTimeout(() => controller.abort(), timeoutMs)
 
   try {
     const response = await fetch(PRODUCT_RELEASE_NOTES_URL, {
@@ -197,9 +197,10 @@ async function fetchProductReleaseNotesManifest(): Promise<unknown> {
 
 export async function fetchShouldNotifyExtensionUpdate(
   currentVersion: string,
-  availableVersion: string
+  availableVersion: string,
+  timeoutMs = RELEASE_NOTES_TIMEOUT_MS
 ): Promise<boolean> {
-  const manifest = await fetchProductReleaseNotesManifest()
+  const manifest = await fetchProductReleaseNotesManifest(timeoutMs)
   return shouldNotifyExtensionUpdate(manifest, currentVersion, availableVersion)
 }
 

@@ -2,6 +2,7 @@ import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
 import { getEvmAnkrHistoryBlockchain } from '@/config/networks'
 import type { ActivityItem, ActivityScope } from '@/core/activity'
 import { parseAssetId } from '@/core/chains/registry'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import {
   mapEvmIndexedActivity,
@@ -217,15 +218,22 @@ export function createEvmAnkrHistoryClient(
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) controller.abort()
-    const timer = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, DEFAULT_REQUEST_TIMEOUT_MS)
+    const requestBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+    const timer = setTimeout(
+      () => {
+        timedOut = true
+        controller.abort()
+      },
+      nymRequestTimeoutMs(
+        { url: origin, method: 'POST', bodyText: requestBody },
+        DEFAULT_REQUEST_TIMEOUT_MS
+      )
+    )
     try {
       const response = await fetchImplementation(origin, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        body: requestBody,
         cache: 'no-store',
         credentials: 'omit',
         redirect: 'error',
