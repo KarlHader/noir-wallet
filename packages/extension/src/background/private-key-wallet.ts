@@ -1,5 +1,6 @@
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import { parseChainId } from '@/core/chains/registry'
+import { normalizeImportedNearPrivateKey } from '@/core/keyring/application/private-key-import-detection'
 import { SecureStorage } from '@/core/wallet/secure-storage'
 import { credentialLifecycle } from './credential-lifecycle'
 import { credentialSession } from './credential-session'
@@ -35,6 +36,16 @@ function validateBoundedString(value: string, maximum: number, label: string): s
   return value
 }
 
+function privateKeyForEngine(
+  privateKey: string,
+  chainFamily: ImportPrivateKeyWalletInput['chainFamily']
+): string {
+  return normalizeImportedNearPrivateKey(
+    validateBoundedString(privateKey, 512, 'private key'),
+    chainFamily
+  )
+}
+
 function validatePassword(value: string): string {
   if (
     typeof value !== 'string' ||
@@ -52,7 +63,7 @@ export async function importPrivateKeyWallet(input: ImportPrivateKeyWalletInput)
   }
   const password = await credentialSession.getProvisioningPassword()
   const result = await credentialLifecycle.provisionPrivateKey({
-    privateKey: validateBoundedString(input.privateKey, 512, 'private key'),
+    privateKey: privateKeyForEngine(input.privateKey, input.chainFamily),
     chainFamily: input.chainFamily,
     displayName: validateBoundedString(input.displayName, 128, 'Wallet name'),
     password,
@@ -70,7 +81,7 @@ export async function previewPrivateKeyWallet(input: PreviewPrivateKeyWalletInpu
   }
   const password = await credentialSession.getProvisioningPassword()
   return credentialLifecycle.previewPrivateKey({
-    privateKey: validateBoundedString(input.privateKey, 512, 'private key'),
+    privateKey: privateKeyForEngine(input.privateKey, input.chainFamily),
     chainFamily: input.chainFamily,
     password,
     network: DEFAULT_NETWORK

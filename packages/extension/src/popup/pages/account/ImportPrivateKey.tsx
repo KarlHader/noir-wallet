@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { useNavigate } from '../../provider/Router'
 import {
   detectPrivateKeyImport,
+  selectPrivateKeyImportDetection,
   type PrivateKeyImportChainFamily
 } from '@/core/keyring/application/private-key-import-detection'
 import { privateKeyImportFamilyOptions } from '@/popup/services/private-key-import-options'
@@ -62,10 +63,10 @@ export function ImportPrivateKey() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const detection = useMemo(() => {
-    const detected = detectPrivateKeyImport(privateKey)
-    return detected && AVAILABLE_FAMILY_SET.has(detected.chainFamily) ? detected : null
-  }, [privateKey])
+  const detection = useMemo(
+    () => selectPrivateKeyImportDetection(detectPrivateKeyImport(privateKey), AVAILABLE_FAMILIES),
+    [privateKey]
+  )
   const chainFamily = familyOverride ?? detection?.chainFamily ?? null
   const presentation = chainFamily ? FAMILY_PRESENTATION[chainFamily] : null
 
@@ -232,7 +233,9 @@ export function ImportPrivateKey() {
             </div>
             {detection?.ambiguous && !familyOverride && (
               <p className="mt-3 text-xs leading-4 text-muted">
-                A 32-byte hex key can be used by multiple networks. Noir Wallet defaults it to EVM.
+                {detection.format === 'solana-base58'
+                  ? 'This Base58 private key can also belong to NEAR. Confirm the network before importing.'
+                  : 'A 32-byte hex key can be used by multiple networks. Noir Wallet defaults it to EVM.'}
               </p>
             )}
             {showFamilyPicker && (
