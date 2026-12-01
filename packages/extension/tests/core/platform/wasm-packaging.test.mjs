@@ -229,8 +229,8 @@ test.describe('WASM package integrity', () => {
     ).resolves.toMatchObject({
       schemaVersion: 2,
       engine: 'multichain',
-      abiVersion: 'wallet-engine-7a6dfb7-v1',
-      sourceCommit: '7a6dfb7e0ed44bf632d3610e75b2c64f4d71143d'
+      abiVersion: 'wallet-engine-197c7c2-v1',
+      sourceCommit: '197c7c25c81bec4fdee3c62d362f285648b9a075'
     })
   })
 
@@ -283,7 +283,7 @@ test.describe('WASM package integrity', () => {
     expect(migrationWorker).toContain('await initZcash({ module_or_path: zcashWasmBytes })')
     expect(buildGate).toContain("engine: 'zcash'")
     expect(buildGate).toContain("engine: 'multichain'")
-    expect(buildGate).toContain("sourceCommit: '7a6dfb7e0ed44bf632d3610e75b2c64f4d71143d'")
+    expect(buildGate).toContain("sourceCommit: '197c7c25c81bec4fdee3c62d362f285648b9a075'")
     expect(buildGate).toContain('verifyWasmPackageIntegrity(directory, manifest)')
   })
 
