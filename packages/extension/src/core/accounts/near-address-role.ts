@@ -49,3 +49,56 @@ export function isCurrentAccountNearIncognitoAddress(
 ): boolean {
   return resolveNearAddressRole(address, account) === 'incognito'
 }
+
+export type NearDirectoryAddressRole = 'public' | 'incognito' | 'external'
+
+/** Local account directory entry. Chain identity may be nested or flat. */
+export interface NearDirectoryAccount {
+  readonly networks: readonly {
+    readonly chain?: { readonly id: string }
+    readonly chainId?: string
+    readonly addresses: readonly { readonly value: string }[]
+    readonly privateExecutionAddress?: string
+  }[]
+}
+
+/**
+ * Classifies an address from every local NEAR account on one chain.
+ * A PEA match wins over a Main account ID. This does not change the
+ * sender-local identity used by resolveNearAddressRole.
+ */
+export function resolveNearDirectoryAddressRole(
+  address: string,
+  chainId: string,
+  accounts: readonly NearDirectoryAccount[] = []
+): NearDirectoryAddressRole {
+  const recipient = canonicalNearAccountId(address)
+  if (recipient === null) return 'external'
+  const networks = accounts.flatMap(account =>
+    account.networks.filter(network => (network.chain?.id ?? network.chainId) === chainId)
+  )
+  if (networks.some(network => implicitAccountId(network.privateExecutionAddress) === recipient)) {
+    return 'incognito'
+  }
+  return networks.some(network =>
+    network.addresses.some(candidate => canonicalNearAccountId(candidate.value) === recipient)
+  )
+    ? 'public'
+    : 'external'
+}
+
+/** Canonical PEA account IDs stored for one NEAR chain. */
+export function collectNearDirectoryIncognitoAccountIds(
+  chainId: string,
+  accounts: readonly NearDirectoryAccount[] = []
+): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const account of accounts) {
+    for (const network of account.networks) {
+      if ((network.chain?.id ?? network.chainId) !== chainId) continue
+      const pea = implicitAccountId(network.privateExecutionAddress)
+      if (pea !== null) ids.add(pea)
+    }
+  }
+  return ids
+}

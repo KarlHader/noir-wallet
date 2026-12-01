@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+  collectNearDirectoryIncognitoAccountIds,
   isCurrentAccountNearIncognitoAddress,
-  resolveNearAddressRole
+  resolveNearAddressRole,
+  resolveNearDirectoryAddressRole
 } from '../../../src/core/accounts/near-address-role.ts'
 
 const main = 'alice.near'
@@ -75,6 +77,60 @@ describe('NEAR address roles', () => {
         peaImplicitAccountId: pea
       }),
       false
+    )
+  })
+
+  it('classifies every local account on the selected NEAR chain', () => {
+    const chainId = 'near:mainnet'
+    const accounts = [
+      {
+        networks: [
+          {
+            chain: { id: chainId },
+            addresses: [{ value: main }],
+            privateExecutionAddress: pea
+          },
+          {
+            chainId: 'near:testnet',
+            addresses: [{ value: 'alice.testnet' }],
+            privateExecutionAddress: otherPea
+          }
+        ]
+      },
+      {
+        networks: [
+          {
+            chainId,
+            addresses: [{ value: implicitMain }],
+            privateExecutionAddress: otherPea
+          }
+        ]
+      },
+      {
+        networks: [
+          {
+            chainId,
+            addresses: [{ value: otherPea }]
+          }
+        ]
+      }
+    ]
+
+    assert.equal(resolveNearDirectoryAddressRole(pea, chainId, accounts), 'incognito')
+    assert.equal(resolveNearDirectoryAddressRole(otherPea, chainId, accounts), 'incognito')
+    assert.equal(resolveNearDirectoryAddressRole(main, chainId, accounts), 'public')
+    assert.equal(resolveNearDirectoryAddressRole(implicitMain, chainId, accounts), 'public')
+    assert.equal(resolveNearDirectoryAddressRole(external, chainId, accounts), 'external')
+    assert.equal(resolveNearDirectoryAddressRole(pea.toUpperCase(), chainId, accounts), 'external')
+    assert.equal(resolveNearDirectoryAddressRole(otherPea, 'near:testnet', accounts), 'incognito')
+    assert.equal(resolveNearDirectoryAddressRole(main, 'near:testnet', accounts), 'external')
+    assert.deepEqual(
+      [...collectNearDirectoryIncognitoAccountIds(chainId, accounts)].sort(),
+      [otherPea, pea].sort()
+    )
+    assert.equal(
+      resolveNearAddressRole(otherPea, { mainAccountId: main, peaImplicitAccountId: pea }),
+      'external'
     )
   })
 })

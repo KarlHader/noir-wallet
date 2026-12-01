@@ -396,4 +396,63 @@ describe('NEAR send and receive page decisions', () => {
     assert.equal(decision.action, 'stopped')
     assert.notEqual(decision.action, 'public')
   })
+
+  it('blocks a public send to another local incognito account and keeps an external implicit account public', () => {
+    const resolved = account()
+    assert.ok(resolved)
+    const otherPea = 'ee'.repeat(32)
+    const externalImplicit = 'aa'.repeat(32)
+    assert.equal(
+      guardNearPublicPrepare({
+        recipient: otherPea,
+        amountRaw,
+        chainId: 'near:mainnet',
+        assetId: 'near:mainnet/slip44:397',
+        accountStatus: 'ready',
+        account: resolved,
+        now,
+        localIncognito: true
+      }),
+      NEAR_PRIVATE_SEND_TOGGLE_MESSAGE
+    )
+    assert.equal(
+      guardNearPublicPrepare({
+        recipient: otherPea,
+        amountRaw,
+        chainId: 'near:testnet',
+        assetId: 'near:mainnet/slip44:397',
+        accountStatus: 'ready',
+        account: resolved,
+        now,
+        localIncognito: true
+      }),
+      'Private NEAR sends are available on NEAR mainnet.'
+    )
+    assert.equal(
+      guardNearPublicPrepare({
+        recipient: otherPea,
+        amountRaw,
+        chainId: 'near:mainnet',
+        assetId: 'near:mainnet/nep141:token.near',
+        accountStatus: 'ready',
+        account: resolved,
+        now,
+        localIncognito: true
+      }),
+      'Private NEAR sends use wNEAR.'
+    )
+    assert.equal(
+      guardNearPublicPrepare({
+        recipient: externalImplicit,
+        amountRaw,
+        chainId: 'near:mainnet',
+        assetId: 'near:mainnet/slip44:397',
+        accountStatus: 'ready',
+        account: resolved,
+        now,
+        localIncognito: false
+      }),
+      null
+    )
+  })
 })

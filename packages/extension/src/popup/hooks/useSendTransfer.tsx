@@ -69,6 +69,11 @@ export interface SendTransferConfig<R extends TransferReview, S extends Transfer
   readonly onDraftChange?: (draft: { readonly recipient: string; readonly amount: string }) => void
   readonly onSelectAsset?: (draft: { readonly recipient: string; readonly amount: string }) => void
   readonly privacy?: { readonly checked: boolean; readonly onChange: () => void }
+  readonly recipientSelection?: {
+    readonly sendingAddress?: string
+    readonly disablePrivateExecutionAddresses?: boolean
+    readonly recipientExecutionMode?: 'main' | 'private'
+  }
 }
 
 export function useSendTransfer<R extends TransferReview, S extends TransferSubmission>(
@@ -177,6 +182,11 @@ export function useSendTransfer<R extends TransferReview, S extends TransferSubm
       body: resolve => (
         <RecipientSelector
           chainId={chain.chain.id}
+          sendingAddress={config.recipientSelection?.sendingAddress}
+          disablePrivateExecutionAddresses={
+            config.recipientSelection?.disablePrivateExecutionAddresses
+          }
+          recipientExecutionMode={config.recipientSelection?.recipientExecutionMode}
           onSelect={(address, name) => {
             setMaxSelected(false)
             if (maxSelected) setAmount('')

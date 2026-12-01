@@ -210,6 +210,11 @@ function NearSendBranch({
         reviewSender: value => value.review.summary.fields.signerId,
         prepareError: getNearSendPrepareError,
         approvalError: getNearSendApprovalError,
+        recipientSelection: {
+          sendingAddress: accountState.account?.mainAccountId,
+          disablePrivateExecutionAddresses: true,
+          recipientExecutionMode: 'main'
+        },
         blockPublicPrepare: ({ recipient, amountRaw }) =>
           guardNearPublicPrepare({
             recipient,
@@ -218,7 +223,8 @@ function NearSendBranch({
             assetId,
             accountStatus: accountState.status,
             account: accountState.account,
-            now: Date.now()
+            now: Date.now(),
+            localIncognito: accountState.localIncognitoAccountIds.has(recipient)
           }),
         privacy: mainnetPrivateAsset
           ? { checked: false, onChange: () => setSendPrivately(true) }

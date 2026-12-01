@@ -218,6 +218,9 @@ const IMPLICIT_NEAR_ACCOUNT = /^[0-9a-f]{64}$/
 /**
  * Public preparation must not run while a private route is required.
  * A 64-hex recipient stays blocked until this account's PEA is known.
+ * localIncognito covers another local account's PEA, which this account's
+ * own role treats as external. The private route description supplies the
+ * same mainnet and asset failures used for this account's PEA.
  */
 export function guardNearPublicPrepare(input: {
   readonly recipient: string
@@ -227,6 +230,7 @@ export function guardNearPublicPrepare(input: {
   readonly accountStatus: 'loading' | 'ready' | 'error'
   readonly account: NearPrivateSendAccount | null
   readonly now: number
+  readonly localIncognito?: boolean
 }): string | null {
   const implicit = IMPLICIT_NEAR_ACCOUNT.test(input.recipient)
   if (input.accountStatus === 'loading') return implicit ? 'Loading account...' : null
@@ -244,6 +248,10 @@ export function guardNearPublicPrepare(input: {
   })
   if (route === null) return 'The private transfer could not be prepared.'
   const decision = decideNearSendPage({ sendPrivately: false, source: 'main', route })
+  if (decision.action === 'public' && input.localIncognito) {
+    const described = describeNearPrivateSendRoute(route)
+    return described.ok ? NEAR_PRIVATE_SEND_TOGGLE_MESSAGE : described.message
+  }
   if (decision.action === 'public') return null
   return decision.action === 'stopped'
     ? decision.message

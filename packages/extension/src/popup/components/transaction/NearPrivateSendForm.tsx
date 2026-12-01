@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatSortAddress } from '@/lib/format'
 import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
+import { collectNearDirectoryIncognitoAccountIds } from '@/core/accounts/near-address-role'
 import { parseNearAccountId } from '@/core/chains/near'
 import type { PortfolioAssetView, PortfolioChainView } from '@/core/portfolio'
 import { postExactNearIntentsQuote } from '@/core/services/intents-api'
@@ -39,23 +40,38 @@ import { useWalletStore } from '@/store/wallet-store'
 
 const PRIVATE_PREPARE_ERROR = 'The private transfer could not be prepared.'
 const RAW_AMOUNT = /^(?:0|[1-9][0-9]*)$/
+const EMPTY_INCOGNITO_ACCOUNT_IDS: ReadonlySet<string> = new Set()
 
 export function useNearSendAccount(chainId: string): {
   readonly status: 'loading' | 'ready' | 'error'
   readonly account: NearPrivateSendAccount | null
+  readonly localIncognitoAccountIds: ReadonlySet<string>
 } {
   const walletId = useWalletStore(state => state.currentWalletId)
   const accountId = useWalletStore(state => state.currentAccountId)
   const [state, setState] = useState<{
     status: 'loading' | 'ready' | 'error'
     account: NearPrivateSendAccount | null
-  }>({ status: 'loading', account: null })
+    localIncognitoAccountIds: ReadonlySet<string>
+  }>({
+    status: 'loading',
+    account: null,
+    localIncognitoAccountIds: EMPTY_INCOGNITO_ACCOUNT_IDS
+  })
 
   useEffect(() => {
     let cancelled = false
-    setState({ status: 'loading', account: null })
+    setState({
+      status: 'loading',
+      account: null,
+      localIncognitoAccountIds: EMPTY_INCOGNITO_ACCOUNT_IDS
+    })
     if (!walletId || !accountId) {
-      setState({ status: 'error', account: null })
+      setState({
+        status: 'error',
+        account: null,
+        localIncognitoAccountIds: EMPTY_INCOGNITO_ACCOUNT_IDS
+      })
       return () => {
         cancelled = true
       }
@@ -64,7 +80,8 @@ export function useNearSendAccount(chainId: string): {
       .getCatalog()
       .then(catalog => {
         if (cancelled) return
-        const entry = catalog?.accounts.find(
+        const accounts = catalog?.accounts ?? []
+        const entry = accounts.find(
           candidate => candidate.walletId === walletId && candidate.accountId === accountId
         )
         const network = entry?.networks.find(
@@ -81,10 +98,20 @@ export function useNearSendAccount(chainId: string): {
                 persistedPeaAccountId: network.privateExecutionAddress
               })
             : null
-        setState(account ? { status: 'ready', account } : { status: 'error', account: null })
+        setState({
+          status: account ? 'ready' : 'error',
+          account,
+          localIncognitoAccountIds: collectNearDirectoryIncognitoAccountIds(chainId, accounts)
+        })
       })
       .catch(() => {
-        if (!cancelled) setState({ status: 'error', account: null })
+        if (!cancelled) {
+          setState({
+            status: 'error',
+            account: null,
+            localIncognitoAccountIds: EMPTY_INCOGNITO_ACCOUNT_IDS
+          })
+        }
       })
     return () => {
       cancelled = true
@@ -189,6 +216,10 @@ export function NearPrivateSendForm({
       : 'alice.near or implicit account'
   const canSelectNetwork = Boolean(onSelectDestinationNetwork && destinationNetworks.length > 1)
 
+  const sendingAddress =
+    (source === 'incognito'
+      ? accountState.account?.peaImplicitAccountId
+      : accountState.account?.mainAccountId) || undefined
   const selectRecipient = async () => {
     await openModal<string | undefined>({
       title: 'Select Recipient',
@@ -198,6 +229,7 @@ export function NearPrivateSendForm({
       body: resolve => (
         <RecipientSelector
           chainId={chain.chain.id}
+          sendingAddress={sendingAddress}
           onSelect={(address, name) => {
             setRecipient(address)
             setSelectedName(name ?? null)
