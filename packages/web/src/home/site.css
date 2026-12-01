@@ -1753,9 +1753,44 @@
   outline-offset: 2px;
   border-radius: 4px;
 }
+.foot-links {
+  position: relative;
+  margin-top: 18px;
+}
+.foot-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 2px;
+  font-size: 15px;
+  font-weight: 400;
+  color: #d9d9d9;
+  text-decoration: none;
+  transition: color 0.15s;
+}
+.foot-links a:hover {
+  color: var(--mint);
+}
+.foot-links a:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* The latest version, in the Doto digits the site uses for figures */
+.foot-ver {
+  padding: 3px 8px;
+  border: 1px solid rgb(61 255 190 / 0.4);
+  border-radius: 999px;
+  background: rgb(61 255 190 / 0.06);
+  font:
+    700 12px/1 'Doto',
+    ui-monospace,
+    monospace;
+  color: var(--mint);
+}
 .foot-copy {
   position: relative;
-  margin-top: 16px;
+  margin-top: 14px;
   font-size: 16px;
   font-weight: 300;
   line-height: 1.2;
