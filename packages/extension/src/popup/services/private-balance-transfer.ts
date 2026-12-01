@@ -224,6 +224,12 @@ export function balanceTransferDomainLabel(domain: TransferDomain) {
   return domain === 'shield' ? 'Shield' : domain === 'private' ? 'Incognito' : 'Public'
 }
 
+export function incognitoAddressFamilyLabel(
+  family: string | undefined
+): 'near' | 'evm' | 'zcash' | undefined {
+  return family === 'near' || family === 'evm' || family === 'zcash' ? family : undefined
+}
+
 export function resolveBalanceTransferIntent(value: string | null | undefined) {
   return value === 'deposit' || value === 'withdraw' ? value : null
 }

@@ -6,6 +6,7 @@ import {
   buildNearPrivateDepositReviewPath,
   buildNearPrivateWithdrawReviewPath,
   buildPrivateDepositReviewPath,
+  incognitoAddressFamilyLabel,
   normalizePrivateBalanceTransferInput,
   resolveCrossChainPrivateWithdrawRoute,
   resolvePrivateBalanceTransferAmount,
@@ -46,6 +47,18 @@ import {
   selectShieldTransferAssetId,
   shieldTransferPreferenceKey
 } from '../../../src/popup/services/shield-transfer-preference.ts'
+
+test('keeps Incognito address family labels in lowercase chain family form', () => {
+  expect(incognitoAddressFamilyLabel('near')).toBe('near')
+  expect(incognitoAddressFamilyLabel('evm')).toBe('evm')
+  expect(incognitoAddressFamilyLabel('zcash')).toBe('zcash')
+  expect(incognitoAddressFamilyLabel('EVM')).toBeUndefined()
+  expect(incognitoAddressFamilyLabel('NEAR')).toBeUndefined()
+  expect(incognitoAddressFamilyLabel('Zcash')).toBeUndefined()
+  expect(incognitoAddressFamilyLabel('eip155')).toBeUndefined()
+  expect(incognitoAddressFamilyLabel('bitcoin')).toBeUndefined()
+  expect(incognitoAddressFamilyLabel(undefined)).toBeUndefined()
+})
 
 test('caps a NEAR Shield Send amount at the unreserved confidential balance', () => {
   const asset = {

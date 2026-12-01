@@ -150,6 +150,7 @@ import { resolveTransferMaximum } from '@/popup/services/transfer-maximum'
 import {
   balanceTransferDomainLabel as domainLabel,
   balanceTransferLabel,
+  incognitoAddressFamilyLabel,
   buildCrossChainPrivateWithdrawReviewPath,
   buildNearPrivateDepositReviewPath,
   buildNearPrivateWithdrawReviewPath,
@@ -243,6 +244,7 @@ function TransferBalanceOption({
   ariaLabel,
   icon,
   address,
+  addressFamily,
   balance,
   selected = false,
   disabled,
@@ -252,6 +254,7 @@ function TransferBalanceOption({
   ariaLabel?: string
   icon: ReactNode
   address?: string
+  addressFamily?: 'near' | 'evm' | 'zcash'
   balance?: string | null
   selected?: boolean
   disabled: boolean
@@ -278,10 +281,11 @@ function TransferBalanceOption({
         </span>
         {address !== undefined && (
           <span
-            className="mt-1 block truncate font-mono text-xs font-medium leading-4 text-muted"
-            title={address}
+            className="mt-1 flex min-w-0 items-baseline gap-1 font-mono text-xs font-medium leading-4 text-muted"
+            title={address || undefined}
           >
-            {address ? formatSortAddress(address) : '—'}
+            {address && addressFamily ? <span className="shrink-0">{addressFamily}</span> : null}
+            <span className="truncate">{address ? formatSortAddress(address) : '—'}</span>
           </span>
         )}
       </span>
@@ -2210,6 +2214,12 @@ function DepositWithdrawForm({
       item.chain.id === (receiveZec ? getZcashChainId(currentNetwork) : pickerAsset?.chain.chain.id)
   )
   const pickerValue = receiveEntry ? receiveSource : domainPicker === 'from' ? from : to
+  const fromAddressFamily =
+    domainPicker === 'from'
+      ? receiveZec || pickerNetwork?.chain.family === 'zcash'
+        ? 'zcash'
+        : incognitoAddressFamilyLabel(pickerNetwork?.chain.family)
+      : undefined
   const oppositeDomain = domainPicker === 'from' ? to : from
   const pickerBalance = (raw: string | null) =>
     pickerAsset && pickerIsActive && raw !== null
@@ -3610,6 +3620,7 @@ function DepositWithdrawForm({
                     ariaLabel={`Select ${domainLabel(domain)} account`}
                     icon={<ExecutionAccountIcon mode={domain === 'private' ? 'private' : 'main'} />}
                     address={address ?? ''}
+                    addressFamily={address ? fromAddressFamily : undefined}
                     balance={
                       nativeRaw !== null
                         ? `${formatTokenQuantity(nativeRaw)} ZEC`
@@ -3634,6 +3645,7 @@ function DepositWithdrawForm({
                 label={SHIELD_PROVIDERS['zcash-shield'].detailName}
                 icon={<ShieldProviderLogo provider="zcash-shield" size={18} />}
                 address={zcashReceiveAddress ?? ''}
+                addressFamily={zcashReceiveAddress ? fromAddressFamily : undefined}
                 balance={`${formatTokenQuantity(getFundingBalance(zcashBalance, 'shielded').available)} ZEC`}
                 selected={pickerIsActive && shieldedZecReceive}
                 disabled={!pickerIsActive}
