@@ -7,6 +7,8 @@ const PATHS = {
   download: <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />,
   external: <path d="M8 16 16 8M9.5 8H16v6.5" />,
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
+  // Lucide arrow-up: a new wallet release
+  update: <path d="M12 19V5M5 12l7-7 7 7" />,
   close: <path d="M6 6l12 12M18 6 6 18" />,
   check: <path d="M5 12.5 9.5 17 19 7.5" />,
   // Lucide message-circle: the support chat

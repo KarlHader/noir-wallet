@@ -64,7 +64,16 @@ export const FEEDBACK_REWARDS: SeoPage = {
   listed: false
 }
 
-export const SEO_PAGES: readonly SeoPage[] = [HOME, CAMPAIGN, FEEDBACK_REWARDS]
+export const CHANGELOG: SeoPage = {
+  path: '/changelog',
+  title: 'Changelog · Noir Wallet',
+  description:
+    'Every release of the Noir Wallet browser extension, newest first: what is new, better and fixed in each version.',
+  heading: 'What’s New in Noir Wallet',
+  listed: true
+}
+
+export const SEO_PAGES: readonly SeoPage[] = [HOME, CAMPAIGN, FEEDBACK_REWARDS, CHANGELOG]
 
 /** What a build needs to know about where it is served */
 export interface SeoBuild {

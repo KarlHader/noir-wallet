@@ -16,6 +16,7 @@ import { loadDemo } from './demoLoader'
 import { Icon } from './Icon'
 import { prefersReducedMotion, useInView } from './motion'
 import { TypeIn } from './TypeIn'
+import { useNewRelease } from './useNewRelease'
 
 /** Each chain is drawn in its own color (see .tone-* in site.css). */
 type Tone = 'eth' | 'zec' | 'arb' | 'bnb' | 'base'
@@ -401,6 +402,8 @@ export function Hero({ onTry }: { onTry: () => void }) {
   }, [reduced, visible])
 
   const warm = () => void loadDemo()
+  // For 24 hours after a wallet release, the pill carries an update mark (useNewRelease.ts)
+  const newRelease = useNewRelease(__LATEST_RELEASE__)
 
   return (
     <section className={`hero${shielded ? ' is-shield' : ''}`} aria-labelledby="hero-title">
@@ -480,6 +483,15 @@ export function Hero({ onTry }: { onTry: () => void }) {
               <span className="hero-phone-hint">
                 <Icon name="pointer" />
                 Try the extension
+                {newRelease ? (
+                  <span
+                    className="hero-phone-new"
+                    title={`Updated to v${__LATEST_RELEASE__.version}`}
+                  >
+                    <Icon name="update" />
+                    <span className="sr-only">, updated to v{__LATEST_RELEASE__.version}</span>
+                  </span>
+                ) : null}
               </span>
             </button>
           </div>
