@@ -299,6 +299,141 @@
   color: var(--mute);
 }
 
+/* ---------- Version index: every release a click away, the one being read marked. A sticky
+   column beside the timeline on wide screens; a sticky row of chips under the header on narrower
+   ones (Changelog.tsx sets --cl-head to the header's height). ---------- */
+.cl-index ol {
+  display: grid;
+  gap: 2px;
+}
+.cl-index a {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  border-left: 2px solid transparent;
+  color: var(--mute-2);
+  text-decoration: none;
+  transition:
+    color 0.15s,
+    border-color 0.15s,
+    background-color 0.15s;
+}
+.cl-index a:hover {
+  color: #fff;
+}
+.cl-index a[aria-current='location'] {
+  border-left-color: var(--mint);
+  background: rgb(61 255 190 / 0.06);
+  color: var(--mint);
+}
+.cl-index a:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: -2px;
+}
+.cl-index-v {
+  font:
+    700 14px/1.2 'Doto',
+    ui-monospace,
+    monospace;
+}
+.cl-index time {
+  flex: none;
+  font-size: 12px;
+  color: var(--mute);
+}
+.cl-index-title {
+  padding: 0 12px 10px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+.cl-index-major {
+  padding: 14px 12px 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #e4e4e4;
+}
+@media (min-width: 1100px) {
+  .cl-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 220px;
+    align-items: start;
+    gap: 0 64px;
+  }
+  .cl-lines {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .cl-index {
+    grid-column: 2;
+    grid-row: 1;
+    position: sticky;
+    top: calc(var(--cl-head, 80px) + 24px);
+    max-height: calc(100vh - var(--cl-head, 80px) - 48px);
+    overflow-y: auto;
+    padding: 18px 0;
+    border-left: 1px solid #1c1c23;
+    scrollbar-width: thin;
+  }
+}
+@media (max-width: 1099px) {
+  .cl-index {
+    position: sticky;
+    top: var(--cl-head, 64px);
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 calc(-1 * var(--gutter)) 8px;
+    padding: 10px var(--gutter);
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 1px solid #1c1c23;
+    background: rgba(0, 0, 0, 0.86);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+  .cl-index::-webkit-scrollbar {
+    display: none;
+  }
+  .cl-index-title,
+  .cl-index time {
+    display: none;
+  }
+  .cl-index-line,
+  .cl-index ol {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cl-index-major {
+    padding: 0 4px 0 8px;
+    font-size: 12px;
+    color: var(--mute);
+    white-space: nowrap;
+  }
+  .cl-index-line:first-of-type .cl-index-major {
+    padding-left: 0;
+  }
+  .cl-index a {
+    padding: 6px 11px;
+    border: 1px solid #2c2c34;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .cl-index a[aria-current='location'] {
+    border-color: rgb(61 255 190 / 0.5);
+  }
+  /* A release scrolled to stops under the header and the index row */
+  .cl-rel {
+    scroll-margin-top: calc(var(--cl-head, 64px) + 72px);
+  }
+}
+
 @media (max-width: 759px) {
   .cl-hero-grid {
     grid-template-columns: minmax(0, 1fr);

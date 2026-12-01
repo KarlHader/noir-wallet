@@ -2,13 +2,15 @@
  * /changelog: every release of the Noir Wallet extension, newest first, in the home page's look.
  * The notes are the ones the wallet shows after it updates, dated from CHANGELOG.md; the build reads
  * both (releases.ts, vite.config.ts), so a release reaches this page with the site's next deploy.
- * Older major versions show their newest releases and fold the rest behind a button.
+ * Older major versions show their newest releases and fold the rest behind a button. A version
+ * index (a column beside the timeline on wide screens, a row under the header on narrow ones) jumps
+ * to any release and marks the one being read.
  */
 import './changelog.css'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { CHANGELOG } from '../seo'
 import { Icon } from './Icon'
-import { useReveals, useSpotlight } from './motion'
+import { prefersReducedMotion, useReveals, useSpotlight } from './motion'
 import {
   formatReleaseDay,
   isMajorRelease,
@@ -27,19 +29,34 @@ const SHOWN_WHEN_FOLDED = 2
 const FULL_CHANGELOG_URL = `${__WALLET_REPOSITORY_URL__}/blob/main/CHANGELOG.md`
 
 const anchorOf = (version: string) => `v${version}`
+const SHORT_DAY = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  timeZone: 'UTC'
+})
+/** Narrow screens show the index as a row under the header (changelog.css) */
+const INDEX_ROW = '(max-width: 1099px)'
 
 /** The lines (by major version) that start folded: all but the newest */
 function foldable(line: ReleaseLine): boolean {
   return line !== LINES[0] && line.releases.length > SHOWN_WHEN_FOLDED
 }
 
-/** A link to a release (#v1.0.30) opens its folded line, so the page can scroll to it */
-function linesOpenedBy(hash: string): ReadonlySet<string> {
+function lineOf(version: string): ReleaseLine | undefined {
+  return LINES.find(line => line.releases.some(release => release.version === version))
+}
+
+/** The release a link points at (#v1.0.30), if it is one of ours */
+function versionOfHash(hash: string): string | null {
   const id = decodeURIComponent(hash.replace(/^#/, ''))
-  const line = LINES.find(
-    item => foldable(item) && item.releases.some(release => anchorOf(release.version) === id)
-  )
-  return new Set(line ? [line.major] : [])
+  return id.startsWith('v') && lineOf(id.slice(1)) ? id.slice(1) : null
+}
+
+/** Opens the folded line that holds `version`, if any */
+function withLineOf(version: string, open: ReadonlySet<string>): ReadonlySet<string> {
+  const line = lineOf(version)
+  if (!line || !foldable(line) || open.has(line.major)) return open
+  return new Set([...open, line.major])
 }
 
 function spanOf(line: ReleaseLine): string {
@@ -169,11 +186,81 @@ function Line({ line, open, onOpen }: { line: ReleaseLine; open: boolean; onOpen
   )
 }
 
+function VersionIndex({ active, onPick }: { active: string; onPick: (version: string) => void }) {
+  const navRef = useRef<HTMLElement>(null)
+
+  // The index scrolls on its own (a column, or a row): keep the marked version in sight there,
+  // without moving the page
+  useEffect(() => {
+    const nav = navRef.current
+    const link = nav?.querySelector<HTMLElement>('[aria-current="location"]')
+    if (!nav || !link) return
+    const frame = nav.getBoundingClientRect()
+    const box = link.getBoundingClientRect()
+    if (box.left < frame.left || box.right > frame.right) {
+      nav.scrollLeft += box.left - frame.left - (frame.width - box.width) / 2
+    }
+    if (box.top < frame.top || box.bottom > frame.bottom) {
+      nav.scrollTop += box.top - frame.top - (frame.height - box.height) / 2
+    }
+  }, [active])
+
+  const click = (event: MouseEvent<HTMLAnchorElement>, version: string) => {
+    // Let a new tab or window open the link as it is
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return
+    }
+    event.preventDefault()
+    onPick(version)
+  }
+
+  return (
+    <nav ref={navRef} className="cl-index" aria-label="Versions">
+      <p className="cl-index-title">Versions</p>
+      {LINES.map(line => (
+        <div key={line.major} className="cl-index-line">
+          <p className="cl-index-major">Version {line.major}</p>
+          <ol>
+            {line.releases.map(release => (
+              <li key={release.version}>
+                <a
+                  href={`#${anchorOf(release.version)}`}
+                  aria-current={release.version === active ? 'location' : undefined}
+                  onClick={event => click(event, release.version)}
+                >
+                  <span className="cl-index-v">v{release.version}</span>
+                  {release.date ? (
+                    <time dateTime={release.date}>
+                      {SHORT_DAY.format(new Date(`${release.date}T00:00:00Z`))}
+                    </time>
+                  ) : null}
+                </a>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+    </nav>
+  )
+}
+
 export default function Changelog() {
   useReveals()
   useSpotlight()
-  const [hash] = useState(() => window.location.hash)
-  const [openLines, setOpenLines] = useState(() => linesOpenedBy(hash))
+  const [linked] = useState(() => versionOfHash(window.location.hash))
+  const [openLines, setOpenLines] = useState<ReadonlySet<string>>(() =>
+    linked ? withLineOf(linked, new Set()) : new Set()
+  )
+  // The release being read: the last one whose top has passed under the header (and the index row)
+  const [active, setActive] = useState(linked ?? LATEST.version)
+  // A release picked in the index or linked to, scrolled to once it is on the page
+  const [target, setTarget] = useState<{ version: string; smooth: boolean } | null>(() =>
+    linked ? { version: linked, smooth: false } : null
+  )
+  // After a pick the picked release stays marked (the last ones cannot reach the top) until the
+  // reader scrolls again
+  const pinned = useRef<string | null>(linked)
+  const mainRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     const previous = document.title
@@ -183,26 +270,95 @@ export default function Changelog() {
     }
   }, [])
 
-  // The page loads after the browser looked for #v2.1.0, so scroll to it here
+  // Scroll to a picked or linked release once its line is open (the page loads after the browser
+  // looked for #v2.1.0, so a link is handled here too)
   useEffect(() => {
-    if (hash.length > 1)
-      document.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView()
-  }, [hash])
+    if (!target) return
+    const node = document.getElementById(anchorOf(target.version))
+    if (!node) return
+    const { version, smooth } = target
+    // A pick glides there; a link lands at once (the site scrolls smoothly by default)
+    node.scrollIntoView({
+      behavior: smooth && !prefersReducedMotion() ? 'smooth' : 'instant',
+      block: 'start'
+    })
+    // A link opens the page before its fonts arrive, and their line breaks move everything above
+    // the release: go there again once they are in, unless the reader has scrolled since
+    if (!smooth) {
+      void document.fonts?.ready.then(() => {
+        if (pinned.current === version) node.scrollIntoView({ behavior: 'instant', block: 'start' })
+      })
+    }
+    setTarget(null)
+  }, [target, openLines])
+
+  // Mark the release being read, and keep the index row under the header (--cl-head)
+  useEffect(() => {
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const head = document.querySelector('.site-head')?.getBoundingClientRect().height ?? 0
+      mainRef.current?.style.setProperty('--cl-head', `${Math.round(head)}px`)
+      if (pinned.current) return
+      const row = window.matchMedia(INDEX_ROW).matches
+        ? (document.querySelector('.cl-index')?.getBoundingClientRect().height ?? 0)
+        : 0
+      const line = head + row + 32
+      let current = LATEST.version
+      for (const node of document.querySelectorAll<HTMLElement>('.cl-rel')) {
+        if (node.getBoundingClientRect().top > line) break
+        current = node.id.slice(1)
+      }
+      setActive(current)
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update)
+    }
+    const release = () => {
+      pinned.current = null
+      schedule()
+    }
+    update()
+    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
+    window.addEventListener('wheel', release, { passive: true })
+    window.addEventListener('touchstart', release, { passive: true })
+    window.addEventListener('keydown', release)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('wheel', release)
+      window.removeEventListener('touchstart', release)
+      window.removeEventListener('keydown', release)
+    }
+  }, [openLines])
+
+  const pick = (version: string) => {
+    pinned.current = version
+    setActive(version)
+    setOpenLines(current => withLineOf(version, current))
+    setTarget({ version, smooth: true })
+    window.history.replaceState(window.history.state, '', `#${anchorOf(version)}`)
+  }
 
   return (
     <>
       <SiteHeader base="/" />
-      <main className="cl">
+      <main ref={mainRef} className="cl">
         <Hero />
         <div className="wrap-n cl-list">
-          {LINES.map(line => (
-            <Line
-              key={line.major}
-              line={line}
-              open={openLines.has(line.major)}
-              onOpen={() => setOpenLines(current => new Set([...current, line.major]))}
-            />
-          ))}
+          <VersionIndex active={active} onPick={pick} />
+          <div className="cl-lines">
+            {LINES.map(line => (
+              <Line
+                key={line.major}
+                line={line}
+                open={openLines.has(line.major)}
+                onOpen={() => setOpenLines(current => new Set([...current, line.major]))}
+              />
+            ))}
+          </div>
         </div>
       </main>
       <SiteFooter statue={false} />
