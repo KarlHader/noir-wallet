@@ -1,6 +1,8 @@
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import {
   NYM_TUNNEL_PORT_MESSAGE,
+  nymDestinationHost,
+  nymRequestLabel,
   planNymTunnelClient,
   type NymFetchRequest,
   type NymFetchResponse,
@@ -8,7 +10,13 @@ import {
   type NymTunnelReply
 } from '@/core/nym/private-broadcast-protocol'
 import { createNymPrewarmTrigger } from '@/core/nym/prewarm'
-import type { NymTextRequest, NymTextResponse } from '@/core/nym/private-fetch-relay'
+import {
+  decodeNymRelayBody,
+  encodeNymRelayBody,
+  type NymRelayRequest,
+  type NymRelayResponse
+} from '@/core/nym/private-fetch-relay'
+import { classifyNymRequest, type NymRouteGroup } from '@/core/nym/route-policy'
 import { NymTunnelSupervisor, type NymTunnelLink } from '@/core/nym/tunnel-supervisor'
 import { readNymPrewarmOriginsFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { withTimeout } from '@/lib/async-utils'
@@ -20,6 +28,30 @@ type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : n
 
 function debug(message: string): void {
   if (__DEBUG_LOGS__) console.info(`[NymTunnel] ${message}`)
+}
+
+const GROUP_LOG_NAMES: Record<NymRouteGroup, string> = {
+  sendAndSwap: '发送与兑换',
+  balancesAndHistory: '余额与记录',
+  marketAndOther: '行情与其它'
+}
+// Enough for a JSON-RPC envelope; larger bodies are labelled by their destination alone.
+const MAX_LABELLED_BODY_BYTES = 64 * 1024
+
+/**
+ * Names a request in the debug log by its Zcash category, or else by its routing group and
+ * kind. Like the category label, it carries no address, amount, or payload.
+ */
+function requestLabel(request: NymFetchRequest): string {
+  const zcashLabel = nymRequestLabel(request)
+  if (zcashLabel.startsWith('【')) return zcashLabel
+  const decision = classifyNymRequest({
+    url: request.url,
+    method: request.method,
+    bodyText: requestBodyText(request.body, MAX_LABELLED_BODY_BYTES)
+  })
+  if (decision.route !== 'nym') return zcashLabel
+  return `【nym-${GROUP_LOG_NAMES[decision.group]}】 ${decision.kind} @ ${nymDestinationHost(request.url)}`
 }
 
 /**
@@ -185,7 +217,8 @@ export const nymTunnelHost = new NymTunnelSupervisor({
   healthFreshMs: NYM_PRIVATE_BROADCAST.healthFreshMs,
   fetchTimeoutMs: NYM_PRIVATE_BROADCAST.fetchTimeoutMs,
   maxBuildAttempts: NYM_PRIVATE_BROADCAST.maxTunnelBuildAttempts,
-  log: debug
+  log: debug,
+  label: requestLabel
 })
 
 /** Readies the tunnel while a send is being prepared; a no-op while Nym routing is off. */
@@ -196,17 +229,51 @@ export const prewarmNymTunnelForSend = createNymPrewarmTrigger({
   prewarm: origins => nymTunnelHost.prewarm(origins)
 })
 
-export async function nymTunnelFetchText(request: NymTextRequest): Promise<NymTextResponse> {
-  const response = await nymTunnelHost.fetch({
+/** The body as text when it is text, for classifying a request without keeping its payload. */
+function requestBodyText(body: Uint8Array | null, maxBytes: number): string | null {
+  if (!body || body.byteLength > maxBytes) return null
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(body)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A request that must not be sent twice (a broadcast, a swap order) or that belongs to a Zcash
+ * category is sent only after the tunnel proved it reaches the destination. Reads are safe to
+ * repeat, so a ready tunnel carries them at once.
+ */
+function needsProvenDestination(request: NymFetchRequest): boolean {
+  const decision = classifyNymRequest({
+    url: request.url,
+    method: request.method,
+    bodyText: requestBodyText(request.body, Number.POSITIVE_INFINITY)
+  })
+  return (
+    decision.route !== 'nym' ||
+    decision.legacyCategory !== null ||
+    decision.kind === 'chainBroadcast' ||
+    decision.kind === 'swapOrder'
+  )
+}
+
+export async function nymTunnelRelayFetch(request: NymRelayRequest): Promise<NymRelayResponse> {
+  const tunnelRequest: NymFetchRequest = {
     url: request.url,
     method: request.method,
     headers: request.headers,
-    body: request.bodyText === null ? null : new TextEncoder().encode(request.bodyText)
-  })
+    body: decodeNymRelayBody(request)
+  }
+  const response = await nymTunnelHost.fetch(
+    tunnelRequest,
+    undefined,
+    needsProvenDestination(tunnelRequest)
+  )
   return {
     status: response.status,
     statusText: response.statusText,
     headers: response.headers,
-    bodyText: new TextDecoder().decode(response.body)
+    ...encodeNymRelayBody(response.body)
   }
 }

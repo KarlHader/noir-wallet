@@ -4,16 +4,18 @@ self.addEventListener('unhandledrejection', e => e.preventDefault())
 import { getOffscreenClient, onZcashWorkerCreated } from '@/core/worker/client'
 import {
   NYM_PRIVATE_BROADCAST_PORT_MESSAGE,
-  NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE
+  NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE,
+  NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE,
+  nymPrewarmOrigins
 } from '@/core/nym/private-broadcast-protocol'
 import {
   NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE,
-  parseNymTextRequest,
-  type NymTextReply
+  parseNymRelayRequest,
+  type NymRelayReply
 } from '@/core/nym/private-fetch-relay'
 import { serveNymWorkerPort } from '@/core/nym/worker-port-host'
 import { readNymRoutingFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
-import { nymTunnelFetchText, nymTunnelHost, prewarmNymTunnelForSend } from './nym-tunnel-host'
+import { nymTunnelRelayFetch, nymTunnelHost, prewarmNymTunnelForSend } from './nym-tunnel-host'
 import type { RPCSchema, ZcashTransactionContext } from '@/core/worker/types'
 import { decodeWorkerRpcError, encodeWorkerRpcError } from '@/core/worker/rpc-errors'
 import { isTransactionSubmissionUnknown } from '@/core/zcash/transfer-result'
@@ -1089,19 +1091,19 @@ if (__NYM_PRIVATE_BROADCAST__) {
     if (!isRuntimeRecord(message) || message.type !== NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE) {
       return false
     }
-    const reply = (value: NymTextReply) => sendResponse(value)
+    const reply = (value: NymRelayReply) => sendResponse(value)
     if (!isOwnExtensionServiceWorkerSender(sender, chrome.runtime.id, SERVICE_WORKER_PATH)) {
       reply({ ok: false, error: 'Unauthorized private request sender' })
       return true
     }
     let request
     try {
-      request = parseNymTextRequest(message.request)
+      request = parseNymRelayRequest(message.request)
     } catch {
       reply({ ok: false, error: 'Invalid private request' })
       return true
     }
-    void nymTunnelFetchText(request).then(
+    void nymTunnelRelayFetch(request).then(
       response => reply({ ok: true, response }),
       error =>
         reply({
@@ -1109,6 +1111,23 @@ if (__NYM_PRIVATE_BROADCAST__) {
           error: error instanceof Error ? error.message : 'Private network unavailable'
         })
     )
+    return true
+  })
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isRuntimeRecord(message) || message.type !== NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE) {
+      return false
+    }
+    const authorized = isOwnExtensionServiceWorkerSender(
+      sender,
+      chrome.runtime.id,
+      SERVICE_WORKER_PATH
+    )
+    if (authorized && Array.isArray(message.origins)) {
+      // Never rejects: a destination the tunnel cannot reach is reported by its own request.
+      void nymTunnelHost.prewarm(nymPrewarmOrigins(message.origins))
+    }
+    sendResponse({ ok: authorized })
     return true
   })
 

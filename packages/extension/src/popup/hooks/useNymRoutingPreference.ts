@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import {
-  parseNymRouteSwitches,
-  type NymRouteCategory,
-  type NymRouteSwitches
+  parseNymRouteGroupSwitches,
+  type NymRouteGroup,
+  type NymRouteGroupSwitches
 } from '@/core/nym/private-broadcast-protocol'
 import { parseNymRouting } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { getResponseErrorMessage } from '@/lib/errors'
@@ -13,13 +13,13 @@ import { toast } from '@/store/toast-store'
 const SAVE_ERROR = 'Could not update Nym broadcast preference'
 
 /**
- * The user's choice to broadcast over Nym and, experimentally, which request categories
- * follow it. Both are committed by the background.
+ * The user's choice to route requests through Nym and which request groups follow it. Both are
+ * committed by the background.
  */
 export function useNymRoutingPreference() {
   const available = NYM_PRIVATE_BROADCAST.available
   const [enabled, setEnabled] = useState(false)
-  const [routes, setRoutes] = useState<NymRouteSwitches | null>(null)
+  const [groups, setGroups] = useState<NymRouteGroupSwitches | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(false)
@@ -36,12 +36,12 @@ export function useNymRoutingPreference() {
         type: 'GET_NYM_PRIVATE_BROADCAST_ENABLED'
       })
       if (request !== revision.current) return
-      const loadedRoutes = parseNymRouteSwitches(response?.routes)
-      if (!response?.success || typeof response.enabled !== 'boolean' || !loadedRoutes) {
+      const loadedGroups = parseNymRouteGroupSwitches(response?.groups)
+      if (!response?.success || typeof response.enabled !== 'boolean' || !loadedGroups) {
         throw new Error('Could not load Nym broadcast preference')
       }
       setEnabled(response.enabled)
-      setRoutes(loadedRoutes)
+      setGroups(loadedGroups)
       setLoaded(true)
     } catch {
       if (request === revision.current) setLoadError(true)
@@ -59,7 +59,7 @@ export function useNymRoutingPreference() {
       try {
         const routing = parseNymRouting(changes[SETTINGS_STORAGE_KEY].newValue)
         setEnabled(routing.enabled)
-        setRoutes(routing.routes)
+        setGroups(routing.groups)
         setLoaded(true)
         setLoadError(false)
       } catch {
@@ -95,41 +95,41 @@ export function useNymRoutingPreference() {
     }
   }, [enabled, loaded, saving])
 
-  const toggleCategory = useCallback(
-    async (category: NymRouteCategory) => {
-      if (!loaded || saving || !routes) return
+  const toggleGroup = useCallback(
+    async (group: NymRouteGroup) => {
+      if (!loaded || saving || !groups) return
       const request = ++revision.current
       setSaving(true)
       try {
         const response = await chrome.runtime.sendMessage({
-          type: 'SET_NYM_ROUTE_CATEGORY',
-          category,
-          enabled: !routes[category]
+          type: 'SET_NYM_ROUTE_GROUP',
+          group,
+          enabled: !groups[group]
         })
-        const savedRoutes = parseNymRouteSwitches(response?.routes)
-        if (!response?.success || !savedRoutes) {
+        const savedGroups = parseNymRouteGroupSwitches(response?.groups)
+        if (!response?.success || !savedGroups) {
           throw new Error(getResponseErrorMessage(response) || SAVE_ERROR)
         }
-        if (request === revision.current) setRoutes(savedRoutes)
+        if (request === revision.current) setGroups(savedGroups)
       } catch (error) {
         toast.error(error instanceof Error ? error.message : SAVE_ERROR)
       } finally {
         setSaving(false)
       }
     },
-    [loaded, routes, saving]
+    [groups, loaded, saving]
   )
 
   return {
     available,
     enabled,
-    routes,
+    groups,
     loaded,
     loading,
     loadError,
     saving,
     load,
     toggle,
-    toggleCategory
+    toggleGroup
   }
 }

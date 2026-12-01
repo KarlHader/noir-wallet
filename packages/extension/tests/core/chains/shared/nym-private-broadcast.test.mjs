@@ -7,6 +7,7 @@ import {
   requiresNymRoute,
   requiresZcashNodeRpcNymRoute
 } from '../../../../src/core/nym/private-broadcast-protocol.ts'
+import { createNymRoutedFetch } from '../../../../src/core/nym/fetch-router.ts'
 import { installNymPrivateBroadcastFetch } from '../../../../src/core/nym/worker-private-broadcast-fetch.ts'
 import { serveNymWorkerPort } from '../../../../src/core/nym/worker-port-host.ts'
 import {
@@ -718,4 +719,69 @@ test('tunnels keep their client until it is replaced, and only stale tunnel clie
     clientId: 'new',
     staleDatabases: []
   })
+})
+
+/** A router whose direct and tunnel paths record the URLs they were asked to fetch. */
+function routedFetchHarness({ routing, decision, tunnelFails = false }) {
+  const calls = { direct: [], tunnel: [] }
+  const routed = createNymRoutedFetch(
+    async input => {
+      calls.direct.push(String(input))
+      return new Response('direct')
+    },
+    {
+      classify: () => decision,
+      readRouting: async () => {
+        if (routing === null) throw new Error('settings unreadable')
+        return routing
+      },
+      tunnelFetch: async input => {
+        calls.tunnel.push(String(input))
+        if (tunnelFails) throw new TypeError('Private broadcast network unavailable: no gateway')
+        return new Response('tunnel')
+      }
+    }
+  )
+  return { calls, routed }
+}
+
+const USER_GROUPS = { sendAndSwap: true, balancesAndHistory: true, marketAndOther: true }
+
+test('the fetch router sends a routed request through the tunnel and never falls back', async () => {
+  const on = { enabled: true, routes: USER_ROUTES, groups: USER_GROUPS }
+  const routedDecision = { route: 'nym', group: 'balancesAndHistory' }
+  const url = 'https://rpc.example/'
+
+  const sent = routedFetchHarness({ routing: on, decision: routedDecision })
+  assert.equal(await (await sent.routed(url)).text(), 'tunnel')
+  assert.deepEqual(sent.calls, { direct: [], tunnel: [url] })
+
+  const failed = routedFetchHarness({ routing: on, decision: routedDecision, tunnelFails: true })
+  await assert.rejects(failed.routed(url), TypeError)
+  assert.deepEqual(failed.calls, { direct: [], tunnel: [url] })
+
+  const unreadable = routedFetchHarness({ routing: null, decision: routedDecision })
+  await assert.rejects(unreadable.routed(url), /Private broadcast network unavailable/)
+  assert.deepEqual(unreadable.calls, { direct: [], tunnel: [] })
+})
+
+test('the fetch router releases a request only for a readable off or an exempt destination', async () => {
+  const on = { enabled: true, routes: USER_ROUTES, groups: USER_GROUPS }
+  const market = { route: 'nym', group: 'marketAndOther' }
+  const cases = [
+    // Nym routing is off.
+    [{ ...on, enabled: false }, market, 'direct'],
+    // The policy exempts the destination, whatever the choice (even an unreadable one).
+    [on, { route: 'direct' }, 'direct'],
+    [null, { route: 'direct' }, 'direct'],
+    // A request follows the switch of its own group only.
+    [on, market, 'tunnel'],
+    [{ ...on, groups: { ...USER_GROUPS, marketAndOther: false } }, market, 'direct'],
+    [{ ...on, groups: { ...USER_GROUPS, sendAndSwap: false } }, market, 'tunnel']
+  ]
+  for (const [routing, decision, expected] of cases) {
+    const { calls, routed } = routedFetchHarness({ routing, decision })
+    assert.equal(await (await routed('https://rpc.example/')).text(), expected)
+    assert.equal(calls.direct.length + calls.tunnel.length, 1)
+  }
 })

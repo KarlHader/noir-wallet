@@ -11,7 +11,7 @@ import {
   setGoogleAnalyticsEnabled
 } from '@/lib/analytics/preferences'
 import { Switch } from '@/popup/components/ui/switch'
-import { NymRouteExperiments } from '@/popup/components/zcash/NymRouteExperiments'
+import { NymRouteGroups } from '@/popup/components/zcash/NymRouteGroups'
 import { ZcashBroadcastHelp } from '@/popup/components/zcash/ZcashBroadcastHelp'
 import { toast } from '@/store/toast-store'
 import { SETTINGS_STORAGE_KEY } from '@/lib/wallet-settings-storage'
@@ -223,11 +223,11 @@ export function SecurityPrivacy() {
                 </button>
               </div>
             )}
-            {nymRouting.available && nymRouting.enabled && nymRouting.routes && (
-              <NymRouteExperiments
-                routes={nymRouting.routes}
+            {nymRouting.available && nymRouting.enabled && nymRouting.groups && (
+              <NymRouteGroups
+                groups={nymRouting.groups}
                 disabled={!nymRouting.loaded || nymRouting.loading || nymRouting.saving}
-                onToggle={category => void nymRouting.toggleCategory(category)}
+                onToggle={group => void nymRouting.toggleGroup(group)}
               />
             )}
           </section>

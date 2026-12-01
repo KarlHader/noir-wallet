@@ -1,4 +1,6 @@
 import '@/lib/buffer-polyfill'
+// Before every module that sends requests, so their fetch calls follow the Nym router.
+import '@/core/nym/install-fetch-router'
 import {
   initializeAnalyticsReporting,
   handleAnalyticsAlarm,
@@ -139,11 +141,14 @@ import {
   closeNymTunnelInOffscreen,
   forwardKeyringRpcToOffscreen,
   forwardNymPrivateFetchToOffscreen,
-  getWorkerClient
+  getWorkerClient,
+  prewarmNymTunnelInOffscreen
 } from '@/core/worker/client'
+import { createNymPrewarmTrigger } from '@/core/nym/prewarm'
+import { RPC_REGISTRY_URL } from '@/config/rpc-endpoints'
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import {
-  isNymRouteCategory,
+  isNymRouteGroup,
   nymPrewarmOrigins,
   nymRoutedCategories
 } from '@/core/nym/private-broadcast-protocol'
@@ -151,9 +156,9 @@ import { readNymRouting } from '@/infrastructure/chains/nym-private-broadcast-pr
 import { createNymRoutingSettings } from './nym-routing-settings'
 import {
   NYM_PRIVATE_FETCH_MESSAGE,
-  parseNymTextRequest,
+  parseNymRelayRequest,
   setNymPrivateFetchRelay,
-  type NymTextReply
+  type NymRelayReply
 } from '@/core/nym/private-fetch-relay'
 import {
   addCustomZeroIndexerNode,
@@ -2861,9 +2866,24 @@ async function applyLatestZeroIndexerRuntime(): Promise<string | undefined> {
   }
 }
 
+// The registry is the wallet's own service and among the first destinations it asks.
+const NYM_OPEN_WALLET_ORIGINS = nymPrewarmOrigins([RPC_REGISTRY_URL])
+
 const nymRoutingSettings = createNymRoutingSettings({
   applySendTimeout: () => enqueueZeroIndexerUpdate(applyLatestZeroIndexerRuntime),
+  openTunnel: () => prewarmNymTunnelInOffscreen(NYM_OPEN_WALLET_ORIGINS),
   closeTunnel: closeNymTunnelInOffscreen
+})
+
+/**
+ * Readies the tunnel while an extension page is in use, so the wallet's first routed requests
+ * do not wait for it to be built. A no-op while Nym routing is off.
+ */
+const prewarmNymTunnelForOpenWallet = createNymPrewarmTrigger({
+  now: () => performance.now(),
+  minIntervalMs: NYM_PRIVATE_BROADCAST.prewarmIntervalMs,
+  loadOrigins: async () => ((await readNymRouting()).enabled ? NYM_OPEN_WALLET_ORIGINS : []),
+  prewarm: prewarmNymTunnelInOffscreen
 })
 
 async function getNymPrewarmOrigins(): Promise<string[]> {
@@ -2891,6 +2911,13 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
   if (networkRestartRequired && runtimeMessage.type !== 'GET_NETWORK_MODE') {
     sendResponse({ error: 'Noir Wallet is restarting to apply the network change' })
     return true
+  }
+
+  if (
+    NYM_PRIVATE_BROADCAST.available &&
+    getOwnExtensionSenderContext(sender, chrome.runtime.id) === 'extension-page'
+  ) {
+    prewarmNymTunnelForOpenWallet()
   }
 
   if (runtimeMessage.type === 'DAPP_REQUEST') {
@@ -3431,14 +3458,14 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
     return true
   }
   if (NYM_PRIVATE_BROADCAST.available && message.type === NYM_PRIVATE_FETCH_MESSAGE) {
-    const reply = (value: NymTextReply) => sendResponse(value)
+    const reply = (value: NymRelayReply) => sendResponse(value)
     if (getOwnExtensionSenderContext(sender, chrome.runtime.id) !== 'extension-page') {
       reply({ ok: false, error: 'Unauthorized private request sender' })
       return true
     }
     let request
     try {
-      request = parseNymTextRequest(runtimeMessage.request)
+      request = parseNymRelayRequest(runtimeMessage.request)
     } catch {
       reply({ ok: false, error: 'Invalid private request' })
       return true
@@ -3929,23 +3956,22 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
 
   if (message.type === 'GET_NYM_PRIVATE_BROADCAST_ENABLED') {
     void readNymRouting()
-      .then(({ enabled, routes }) => sendResponse({ success: true, enabled, routes }))
+      .then(routing => sendResponse({ success: true, ...routing }))
       .catch(() => sendResponse({ success: false, error: 'Could not load privacy preference' }))
     return true
   }
 
-  if (message.type === 'SET_NYM_ROUTE_CATEGORY') {
-    const { category, enabled } = message
+  if (message.type === 'SET_NYM_ROUTE_GROUP') {
+    const { group, enabled } = message
     if (
       !NYM_PRIVATE_BROADCAST.available ||
-      !isNymRouteCategory(category) ||
-      !NYM_PRIVATE_BROADCAST.routes[category] ||
+      !isNymRouteGroup(group) ||
       typeof enabled !== 'boolean'
     ) {
-      sendResponse({ success: false, error: 'Invalid Nym route category' })
+      sendResponse({ success: false, error: 'Invalid Nym route group' })
       return true
     }
-    void nymRoutingSettings.setCategory(category, enabled).then(
+    void nymRoutingSettings.setGroup(group, enabled).then(
       routing => sendResponse({ success: true, ...routing }),
       error =>
         sendResponse({

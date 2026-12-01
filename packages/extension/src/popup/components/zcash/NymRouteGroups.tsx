@@ -1,62 +1,44 @@
 import { Icon } from '@iconify/react'
 import { useId, useState } from 'react'
-import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import {
-  NYM_ROUTE_CATEGORIES,
-  type NymRouteCategory,
-  type NymRouteSwitches
+  NYM_ROUTE_GROUPS,
+  type NymRouteGroup,
+  type NymRouteGroupSwitches
 } from '@/core/nym/private-broadcast-protocol'
 import { Switch } from '@/popup/components/ui/switch'
 
-interface RouteCopy {
+interface GroupCopy {
   readonly label: string
   /** What the user is doing when the wallet makes these requests. */
   readonly description: string
 }
 
-const ROUTE_COPY: Readonly<Record<NymRouteCategory, RouteCopy>> = {
-  broadcast: {
-    label: 'Transaction broadcast',
-    description: 'Sending your transaction to the Zcash network.'
+const GROUP_COPY: Readonly<Record<NymRouteGroup, GroupCopy>> = {
+  sendAndSwap: {
+    label: 'Sending and swaps',
+    description: 'Sending transactions, fee quotes, and swap quotes and orders.'
   },
-  feeQuote: {
-    label: 'Fee quote',
-    description: 'The fee lookup made while you prepare a send.'
+  balancesAndHistory: {
+    label: 'Balances and history',
+    description: 'Reading your balances, activity and transaction status.'
   },
-  transactionLookup: {
-    label: 'Transaction status',
-    description: 'Checking whether a transaction you sent has confirmed.'
-  },
-  transparentHistory: {
-    label: 'Transparent address history',
-    description: 'Loading the activity of your transparent address.'
-  },
-  transparentUtxos: {
-    label: 'Transparent balance and funds',
-    description: 'Reading the balance and spendable funds of your transparent address.'
-  },
-  zecSwap: {
-    label: 'ZEC swap quotes and status',
-    description: 'Quotes and progress for swaps that sell ZEC. Confidential swaps are not included.'
+  marketAndOther: {
+    label: 'Prices and other data',
+    description: 'Token prices and lists, and the wallet’s own services.'
   }
 }
 
-/** Categories this build can route; one it leaves direct is not offered. */
-const OFFERED_CATEGORIES = NYM_ROUTE_CATEGORIES.filter(
-  category => NYM_PRIVATE_BROADCAST.routes[category]
-)
-
-interface NymRouteExperimentsProps {
-  routes: NymRouteSwitches
+interface NymRouteGroupsProps {
+  groups: NymRouteGroupSwitches
   disabled: boolean
-  onToggle: (category: NymRouteCategory) => void
+  onToggle: (group: NymRouteGroup) => void
 }
 
-/** Experimental: lets the user send single request categories directly while Nym routing is on. */
-export function NymRouteExperiments({ routes, disabled, onToggle }: NymRouteExperimentsProps) {
+/** Lets the user send whole groups of requests directly while Nym routing is on. */
+export function NymRouteGroups({ groups, disabled, onToggle }: NymRouteGroupsProps) {
   const [open, setOpen] = useState(false)
   const panelId = useId()
-  const routedCount = OFFERED_CATEGORIES.filter(category => routes[category]).length
+  const routedCount = NYM_ROUTE_GROUPS.filter(group => groups[group]).length
 
   return (
     <div className="border-t border-white/10">
@@ -68,11 +50,8 @@ export function NymRouteExperiments({ routes, disabled, onToggle }: NymRouteExpe
         className="flex w-full min-w-0 items-center gap-2 px-4 py-3 text-left transition-colors hover:bg-white/5"
       >
         <span className="min-w-0 text-sm">Nym routing by request type</span>
-        <span className="shrink-0 rounded-full border border-white/15 px-1.5 py-0.5 text-[10px] leading-none text-muted">
-          Experimental
-        </span>
         <span className="ml-auto shrink-0 text-xs text-muted">
-          {routedCount} of {OFFERED_CATEGORIES.length} on
+          {routedCount} of {NYM_ROUTE_GROUPS.length} on
         </span>
         <Icon
           icon={open ? 'lucide:chevron-up' : 'lucide:chevron-down'}
@@ -86,11 +65,11 @@ export function NymRouteExperiments({ routes, disabled, onToggle }: NymRouteExpe
             it is faster but shows your IP address. Wallet sync always connects directly.
           </p>
           <ul className="mt-1 divide-y divide-white/10">
-            {OFFERED_CATEGORIES.map(category => {
-              const copy = ROUTE_COPY[category]
-              const routed = routes[category]
+            {NYM_ROUTE_GROUPS.map(group => {
+              const copy = GROUP_COPY[group]
+              const routed = groups[group]
               return (
-                <li key={category} className="flex items-start gap-3 py-3">
+                <li key={group} className="flex items-start gap-3 py-3">
                   <div className="min-w-0 flex-1">
                     <div className="text-sm">{copy.label}</div>
                     <div className="mt-0.5 text-xs leading-relaxed text-muted">
@@ -103,7 +82,7 @@ export function NymRouteExperiments({ routes, disabled, onToggle }: NymRouteExpe
                     aria-checked={routed}
                     aria-label={`${copy.label} over Nym`}
                     disabled={disabled}
-                    onClick={() => onToggle(category)}
+                    onClick={() => onToggle(group)}
                     className="mt-0.5 shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
                   >
                     <Switch checked={routed} size="sm" />

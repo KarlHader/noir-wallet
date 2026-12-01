@@ -32,6 +32,8 @@ export interface NymTunnelSupervisorOptions {
   fetchTimeoutMs: number
   maxBuildAttempts: number
   log?(message: string): void
+  /** Names a request in the log; defaults to the Zcash category label. */
+  label?(request: NymFetchRequest): string
 }
 
 const RESET_MESSAGE = 'Private broadcast network was reset'
@@ -61,6 +63,8 @@ function describeAnswer(response: NymFetchResponse): string {
  */
 export class NymTunnelSupervisor {
   private link: NymTunnelLink | null = null
+  /** The current link once its setup finished; a link still being set up cannot carry requests. */
+  private readyLink: NymTunnelLink | null = null
   private readonly verifiedAt = new Map<string, number>()
   /** The one build in flight and the destination it is proving. */
   private building: { origin: string; done: Promise<void> } | null = null
@@ -76,9 +80,18 @@ export class NymTunnelSupervisor {
   /**
    * Sends `request` through a tunnel that recently reached its destination. `withdrawn` lets
    * the caller take the request back while the tunnel is still being prepared.
+   *
+   * `proveFirst: false` is for a request that is safe to repeat: a tunnel that recently answered
+   * carries it without the destination check, whose result the request itself would report
+   * anyway. With many destinations in use, checking each one first would hold every first
+   * request behind a queue of checks.
    */
-  async fetch(request: NymFetchRequest, withdrawn?: AbortSignal): Promise<NymFetchResponse> {
-    const label = `#${++this.requestCount} ${nymRequestLabel(request)}`
+  async fetch(
+    request: NymFetchRequest,
+    withdrawn?: AbortSignal,
+    proveFirst = true
+  ): Promise<NymFetchResponse> {
+    const label = `#${++this.requestCount} ${(this.options.label ?? nymRequestLabel)(request)}`
     const log = (message: string) => this.options.log?.(`${label}: ${message}`)
     const queuedAt = this.options.now()
     const since = (from: number) => Math.round(this.options.now() - from)
@@ -98,7 +111,7 @@ export class NymTunnelSupervisor {
       let link: NymTunnelLink
       try {
         origin = new URL(request.url).origin
-        link = await this.ensureHealthy(origin)
+        link = (proveFirst ? null : this.usableLink()) ?? (await this.ensureHealthy(origin))
         if (withdrawn?.aborted) throw new Error('request was withdrawn')
       } catch (error) {
         // Nothing was sent: callers rely on this prefix to say so.
@@ -136,8 +149,13 @@ export class NymTunnelSupervisor {
         if (this.link === link) {
           this.requestsInTunnel -= 1
           // Other requests are still waiting on this tunnel; their outcome decides its fate.
-          if (this.requestsInTunnel > 0) this.verifiedAt.delete(origin)
-          else this.discard()
+          // An unproven request may simply have met a destination this exit cannot reach, so it
+          // also spares a tunnel that just served another destination.
+          if (this.requestsInTunnel > 0 || (!proveFirst && this.isUsedElsewhere(origin))) {
+            this.verifiedAt.delete(origin)
+          } else {
+            this.discard()
+          }
         }
         throw error
       }
@@ -168,6 +186,19 @@ export class NymTunnelSupervisor {
     // The build in flight stops on its own; later requests must not wait on it.
     this.building = null
     this.discard()
+  }
+
+  /**
+   * The tunnel, while it is set up and recently answered for some destination. A tunnel that
+   * went quiet may have stopped forwarding, which the brief destination check finds out sooner
+   * than a request held until it times out.
+   */
+  private usableLink(): NymTunnelLink | null {
+    if (!this.link || this.link !== this.readyLink || !this.link.isAlive()) return null
+    for (const origin of this.verifiedAt.keys()) {
+      if (this.isFresh(origin)) return this.link
+    }
+    return null
   }
 
   private isFresh(origin: string): boolean {
@@ -237,6 +268,7 @@ export class NymTunnelSupervisor {
           this.link = link
           await link.setup(this.options.setupTimeoutMs)
           assertNotClosed()
+          if (this.link === link) this.readyLink = link
           this.options.log?.(`attempt ${attempt}: tunnel ready in ${elapsed()} ms`)
         }
         const probe = await link.fetch(
@@ -277,6 +309,7 @@ export class NymTunnelSupervisor {
   private discard(): void {
     const link = this.link
     this.link = null
+    this.readyLink = null
     this.verifiedAt.clear()
     this.requestsInTunnel = 0
     link?.close()

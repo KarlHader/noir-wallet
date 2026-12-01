@@ -1,15 +1,22 @@
-import type { NymRouteCategory, NymRouting } from '@/core/nym/private-broadcast-protocol'
+import {
+  NYM_CATEGORY_GROUPS,
+  type NymRouteGroup,
+  type NymRouting
+} from '@/core/nym/private-broadcast-protocol'
 import {
   readNymRouting,
   writeNymPrivateBroadcastEnabled,
-  writeNymRouteCategory
+  writeNymRouteGroup
 } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { SerialTaskQueue } from '@/lib/async-utils'
 
-/** The categories whose requests share the ZeroIndexer send timeout held by the Worker. */
-const SEND_TIMEOUT_CATEGORIES: ReadonlySet<NymRouteCategory> = new Set([
-  'broadcast',
-  'transactionLookup'
+/**
+ * The groups of the broadcast and its transaction lookup, whose requests share the ZeroIndexer
+ * send timeout held by the Worker.
+ */
+const SEND_TIMEOUT_GROUPS: ReadonlySet<NymRouteGroup> = new Set([
+  NYM_CATEGORY_GROUPS.broadcast,
+  NYM_CATEGORY_GROUPS.transactionLookup
 ])
 
 interface NymRoutingSettingsOptions {
@@ -18,6 +25,8 @@ interface NymRoutingSettingsOptions {
    * the wallet's running operation, which may be a sync batch, so no reply waits for it.
    */
   applySendTimeout(): Promise<unknown>
+  /** Starts building the tunnel, so the first routed requests do not wait for it. */
+  openTunnel(): Promise<unknown>
   closeTunnel(): Promise<unknown>
 }
 
@@ -27,7 +36,7 @@ interface NymRoutingSettingsOptions {
  * in the background.
  */
 export function createNymRoutingSettings(options: NymRoutingSettingsOptions) {
-  // Serializes the category list's read-modify-write without waiting for the Worker.
+  // Serializes the group list's read-modify-write without waiting for the Worker.
   const writes = new SerialTaskQueue()
   let applying = false
   let savedSinceApplyStarted = false
@@ -53,14 +62,14 @@ export function createNymRoutingSettings(options: NymRoutingSettingsOptions) {
       return writes.run(async () => {
         await writeNymPrivateBroadcastEnabled(enabled)
         scheduleSendTimeout()
-        if (!enabled) void options.closeTunnel().catch(() => undefined)
+        void (enabled ? options.openTunnel() : options.closeTunnel()).catch(() => undefined)
         return readNymRouting()
       })
     },
-    setCategory(category: NymRouteCategory, routed: boolean): Promise<NymRouting> {
+    setGroup(group: NymRouteGroup, routed: boolean): Promise<NymRouting> {
       return writes.run(async () => {
-        const routing = await writeNymRouteCategory(category, routed)
-        if (SEND_TIMEOUT_CATEGORIES.has(category)) scheduleSendTimeout()
+        const routing = await writeNymRouteGroup(group, routed)
+        if (SEND_TIMEOUT_GROUPS.has(group)) scheduleSendTimeout()
         return routing
       })
     }

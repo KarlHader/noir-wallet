@@ -1,11 +1,14 @@
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import {
-  NYM_ROUTE_CATEGORIES,
-  isNymRouteCategory,
+  NYM_CATEGORY_GROUPS,
+  NYM_ROUTE_GROUPS,
+  isNymRouteGroup,
   nymPrewarmOrigins,
+  nymRouteGroupSwitches,
   nymRouteSwitches,
+  parseNymRouteGroupSwitches,
   parseNymRouteSwitches,
-  type NymRouteCategory,
+  type NymRouteGroup,
   type NymRouting
 } from '@/core/nym/private-broadcast-protocol'
 import {
@@ -15,21 +18,25 @@ import {
 } from '@/lib/wallet-settings-storage'
 
 const NYM_PRIVATE_BROADCAST_SETTING = 'nymPrivateBroadcastEnabled'
-/** Experimental: the request categories the user sends directly while Nym routing is on. */
-const NYM_DIRECT_CATEGORIES_SETTING = 'nymDirectCategories'
+/** The request groups the user sends directly while Nym routing is on. */
+const NYM_DIRECT_GROUPS_SETTING = 'nymDirectGroups'
 
 /** Settings the background commits; page snapshots of the wallet settings do not carry them. */
 export const NYM_BACKGROUND_SETTINGS = Object.freeze([
   NYM_PRIVATE_BROADCAST_SETTING,
-  NYM_DIRECT_CATEGORIES_SETTING
+  NYM_DIRECT_GROUPS_SETTING
 ])
 
-const NO_ROUTES = nymRouteSwitches(() => false)
+const NOTHING_ROUTED: NymRouting = Object.freeze({
+  enabled: false,
+  routes: nymRouteSwitches(() => false),
+  groups: nymRouteGroupSwitches(() => false)
+})
 
 /**
- * The user's choice to route Zcash broadcasts through Nym; off until they turn it on.
- * Unreadable settings or a malformed value throw, so callers block the request instead of
- * sending it directly.
+ * The user's choice to route requests through Nym; off until they turn it on. Unreadable
+ * settings or a malformed value throw, so callers block the request instead of sending it
+ * directly.
  */
 export function parseNymPrivateBroadcastEnabled(raw: unknown): boolean {
   const state = decodePersistedWalletSettings(raw)
@@ -43,52 +50,55 @@ export function parseNymPrivateBroadcastEnabled(raw: unknown): boolean {
 }
 
 /**
- * The categories the user sends directly; none until they turn one off. A malformed value
- * throws like the main switch does, so callers block the request instead of sending it directly.
+ * The groups the user sends directly; none until they turn one off. A malformed value throws
+ * like the main switch does, so callers block the request instead of sending it directly.
  */
-function parseNymDirectCategories(raw: unknown): NymRouteCategory[] {
+function parseNymDirectGroups(raw: unknown): NymRouteGroup[] {
   const state = decodePersistedWalletSettings(raw)
   if (raw !== undefined && raw !== null && state === null) {
     throw new Error('Persisted wallet settings are corrupted')
   }
-  const value = state?.[NYM_DIRECT_CATEGORIES_SETTING]
+  const value = state?.[NYM_DIRECT_GROUPS_SETTING]
   if (value === undefined) return []
-  if (!Array.isArray(value) || !value.every(isNymRouteCategory)) {
-    throw new Error('Persisted Nym route categories are invalid')
+  if (!Array.isArray(value) || !value.every(isNymRouteGroup)) {
+    throw new Error('Persisted Nym route groups are invalid')
   }
   return value
 }
 
-/** The user's whole Nym choice. A category the build leaves direct stays direct. */
+/**
+ * The user's whole Nym choice. Each Zcash category follows its group, and a category the
+ * build leaves direct stays direct.
+ */
 export function parseNymRouting(raw: unknown): NymRouting {
-  const direct = parseNymDirectCategories(raw)
+  const direct = parseNymDirectGroups(raw)
+  const groups = nymRouteGroupSwitches(group => !direct.includes(group))
   return {
     enabled: parseNymPrivateBroadcastEnabled(raw),
     routes: nymRouteSwitches(
-      category => NYM_PRIVATE_BROADCAST.routes[category] && !direct.includes(category)
-    )
+      category => NYM_PRIVATE_BROADCAST.routes[category] && groups[NYM_CATEGORY_GROUPS[category]]
+    ),
+    groups
   }
 }
 
 /** Nothing is routed in a build without the tunnel. */
 export async function readNymRouting(): Promise<NymRouting> {
-  if (!NYM_PRIVATE_BROADCAST.available) return { enabled: false, routes: NO_ROUTES }
+  if (!NYM_PRIVATE_BROADCAST.available) return NOTHING_ROUTED
   const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY)
   return parseNymRouting(stored[SETTINGS_STORAGE_KEY])
 }
 
 /** Callers serialize this with their other settings writes; it rewrites the stored list. */
-export async function writeNymRouteCategory(
-  category: NymRouteCategory,
+export async function writeNymRouteGroup(
+  group: NymRouteGroup,
   routed: boolean
 ): Promise<NymRouting> {
   const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY)
-  const direct = parseNymDirectCategories(stored[SETTINGS_STORAGE_KEY]).filter(
-    name => name !== category
-  )
-  if (!routed) direct.push(category)
+  const direct = parseNymDirectGroups(stored[SETTINGS_STORAGE_KEY]).filter(name => name !== group)
+  if (!routed) direct.push(group)
   await patchStoredWalletSettings({
-    [NYM_DIRECT_CATEGORIES_SETTING]: NYM_ROUTE_CATEGORIES.filter(name => direct.includes(name))
+    [NYM_DIRECT_GROUPS_SETTING]: NYM_ROUTE_GROUPS.filter(name => direct.includes(name))
   })
   return readNymRouting()
 }
@@ -114,10 +124,11 @@ export async function readNymRoutingFromBackground(): Promise<NymRouting> {
   }
   const result = response as Record<string, unknown>
   const routes = parseNymRouteSwitches(result.routes)
-  if (result.success !== true || typeof result.enabled !== 'boolean' || !routes) {
+  const groups = parseNymRouteGroupSwitches(result.groups)
+  if (result.success !== true || typeof result.enabled !== 'boolean' || !routes || !groups) {
     throw new Error('Private broadcast preference is unavailable')
   }
-  return { enabled: result.enabled, routes }
+  return { enabled: result.enabled, routes, groups }
 }
 
 /** Destinations to prove before a broadcast, as the background resolves them; empty while off. */

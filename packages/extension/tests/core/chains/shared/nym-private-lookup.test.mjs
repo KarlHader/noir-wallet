@@ -8,8 +8,14 @@ globalThis.__CONFIDENTIAL_ONE_CLICK_API_URL__ = ''
 
 const { lookupTransaction, getAddressTxids, getVerboseTransaction, getBlockCount, zcashNodeRpc } =
   await import('../../../../src/lib/zcash-node-rpc.ts')
-const { parseNymTextReply, parseNymTextRequest, setNymPrivateFetchRelay } =
-  await import('../../../../src/core/nym/private-fetch-relay.ts')
+const {
+  decodeNymRelayBody,
+  encodeNymRelayBody,
+  nymPrivateFetch,
+  parseNymRelayReply,
+  parseNymRelayRequest,
+  setNymPrivateFetchRelay
+} = await import('../../../../src/core/nym/private-fetch-relay.ts')
 const { fetchQuote } = await import('../../../../src/core/services/intents-api.ts')
 const { NYM_BROADCAST_UNAVAILABLE_MESSAGE } =
   await import('../../../../src/core/zcash/wallet-rpc-errors.ts')
@@ -111,7 +117,7 @@ function stubDirectFetch(t, result = { txid: TXID, confirmations: 1 }) {
 
 /**
  * Stores the user's Nym routing choice; `null` makes the settings unreadable. `direct` lists
- * the request categories the user turned off.
+ * the request groups the user turned off.
  */
 function stubNymPreference(t, enabled, direct = []) {
   const original = globalThis.chrome
@@ -122,7 +128,7 @@ function stubNymPreference(t, enabled, direct = []) {
           if (enabled === null) throw new Error('storage unavailable')
           return {
             [key]: JSON.stringify({
-              state: { nymPrivateBroadcastEnabled: enabled, nymDirectCategories: direct },
+              state: { nymPrivateBroadcastEnabled: enabled, nymDirectGroups: direct },
               version: 0
             })
           }
@@ -493,8 +499,8 @@ test('with Nym routing turned off ZEC swap status reads use the direct path', as
   )
 })
 
-test('a request category the user turned off is sent directly while the others stay on Nym', async t => {
-  stubNymPreference(t, true, ['transactionLookup', 'zecSwap'])
+test('requests of a group the user turned off are sent directly while the others stay on Nym', async t => {
+  stubNymPreference(t, true, ['sendAndSwap'])
   const originalFetch = globalThis.fetch
   const directCalls = []
   globalThis.fetch = async (input, init) => {
@@ -513,16 +519,17 @@ test('a request category the user turned off is sent directly while the others s
     return reply(200, { result: [] })
   })
 
-  await zcashNodeRpc(NODE, 'getrawtransaction', [TXID, 1])
   await fetchQuote(ZEC_QUOTE)
   await zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER)
-  assert.deepEqual(directCalls, [NODE, QUOTE_URL, ...STATUS_REQUESTS.map(([, url]) => url)])
+  assert.deepEqual(directCalls, [QUOTE_URL, ...STATUS_REQUESTS.map(([, url]) => url)])
   assert.deepEqual(relayed, [])
 
-  // Transparent address history is still on, so it never reaches the direct fetch.
+  // Transaction lookups and address history belong to a group that is still on, so they
+  // never reach the direct fetch.
+  await zcashNodeRpc(NODE, 'getrawtransaction', [TXID, 1])
   await getAddressTxids(NODE, 't1address')
-  assert.deepEqual(relayed, ['getaddresstxids'])
-  assert.equal(directCalls.length, 5)
+  assert.deepEqual(relayed, ['getrawtransaction', 'getaddresstxids'])
+  assert.equal(directCalls.length, 4)
 })
 
 test('tunnel logs label ZEC swap quote, sign-in and status requests', () => {
@@ -533,23 +540,51 @@ test('tunnel logs label ZEC swap quote, sign-in and status requests', () => {
   }
 })
 
-test('relay messages accept only bounded HTTPS text requests and well-formed replies', () => {
+test('relay messages accept only bounded HTTPS requests and well-formed replies', () => {
   const valid = {
     url: NODE,
     method: 'POST',
     headers: [['content-type', 'application/json']],
     bodyText: '{}'
   }
-  assert.deepEqual(parseNymTextRequest(valid), valid)
-  assert.throws(() => parseNymTextRequest({ ...valid, url: 'http://node.example' }))
-  assert.throws(() => parseNymTextRequest({ ...valid, method: 'PUT' }))
-  assert.throws(() => parseNymTextRequest({ ...valid, headers: [['a']] }))
-  assert.throws(() => parseNymTextRequest({ ...valid, bodyText: 'x'.repeat(64 * 1024 + 1) }))
+  assert.deepEqual(parseNymRelayRequest(valid), valid)
+  const binary = { ...valid, bodyText: '', bodyBase64: 'AAECAw==' }
+  assert.deepEqual(parseNymRelayRequest(binary), binary)
+  assert.throws(() => parseNymRelayRequest({ ...valid, url: 'http://node.example' }))
+  assert.throws(() => parseNymRelayRequest({ ...valid, method: 'CONNECT' }))
+  assert.throws(() => parseNymRelayRequest({ ...valid, headers: [['a']] }))
+  assert.throws(() => parseNymRelayRequest({ ...valid, bodyText: 'x'.repeat(4 * 1024 * 1024 + 1) }))
+  assert.throws(() => parseNymRelayRequest({ ...valid, bodyBase64: 'AAECAw==' }))
 
   assert.throws(
-    () => parseNymTextReply({ ok: false, error: 'exit unreachable' }),
+    () => parseNymRelayReply({ ok: false, error: 'exit unreachable' }),
     /exit unreachable/
   )
-  assert.throws(() => parseNymTextReply(undefined), /Private network unavailable/)
-  assert.throws(() => parseNymTextReply({ ok: true, response: { status: 200 } }))
+  assert.throws(() => parseNymRelayReply(undefined), /Private network unavailable/)
+  assert.throws(() => parseNymRelayReply({ ok: true, response: { status: 200 } }))
+})
+
+test('a relayed request and its answer keep their exact bytes, text or binary', async () => {
+  // A gRPC-web frame: not valid UTF-8, so it must not travel as text.
+  const frame = Uint8Array.from([0, 0, 0, 0, 3, 0xff, 0xfe, 0x80])
+  const relayed = []
+  setNymPrivateFetchRelay(async request => {
+    relayed.push(request)
+    return {
+      status: 200,
+      statusText: 'OK',
+      headers: [['content-type', 'application/grpc-web+proto']],
+      ...encodeNymRelayBody(decodeNymRelayBody(request))
+    }
+  })
+
+  const binary = await nymPrivateFetch(`${NODE}/service/Method`, { method: 'POST', body: frame })
+  assert.equal(relayed[0].bodyText, '')
+  assert.equal(typeof relayed[0].bodyBase64, 'string')
+  assert.deepEqual(new Uint8Array(await binary.arrayBuffer()), frame)
+
+  const text = await nymPrivateFetch(NODE, { method: 'POST', body: '{"ünï":"cödé"}' })
+  assert.equal(relayed[1].bodyText, '{"ünï":"cödé"}')
+  assert.equal(relayed[1].bodyBase64, undefined)
+  assert.equal(await text.text(), '{"ünï":"cödé"}')
 })

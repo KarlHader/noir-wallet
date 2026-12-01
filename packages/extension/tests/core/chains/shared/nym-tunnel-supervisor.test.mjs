@@ -238,6 +238,54 @@ test('a failed request discards the tunnel and the next request rebuilds it', as
   assert.equal(harness.links.length, 2)
 })
 
+test('a ready tunnel carries a repeatable request without checking its destination first', async () => {
+  const read = origin => ({ url: `${origin}/rpc`, method: 'POST', headers: [], body: null })
+  const harness = createHarness(request => {
+    if (request.url.startsWith(OTHER)) throw new Error('TLS handshake rejected')
+    return ok()
+  })
+  // No tunnel is set up yet, so the first request still builds and proves one.
+  await harness.supervisor.fetch(read(NODE), undefined, false)
+  assert.deepEqual(harness.links[0].calls, [
+    `setup@${TIMEOUTS.setup}`,
+    `GET ${NODE}/@${TIMEOUTS.check}`,
+    `POST ${NODE}/rpc@${TIMEOUTS.fetch}`
+  ])
+
+  const third = 'https://third.example'
+  await harness.supervisor.fetch(read(third), undefined, false)
+  assert.equal(harness.links[0].calls.at(-1), `POST ${third}/rpc@${TIMEOUTS.fetch}`)
+  assert.equal(
+    harness.links[0].calls.some(call => call.startsWith(`GET ${third}`)),
+    false
+  )
+
+  // A destination this exit cannot reach fails its own request and leaves the tunnel in place.
+  await assert.rejects(
+    harness.supervisor.fetch(read(OTHER), undefined, false),
+    /TLS handshake rejected/
+  )
+  assert.equal(harness.links.length, 1)
+  assert.equal(harness.links[0].closed, false)
+
+  // A request that must not be repeated is still proven first.
+  const fourth = 'https://fourth.example'
+  await harness.supervisor.fetch(send(fourth))
+  assert.deepEqual(harness.links[0].calls.slice(-2), [
+    `GET ${fourth}/@${TIMEOUTS.check}`,
+    `POST ${fourth}/svc/SendTransaction@${TIMEOUTS.fetch}`
+  ])
+
+  // Once the tunnel went quiet, even a repeatable request waits for the brief check.
+  harness.time += FRESH_MS + 1
+  const fifth = 'https://fifth.example'
+  await harness.supervisor.fetch(read(fifth), undefined, false)
+  assert.deepEqual(harness.links[0].calls.slice(-2), [
+    `GET ${fifth}/@${TIMEOUTS.check}`,
+    `POST ${fifth}/rpc@${TIMEOUTS.fetch}`
+  ])
+})
+
 test('an unreachable destination does not reset a tunnel that just served another one', async () => {
   const harness = createHarness(request => {
     if (request.url.startsWith(OTHER)) throw new Error('TLS handshake rejected')

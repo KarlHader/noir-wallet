@@ -28,12 +28,15 @@ import { DEFAULT_NETWORK, getNetworkConfig } from '@/lib/runtime-network'
 import { DedupPromise, ReadyFlag, TimeoutError, withTimeout } from '@/lib/async-utils'
 import { WALLET_CONFIG } from '@/config/wallet'
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
-import { NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE } from '@/core/nym/private-broadcast-protocol'
+import {
+  NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE,
+  NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE
+} from '@/core/nym/private-broadcast-protocol'
 import {
   NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE,
-  parseNymTextReply,
-  type NymTextRequest,
-  type NymTextResponse
+  parseNymRelayReply,
+  type NymRelayRequest,
+  type NymRelayResponse
 } from '@/core/nym/private-fetch-relay'
 import { isRetryableWalletRpcError, isWalletDirtyError } from '@/core/zcash/wallet-rpc-errors'
 import { getOwnExtensionSenderContext } from '@/lib/runtime-message-security'
@@ -352,15 +355,21 @@ async function forwardToOffscreen<T = any>(
 }
 
 export async function forwardNymPrivateFetchToOffscreen(
-  request: NymTextRequest
-): Promise<NymTextResponse> {
+  request: NymRelayRequest
+): Promise<NymRelayResponse> {
   await ensureOffscreenDocument()
   const reply: unknown = await withTimeout(
     chrome.runtime.sendMessage({ type: NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE, request }),
     NYM_PRIVATE_BROADCAST.relayTimeoutMs,
     'Nym private request'
   )
-  return parseNymTextReply(reply)
+  return parseNymRelayReply(reply)
+}
+
+/** Asks the offscreen document to build its tunnel and prove it reaches `origins`. */
+export async function prewarmNymTunnelInOffscreen(origins: readonly string[]): Promise<void> {
+  await ensureOffscreenDocument()
+  await chrome.runtime.sendMessage({ type: NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE, origins })
 }
 
 export async function closeNymTunnelInOffscreen(): Promise<void> {

@@ -83,6 +83,8 @@ export function planNymTunnelClient(
 
 /** Sent by the background so the offscreen document drops its tunnel. */
 export const NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE = 'NYM_TUNNEL_CLOSE_OFFSCREEN'
+/** Sent by the background so the offscreen document readies its tunnel for `origins`. */
+export const NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE = 'NYM_TUNNEL_PREWARM_OFFSCREEN'
 
 const MAX_PREWARM_ORIGINS = 8
 
@@ -105,7 +107,7 @@ export function nymPrewarmOrigins(urls: readonly unknown[]): string[] {
   return [...origins]
 }
 
-function lightwalletdMethod(url: URL): string | null {
+export function lightwalletdMethod(url: URL): string | null {
   const index = url.pathname.lastIndexOf(LIGHTWALLETD_SERVICE_PATH)
   if (index < 0) return null
   return url.pathname.slice(index + LIGHTWALLETD_SERVICE_PATH.length)
@@ -182,14 +184,61 @@ export const NYM_ROUTE_CATEGORIES = Object.freeze([
 
 export type NymRouteCategory = keyof NymRouteSwitches
 
-export function isNymRouteCategory(value: unknown): value is NymRouteCategory {
-  return typeof value === 'string' && (NYM_ROUTE_CATEGORIES as readonly string[]).includes(value)
+/**
+ * The request groups the user switches. The Zcash categories and the router's request kinds
+ * are the finer detail behind them and never appear in settings.
+ */
+export const NYM_ROUTE_GROUPS = Object.freeze([
+  'sendAndSwap',
+  'balancesAndHistory',
+  'marketAndOther'
+] as const)
+
+export type NymRouteGroup = (typeof NYM_ROUTE_GROUPS)[number]
+export type NymRouteGroupSwitches = Readonly<Record<NymRouteGroup, boolean>>
+
+export function isNymRouteGroup(value: unknown): value is NymRouteGroup {
+  return typeof value === 'string' && (NYM_ROUTE_GROUPS as readonly string[]).includes(value)
 }
 
-/** The user's Nym choice: the main switch, and the categories it covers while it is on. */
+/** The group whose switch each Zcash category follows. */
+export const NYM_CATEGORY_GROUPS: Readonly<Record<NymRouteCategory, NymRouteGroup>> = Object.freeze(
+  {
+    broadcast: 'sendAndSwap',
+    feeQuote: 'sendAndSwap',
+    zecSwap: 'sendAndSwap',
+    transactionLookup: 'balancesAndHistory',
+    transparentHistory: 'balancesAndHistory',
+    transparentUtxos: 'balancesAndHistory'
+  }
+)
+
+/** Builds the switch for every group from one rule. */
+export function nymRouteGroupSwitches(
+  routed: (group: NymRouteGroup) => boolean
+): NymRouteGroupSwitches {
+  return Object.freeze(
+    Object.fromEntries(NYM_ROUTE_GROUPS.map(group => [group, routed(group)]))
+  ) as unknown as NymRouteGroupSwitches
+}
+
+/** Accepts only a complete set of switches, so a missing group is never read as "direct". */
+export function parseNymRouteGroupSwitches(value: unknown): NymRouteGroupSwitches | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const switches = value as Record<string, unknown>
+  if (Object.keys(switches).length !== NYM_ROUTE_GROUPS.length) return null
+  if (NYM_ROUTE_GROUPS.some(group => typeof switches[group] !== 'boolean')) return null
+  return nymRouteGroupSwitches(group => switches[group] === true)
+}
+
+/**
+ * The user's Nym choice: the main switch and the groups it covers while it is on. `routes`
+ * gives the same choice per Zcash category, for the Zcash Worker.
+ */
 export interface NymRouting {
   readonly enabled: boolean
   readonly routes: NymRouteSwitches
+  readonly groups: NymRouteGroupSwitches
 }
 
 /** Builds the switch for every category from one rule. */
@@ -226,7 +275,7 @@ function intentsSwapMethod(url: URL): string | null {
 }
 
 /** The node height read accompanies transaction monitoring. */
-function zcashNodeRpcRouteCategory(method: string): keyof NymRouteSwitches | null {
+export function zcashNodeRpcRouteCategory(method: string): keyof NymRouteSwitches | null {
   switch (method) {
     case 'getrawtransaction':
     case 'getblockcount':
@@ -238,7 +287,7 @@ function zcashNodeRpcRouteCategory(method: string): keyof NymRouteSwitches | nul
   }
 }
 
-function lightwalletdRouteCategory(method: string | null): keyof NymRouteSwitches | null {
+export function lightwalletdRouteCategory(method: string | null): keyof NymRouteSwitches | null {
   switch (method) {
     case 'SendTransaction':
       return 'broadcast'

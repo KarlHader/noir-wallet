@@ -3,7 +3,7 @@ import {
   nymRoutedCategories,
   requiresZcashNodeRpcNymRoute
 } from '../core/nym/private-broadcast-protocol.ts'
-import { nymPrivateTextFetchUntil } from '../core/nym/private-fetch-relay.ts'
+import { nymRelayFetchUntil } from '../core/nym/private-fetch-relay.ts'
 import { readNymRouting } from '../infrastructure/chains/nym-private-broadcast-preferences.ts'
 import { FetchHttpError, fetchJsonWithTimeout } from './fetch-utils.ts'
 
@@ -88,7 +88,7 @@ async function privateNodeRpc<T>(
   body: string,
   signal?: AbortSignal
 ): Promise<JsonRpcResponse<T>> {
-  const response = await nymPrivateTextFetchUntil(
+  const response = await nymRelayFetchUntil(
     {
       url: baseUrl,
       method: 'POST',

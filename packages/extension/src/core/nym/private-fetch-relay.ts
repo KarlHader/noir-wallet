@@ -1,30 +1,41 @@
 /**
- * Text requests that must leave through the Nym tunnel (zcashd lookups, ZEC swap requests).
- * Extension pages ask the background, which forwards to the offscreen document that owns the
- * tunnel. A failure is returned to the caller; nothing falls back to a direct request.
+ * Requests that must leave through the Nym tunnel. Extension pages ask the background, which
+ * forwards to the offscreen document that owns the tunnel. A failure is returned to the
+ * caller; nothing falls back to a direct request.
  */
+
+import { base64ToBytes, bytesToBase64 } from '@/lib/bytes'
 
 export const NYM_PRIVATE_FETCH_MESSAGE = 'NYM_PRIVATE_FETCH'
 export const NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE = 'NYM_PRIVATE_FETCH_OFFSCREEN'
 
-const MAX_REQUEST_BODY_CHARS = 64 * 1024
-const MAX_HEADERS = 16
+const RELAY_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
+export type NymRelayMethod = (typeof RELAY_METHODS)[number]
 
-export interface NymTextRequest {
+// Runtime messages are JSON, so a body crosses contexts as text or as base64 characters. The
+// bound leaves room for the largest request the wallet sends, a 2 MB raw transaction in hex.
+const MAX_REQUEST_BODY_CHARS = 4 * 1024 * 1024
+const MAX_HEADERS = 64
+
+export interface NymRelayRequest {
   url: string
-  method: 'GET' | 'POST'
+  method: NymRelayMethod
   headers: [string, string][]
   bodyText: string | null
+  /** A body that is not UTF-8 text; `bodyText` is then empty. */
+  bodyBase64?: string
 }
 
-export interface NymTextResponse {
+export interface NymRelayResponse {
   status: number
   statusText: string
   headers: [string, string][]
   bodyText: string
+  /** A body that is not UTF-8 text; `bodyText` is then empty. */
+  bodyBase64?: string
 }
 
-export type NymTextReply = { ok: true; response: NymTextResponse } | { ok: false; error: string }
+export type NymRelayReply = { ok: true; response: NymRelayResponse } | { ok: false; error: string }
 
 function isStringPair(value: unknown): value is [string, string] {
   return (
@@ -35,15 +46,39 @@ function isStringPair(value: unknown): value is [string, string] {
   )
 }
 
-export function parseNymTextRequest(value: unknown): NymTextRequest {
+function isRelayMethod(value: unknown): value is NymRelayMethod {
+  return typeof value === 'string' && (RELAY_METHODS as readonly string[]).includes(value)
+}
+
+/**
+ * Splits body bytes into the relay's two body fields. Valid UTF-8 travels as text, which
+ * decodes back to the same bytes; anything else (gRPC-web frames) travels as base64.
+ */
+export function encodeNymRelayBody(bytes: Uint8Array): { bodyText: string; bodyBase64?: string } {
+  try {
+    return { bodyText: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
+  } catch {
+    return { bodyText: '', bodyBase64: bytesToBase64(bytes) }
+  }
+}
+
+export function decodeNymRelayBody(body: {
+  bodyText: string | null
+  bodyBase64?: string
+}): Uint8Array<ArrayBuffer> | null {
+  if (body.bodyBase64 !== undefined) return new Uint8Array(base64ToBytes(body.bodyBase64))
+  return body.bodyText === null ? null : new TextEncoder().encode(body.bodyText)
+}
+
+export function parseNymRelayRequest(value: unknown): NymRelayRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid private request')
   }
-  const { url, method, headers, bodyText } = value as Record<string, unknown>
+  const { url, method, headers, bodyText, bodyBase64 } = value as Record<string, unknown>
   if (typeof url !== 'string' || new URL(url).protocol !== 'https:') {
     throw new Error('Private requests must use HTTPS')
   }
-  if (method !== 'GET' && method !== 'POST') throw new Error('Invalid private request method')
+  if (!isRelayMethod(method)) throw new Error('Invalid private request method')
   if (!Array.isArray(headers) || headers.length > MAX_HEADERS || !headers.every(isStringPair)) {
     throw new Error('Invalid private request headers')
   }
@@ -53,12 +88,28 @@ export function parseNymTextRequest(value: unknown): NymTextRequest {
   ) {
     throw new Error('Invalid private request body')
   }
-  return { url, method, headers: headers.map(([name, v]) => [name, v]), bodyText }
+  const request: NymRelayRequest = {
+    url,
+    method,
+    headers: headers.map(([name, v]) => [name, v]),
+    bodyText
+  }
+  if (bodyBase64 !== undefined) {
+    if (
+      bodyText !== '' ||
+      typeof bodyBase64 !== 'string' ||
+      bodyBase64.length > MAX_REQUEST_BODY_CHARS
+    ) {
+      throw new Error('Invalid private request body')
+    }
+    request.bodyBase64 = bodyBase64
+  }
+  return request
 }
 
-export function parseNymTextReply(value: unknown): NymTextResponse {
+export function parseNymRelayReply(value: unknown): NymRelayResponse {
   if (!value || typeof value !== 'object') throw new Error('Private network unavailable')
-  const reply = value as Partial<NymTextReply> & { response?: Partial<NymTextResponse> }
+  const reply = value as Partial<NymRelayReply> & { response?: Partial<NymRelayResponse> }
   if (reply.ok !== true) {
     throw new Error(
       typeof (reply as { error?: unknown }).error === 'string'
@@ -73,24 +124,25 @@ export function parseNymTextReply(value: unknown): NymTextResponse {
     typeof response.statusText !== 'string' ||
     !Array.isArray(response.headers) ||
     !response.headers.every(isStringPair) ||
-    typeof response.bodyText !== 'string'
+    typeof response.bodyText !== 'string' ||
+    (response.bodyBase64 !== undefined && typeof response.bodyBase64 !== 'string')
   ) {
     throw new Error('Invalid private network response')
   }
-  return response as NymTextResponse
+  return response as NymRelayResponse
 }
 
-type Relay = (request: NymTextRequest) => Promise<NymTextResponse>
+type Relay = (request: NymRelayRequest) => Promise<NymRelayResponse>
 
 let relay: Relay = async request =>
-  parseNymTextReply(await chrome.runtime.sendMessage({ type: NYM_PRIVATE_FETCH_MESSAGE, request }))
+  parseNymRelayReply(await chrome.runtime.sendMessage({ type: NYM_PRIVATE_FETCH_MESSAGE, request }))
 
 /** The background replaces the page relay with a direct hand-off to the offscreen document. */
 export function setNymPrivateFetchRelay(next: Relay): void {
   relay = next
 }
 
-export function nymPrivateTextFetch(request: NymTextRequest): Promise<NymTextResponse> {
+export function nymRelayFetch(request: NymRelayRequest): Promise<NymRelayResponse> {
   return relay(request)
 }
 
@@ -98,12 +150,12 @@ export function nymPrivateTextFetch(request: NymTextRequest): Promise<NymTextRes
  * Relays `request` and waits for its answer. The tunnel cannot withdraw a request it was
  * handed, so `signal` only stops the wait.
  */
-export async function nymPrivateTextFetchUntil(
-  request: NymTextRequest,
+export async function nymRelayFetchUntil(
+  request: NymRelayRequest,
   signal?: AbortSignal
-): Promise<NymTextResponse> {
+): Promise<NymRelayResponse> {
   if (signal?.aborted) throw signal.reason
-  const relayed = nymPrivateTextFetch(request)
+  const relayed = nymRelayFetch(request)
   if (!signal) return relayed
   let onAbort: (() => void) | undefined
   try {
@@ -129,37 +181,36 @@ export class NymPrivateFetchError extends TypeError {
 }
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304])
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
 /**
- * A fetch for text GET and POST requests that must leave through the Nym tunnel, so callers
- * keep their own HTTP status, size, and timeout handling. Relay failures reject with
- * `NymPrivateFetchError`.
+ * A fetch for requests that must leave through the Nym tunnel, so callers keep their own HTTP
+ * status, size, and timeout handling. Relay failures reject with `NymPrivateFetchError`.
  */
 export async function nymPrivateFetch(
   input: RequestInfo | URL,
-  init: RequestInit = {}
+  init?: RequestInit
 ): Promise<Response> {
-  const signal = init.signal ?? undefined
-  const method = (init.method ?? 'GET').toUpperCase()
-  if ((method !== 'GET' && method !== 'POST') || input instanceof Request) {
-    throw new NymPrivateFetchError('Private requests support GET and POST URLs only')
+  // Normalizes the method, headers and body exactly as the platform fetch would send them.
+  const request = new Request(input, init)
+  const signal = request.signal
+  if (!isRelayMethod(request.method)) {
+    throw new NymPrivateFetchError('Private requests do not support this HTTP method')
   }
-  if (init.body !== undefined && init.body !== null && typeof init.body !== 'string') {
-    throw new NymPrivateFetchError('Private requests need a text body')
-  }
-  let response: NymTextResponse
+  let response: NymRelayResponse
   try {
-    response = await nymPrivateTextFetchUntil(
+    const body = request.body === null ? null : new Uint8Array(await request.arrayBuffer())
+    response = await nymRelayFetchUntil(
       {
-        url: input instanceof URL ? input.href : input,
-        method,
-        headers: [...new Headers(init.headers).entries()],
-        bodyText: init.body ?? null
+        url: request.url,
+        method: request.method,
+        headers: [...request.headers],
+        ...(body === null ? { bodyText: null } : encodeNymRelayBody(body))
       },
       signal
     )
   } catch (error) {
-    if (signal?.aborted) throw signal.reason
+    if (signal.aborted) throw signal.reason
     throw new NymPrivateFetchError(
       error instanceof Error ? error.message : 'Private network unavailable'
     )
@@ -167,9 +218,17 @@ export async function nymPrivateFetch(
   if (response.status < 200 || response.status > 599) {
     throw new NymPrivateFetchError('Private network returned an invalid HTTP status')
   }
-  return new Response(NULL_BODY_STATUSES.has(response.status) ? null : response.bodyText, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers
-  })
+  // The tunnel hands a redirect back unfollowed; a caller that forbids redirects must not
+  // receive it as an ordinary answer.
+  if (request.redirect === 'error' && REDIRECT_STATUSES.has(response.status)) {
+    throw new NymPrivateFetchError('Private network request was redirected')
+  }
+  try {
+    return new Response(
+      NULL_BODY_STATUSES.has(response.status) ? null : decodeNymRelayBody(response),
+      { status: response.status, statusText: response.statusText, headers: response.headers }
+    )
+  } catch {
+    throw new NymPrivateFetchError('Private network returned an invalid HTTP response')
+  }
 }

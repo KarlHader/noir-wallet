@@ -20,7 +20,7 @@ import {
   RHEA_SWAP_CHAIN_CATALOG,
   parseRheaSwapQuoteRequest
 } from '@/core/services/rhea-swap/rhea-swap-model'
-import { isNymRouteCategory } from '@/core/nym/private-broadcast-protocol'
+import { isNymRouteGroup } from '@/core/nym/private-broadcast-protocol'
 import { parseRheaSwapTransactionBinding } from '@/core/transactions/domain'
 import { isZcashOperationAnalyticsContext } from './analytics/operations'
 import { isDiagnosticContextId } from './diagnostic-log'
@@ -642,7 +642,7 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
   SET_ZERO_INDEXER_ENABLED: { required: { enabled: isBoolean } },
   GET_NYM_PRIVATE_BROADCAST_ENABLED: {},
   SET_NYM_PRIVATE_BROADCAST_ENABLED: { required: { enabled: isBoolean } },
-  SET_NYM_ROUTE_CATEGORY: { required: { category: isNymRouteCategory, enabled: isBoolean } },
+  SET_NYM_ROUTE_GROUP: { required: { group: isNymRouteGroup, enabled: isBoolean } },
   GET_NYM_PREWARM_ORIGINS: {},
   GET_ZERO_INDEXER_NODE_STATUS: { optional: { refresh: isBoolean } },
   SELECT_ZERO_INDEXER_NODE: { required: { endpointId: isNullableShortString } },
@@ -1170,7 +1170,7 @@ const TRUSTED_RUNTIME_CONTEXTS: Readonly<Record<string, readonly OwnExtensionSen
     SET_ZERO_INDEXER_ENABLED: ['extension-page'],
     GET_NYM_PRIVATE_BROADCAST_ENABLED: ['extension-page', 'offscreen-document'],
     SET_NYM_PRIVATE_BROADCAST_ENABLED: ['extension-page'],
-    SET_NYM_ROUTE_CATEGORY: ['extension-page'],
+    SET_NYM_ROUTE_GROUP: ['extension-page'],
     GET_NYM_PREWARM_ORIGINS: ['offscreen-document'],
     GET_ZERO_INDEXER_NODE_STATUS: ['extension-page'],
     SELECT_ZERO_INDEXER_NODE: ['extension-page'],
