@@ -13,8 +13,9 @@ const { version, description } = packageJson
 const extensionVersion = version.split('-')[0]
 const isTestnet = process.env.NETWORK_MODE === 'testnet'
 const developmentExtensionKey = resolveDevelopmentExtensionKey(process.env)
-// Nym gateways are chosen at runtime and reached over WebSocket Secure.
-const nymGatewayConnectSource = process.env.NYM_PRIVATE_BROADCAST === '1' ? ' wss:' : ''
+// Nym gateways are chosen at runtime and reached over WebSocket Secure. Matches the build
+// switch in vite.config.ts.
+const nymGatewayConnectSource = process.env.NYM_PRIVATE_BROADCAST !== '0' ? ' wss:' : ''
 const earlyEvmProviderEnabled = parseEnabledChainFeatureFlags(
   process.env.ENABLED_CHAIN_FEATURE_FLAGS,
   ALL_CHAIN_FEATURE_FLAGS

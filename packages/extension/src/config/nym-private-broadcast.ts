@@ -1,7 +1,7 @@
 /**
- * Routing Zcash broadcasts through the Nym mixnet. `available` is the build-time switch that
- * packages the tunnel (`NYM_PRIVATE_BROADCAST=1`, isolated builds only; release builds leave it
- * off). In a build that has it, the user's wallet setting decides whether requests are routed.
+ * Routing the wallet's requests through the Nym mixnet. `available` is the build-time switch
+ * that packages the tunnel (every build, unless built with `NYM_PRIVATE_BROADCAST=0`). In a
+ * build that has it, the user's wallet setting decides whether requests are routed.
  */
 export const NYM_PRIVATE_BROADCAST = Object.freeze({
   available: typeof __NYM_PRIVATE_BROADCAST__ === 'boolean' && __NYM_PRIVATE_BROADCAST__,
