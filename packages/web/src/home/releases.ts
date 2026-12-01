@@ -33,6 +33,8 @@ const HOUR = 60 * 60 * 1000
 
 /** How long the "Try the extension" pill marks a new release, from its publication on GitHub */
 export const UPDATE_MARK_MS = 24 * HOUR
+/** How many days the home page announces a new release above its headline */
+export const RELEASE_NEWS_DAYS = 7
 
 const DAY_FORMAT = new Intl.DateTimeFormat('en-US', {
   month: 'short',
@@ -127,6 +129,17 @@ export function mayBeNewRelease(date: string | null, now: number): boolean {
   const day = Date.parse(`${date}T00:00:00Z`)
   if (Number.isNaN(day)) return false
   return now >= day - 24 * HOUR && now < day + 72 * HOUR
+}
+
+/**
+ * Whether the home page announces the release: from its day in CHANGELOG.md (UTC) for
+ * RELEASE_NEWS_DAYS days. A day is close enough for a week, and it needs nothing but the build.
+ */
+export function isReleaseNews(date: string | null, now: number): boolean {
+  if (date === null) return false
+  const day = Date.parse(`${date}T00:00:00Z`)
+  if (Number.isNaN(day)) return false
+  return now >= day && now < day + RELEASE_NEWS_DAYS * 24 * HOUR
 }
 
 export function isNewRelease(publishedAt: number, now: number): boolean {

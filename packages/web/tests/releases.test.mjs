@@ -2,12 +2,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
+  RELEASE_NEWS_DAYS,
   UPDATE_MARK_MS,
   changelogDates,
   compareVersions,
   formatReleaseDay,
   isMajorRelease,
   isNewRelease,
+  isReleaseNews,
   mayBeNewRelease,
   publishedAtOf,
   releaseLines,
@@ -159,4 +161,15 @@ test("the repository's own release notes read cleanly", () => {
   }
   // The release script puts each new version in both files, so the latest one has its day
   assert.notEqual(releases[0].date, null, `CHANGELOG.md has no day for ${releases[0].version}`)
+})
+
+test('the home page announces a release for a week from its CHANGELOG.md day', () => {
+  const day = Date.parse('2026-11-27T00:00:00Z')
+  const week = RELEASE_NEWS_DAYS * 24 * HOUR
+  assert.equal(isReleaseNews('2026-11-27', day - 1), false)
+  assert.equal(isReleaseNews('2026-11-27', day), true)
+  assert.equal(isReleaseNews('2026-11-27', day + week - 1), true)
+  assert.equal(isReleaseNews('2026-11-27', day + week), false)
+  assert.equal(isReleaseNews(null, day), false)
+  assert.equal(isReleaseNews('soon', day), false)
 })

@@ -324,6 +324,54 @@
 .hero-copy .inner > * {
   pointer-events: auto;
 }
+/* The week-long note about a new release, above the headline (Hero.tsx). It takes most of the
+   column's top padding, so the copy grows by only ~20 px. */
+.hero-copy .inner.has-news {
+  padding-top: 8px;
+}
+.hero-news {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  margin-bottom: 18px;
+  padding: 5px 14px 5px 5px;
+  border: 1px solid rgba(61, 255, 190, 0.35);
+  border-radius: 999px;
+  background: rgba(10, 14, 12, 0.75);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: #e8e8e8;
+  font-size: 14px;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
+}
+.hero-news:hover {
+  border-color: var(--mint);
+  background-color: rgba(14, 38, 30, 0.88);
+}
+.hero-news:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 3px;
+}
+.hero-news b {
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--mint);
+  color: #000;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.hero-news em {
+  font-style: normal;
+  color: var(--mint);
+}
 .hero h1 {
   /* Breaks after "Privacy-first" at every width, as in the mock */
   max-width: 8.8em;
@@ -1909,6 +1957,9 @@
   .hero-copy .inner {
     padding-top: 35px;
   }
+  .hero-copy .inner.has-news {
+    padding-top: 14px;
+  }
   .hero h1 {
     font-size: 40px;
   }
@@ -2480,5 +2531,12 @@
   .hw-steps li:hover .hw-icon,
   .provider:hover {
     transform: none;
+  }
+}
+
+/* Narrow phones: the release note keeps its version and arrow */
+@media (max-width: 420px) {
+  .hero-news-more {
+    display: none;
   }
 }

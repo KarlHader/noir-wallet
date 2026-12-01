@@ -16,6 +16,7 @@ import { loadDemo } from './demoLoader'
 import { Icon } from './Icon'
 import { prefersReducedMotion, useInView } from './motion'
 import { TypeIn } from './TypeIn'
+import { isReleaseNews } from './releases'
 import { useNewRelease } from './useNewRelease'
 
 /** Each chain is drawn in its own color (see .tone-* in site.css). */
@@ -404,13 +405,29 @@ export function Hero({ onTry }: { onTry: () => void }) {
   const warm = () => void loadDemo()
   // For 24 hours after a wallet release, the pill carries an update mark (useNewRelease.ts)
   const newRelease = useNewRelease(__LATEST_RELEASE__)
+  // For a week after a release, a note above the headline links to its notes (releases.ts)
+  const [news] = useState(() => isReleaseNews(__LATEST_RELEASE__.date, Date.now()))
 
   return (
     <section className={`hero${shielded ? ' is-shield' : ''}`} aria-labelledby="hero-title">
       <div ref={stageRef} className="hero-stage">
         <div className="hero-copy">
           <div ref={columnRef} className="hero-wrap">
-            <div className="inner" data-dim="26">
+            <div className={news ? 'inner has-news' : 'inner'} data-dim="26">
+              {news ? (
+                <a
+                  className="hero-news"
+                  href={`/changelog#v${__LATEST_RELEASE__.version}`}
+                  data-reveal="up"
+                >
+                  <b>New</b>
+                  <span>Noir Wallet {__LATEST_RELEASE__.version} is out</span>
+                  <em>
+                    <span className="hero-news-more">See what’s new </span>
+                    <span aria-hidden="true">→</span>
+                  </em>
+                </a>
+              ) : null}
               <h1 id="hero-title" data-reveal="type">
                 <TypeIn text="The Privacy-first Multichain Wallet" />
               </h1>
