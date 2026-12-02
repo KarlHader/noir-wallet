@@ -16,6 +16,7 @@ import {
 import { serveNymWorkerPort } from '@/core/nym/worker-port-host'
 import { readNymRoutingFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import {
+  closeNymTunnel,
   nymTunnelRelayFetch,
   nymTunnelHost,
   nymTunnelWorkerFetch,
@@ -76,7 +77,7 @@ if (__NYM_PRIVATE_BROADCAST__) {
     serveNymWorkerPort(channel.port1, {
       readRouting: async () => {
         const routing = await readNymRoutingFromBackground()
-        if (!routing.enabled) nymTunnelHost.close()
+        if (!routing.enabled) closeNymTunnel()
         return routing
       },
       fetch: (request, withdrawn, tag) => nymTunnelWorkerFetch(request, withdrawn, tag)
@@ -1145,7 +1146,7 @@ if (__NYM_PRIVATE_BROADCAST__) {
       chrome.runtime.id,
       SERVICE_WORKER_PATH
     )
-    if (authorized) nymTunnelHost.close()
+    if (authorized) closeNymTunnel()
     sendResponse({ ok: authorized })
     return true
   })

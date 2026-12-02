@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react'
 import { Navigate } from 'react-router-dom'
 import { ToastContainer } from './components/common/ToastContainer'
 import { TestnetModeBanner } from './components/shell/TestnetModeBanner'
+import { NymTunnelNotice } from './components/shell/NymTunnelNotice'
 import { RouterProvider, Routes, Route, useLocation, useNavigate } from './provider/Router'
 import { SecretPhraseBackupBanner } from './components/shell/SecretPhraseBackupBanner'
 import { ModalProvider } from './provider/ModalManager'
@@ -410,6 +411,7 @@ function AppContent() {
   const content = (
     <div className="flex h-full min-h-full w-full flex-col bg-background">
       <TestnetModeBanner />
+      <NymTunnelNotice />
       {!location.pathname.startsWith('/onboarding') &&
         location.pathname !== '/unlock' &&
         location.pathname !== '/approval' &&

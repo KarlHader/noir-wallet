@@ -377,6 +377,32 @@ test('a request withdrawn while the tunnel was being built is never sent', async
   assert.equal(harness.links.length, 1)
 })
 
+test('a request with a bounded wait fails unsent while the build goes on for the retry', async () => {
+  let release
+  const gate = new Promise(resolve => {
+    release = resolve
+  })
+  const harness = createHarness(async request => {
+    if (isProbe(request)) await gate
+    return ok()
+  })
+  let sent = 0
+  const onSent = () => (sent += 1)
+  await assert.rejects(
+    harness.supervisor.fetch(send(NODE), undefined, true, { limitMs: 5, onSent }),
+    /^Error: Private broadcast network unavailable: Nym tunnel timed out/
+  )
+  assert.equal(sent, 0)
+  assert.ok(!harness.links[0].calls.some(call => call.startsWith('POST')))
+  assert.equal(harness.links[0].closed, false)
+
+  release()
+  // The build outlived the wait, so the same tunnel carries the retry.
+  await harness.supervisor.fetch(send(NODE), undefined, true, { onSent })
+  assert.equal(sent, 1)
+  assert.equal(harness.links.length, 1)
+})
+
 test('a failed request does not interrupt another request in the same tunnel', async () => {
   let releaseRequest
   const requestGate = new Promise(resolve => {

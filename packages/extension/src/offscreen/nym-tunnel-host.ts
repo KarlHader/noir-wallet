@@ -17,8 +17,18 @@ import {
   type NymRelayResponse
 } from '@/core/nym/private-fetch-relay'
 import { describeNymRequest, NYM_KIND_LOG_NAMES } from '@/core/nym/route-log'
-import { classifyNymRequest, NYM_KIND_GROUPS, type NymRequestKind } from '@/core/nym/route-policy'
-import { NymTunnelSupervisor, type NymTunnelLink } from '@/core/nym/tunnel-supervisor'
+import {
+  classifyNymRequest,
+  isUserAwaitedNymKind,
+  NYM_KIND_GROUPS,
+  type NymRequestKind
+} from '@/core/nym/route-policy'
+import { createNymTunnelStatusReporter, NYM_TUNNEL_STATUS_MESSAGE } from '@/core/nym/tunnel-status'
+import {
+  NymTunnelSupervisor,
+  type NymTunnelLink,
+  type NymTunnelWait
+} from '@/core/nym/tunnel-supervisor'
 import { readNymPrewarmOriginsFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { withTimeout } from '@/lib/async-utils'
 
@@ -266,18 +276,62 @@ const REPEATABLE_KINDS: ReadonlySet<NymRequestKind> = new Set([
   'swapStatus'
 ])
 
-/**
- * A request that must not be sent twice (a broadcast, a swap order) or that belongs to a Zcash
- * category is sent only after the tunnel proved it reaches the destination. Reads are safe to
- * repeat, so a ready tunnel carries them at once.
- */
-function needsProvenDestination(request: NymFetchRequest): boolean {
+/** The kind the tunnel reads from its own copy of a request; null for one it would not route. */
+function ownRequestKind(request: NymFetchRequest): NymRequestKind | null {
   const decision = classifyNymRequest({
     url: request.url,
     method: request.method,
     bodyText: requestBodyText(request.body, Number.POSITIVE_INFINITY)
   })
-  return decision.route !== 'nym' || !REPEATABLE_KINDS.has(decision.kind)
+  return decision.route === 'nym' ? decision.kind : null
+}
+
+/**
+ * A request that must not be sent twice (a broadcast, a swap order) or that belongs to a Zcash
+ * category is sent only after the tunnel proved it reaches the destination. Reads are safe to
+ * repeat, so a ready tunnel carries them at once.
+ */
+function needsProvenDestination(kind: NymRequestKind | null): boolean {
+  return kind === null || !REPEATABLE_KINDS.has(kind)
+}
+
+/** Tells the wallet's pages, by way of the background, how the requests users wait on fare. */
+const tunnelStatus = createNymTunnelStatusReporter({
+  now: () => Date.now(),
+  publish: status => {
+    // Nobody listens while the service worker restarts; the next change reports again.
+    void chrome.runtime
+      .sendMessage({ type: NYM_TUNNEL_STATUS_MESSAGE, ...status })
+      .catch(() => undefined)
+  }
+})
+
+/**
+ * Sends a request and, when a user is waiting on its kind, follows it for the pages' notice.
+ * An estimate or quote also gives up on a tunnel that is not ready in time.
+ */
+function sendThroughTunnel(
+  request: NymFetchRequest,
+  kind: NymRequestKind | null,
+  withdrawn: AbortSignal | undefined,
+  proveFirst: boolean
+): Promise<NymFetchResponse> {
+  if (kind === null || !isUserAwaitedNymKind(kind)) {
+    return nymTunnelHost.fetch(request, withdrawn, proveFirst)
+  }
+  const estimate = NYM_KIND_GROUPS[kind] === 'estimate'
+  return tunnelStatus.track(sent => {
+    const wait: NymTunnelWait = { onSent: sent }
+    // The Zcash Worker bounds its own fee quote and withdraws it.
+    if (estimate && !withdrawn) wait.limitMs = NYM_PRIVATE_BROADCAST.estimateTunnelWaitMs
+    return nymTunnelHost.fetch(request, withdrawn, proveFirst, wait)
+  }, estimate)
+}
+
+/** Drops the tunnel and its record, when the user turns Nym routing off. */
+export function closeNymTunnel(): void {
+  nymTunnelHost.close()
+  tunnelStatus.reset()
 }
 
 /** The Zcash Worker's own requests, named by the Worker's log number. */
@@ -287,7 +341,7 @@ export function nymTunnelWorkerFetch(
   tag?: string
 ): Promise<NymFetchResponse> {
   if (isNymRequestTag(tag)) noteCallerLabel(request, { tag })
-  return nymTunnelHost.fetch(request, withdrawn)
+  return sendThroughTunnel(request, ownRequestKind(request), withdrawn, true)
 }
 
 export async function nymTunnelRelayFetch(request: NymRelayRequest): Promise<NymRelayResponse> {
@@ -298,10 +352,13 @@ export async function nymTunnelRelayFetch(request: NymRelayRequest): Promise<Nym
     body: decodeNymRelayBody(request)
   }
   noteCallerLabel(tunnelRequest, { tag: request.tag, kind: request.kind })
-  const response = await nymTunnelHost.fetch(
+  const ownKind = ownRequestKind(tunnelRequest)
+  const response = await sendThroughTunnel(
     tunnelRequest,
+    // The caller's kind wins: it knows what a method shared by two kinds was asked for.
+    request.kind ?? ownKind,
     undefined,
-    needsProvenDestination(tunnelRequest)
+    needsProvenDestination(ownKind)
   )
   return {
     status: response.status,

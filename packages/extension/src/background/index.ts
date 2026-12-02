@@ -154,6 +154,11 @@ import {
 import { readNymRouting } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { createNymRoutingSettings } from './nym-routing-settings'
 import {
+  NYM_TUNNEL_STATUS_MESSAGE,
+  NYM_TUNNEL_STATUS_STORAGE_KEY,
+  parseNymTunnelStatus
+} from '@/core/nym/tunnel-status'
+import {
   NYM_PRIVATE_FETCH_MESSAGE,
   parseNymRelayRequest,
   setNymPrivateFetchRelay,
@@ -2868,7 +2873,11 @@ async function applyLatestZeroIndexerRuntime(): Promise<string | undefined> {
 const nymRoutingSettings = createNymRoutingSettings({
   applySendTimeout: () => enqueueZeroIndexerUpdate(applyLatestZeroIndexerRuntime),
   openTunnel: async () => prewarmNymTunnelInOffscreen(await getNymPrewarmOrigins()),
-  closeTunnel: closeNymTunnelInOffscreen
+  closeTunnel: async () => {
+    await closeNymTunnelInOffscreen()
+    // With no offscreen document there is nobody left to withdraw the tunnel's last report.
+    await chrome.storage.session.remove(NYM_TUNNEL_STATUS_STORAGE_KEY)
+  }
 })
 
 /**
@@ -4001,6 +4010,14 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
       .then(origins => sendResponse({ success: true, origins }))
       .catch(() => sendResponse({ success: false }))
     return true
+  }
+
+  if (message.type === NYM_TUNNEL_STATUS_MESSAGE) {
+    // The wallet's pages read the tunnel's latest report from session storage.
+    void chrome.storage.session
+      .set({ [NYM_TUNNEL_STATUS_STORAGE_KEY]: parseNymTunnelStatus(message) })
+      .catch(() => undefined)
+    return false
   }
 
   if (message.type === 'GET_ZERO_INDEXER_NODE_STATUS') {

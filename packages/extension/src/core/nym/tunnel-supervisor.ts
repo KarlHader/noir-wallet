@@ -1,3 +1,4 @@
+import { withTimeout } from '@/lib/async-utils'
 import {
   isReachableResponse,
   isRefusedExitResponse,
@@ -34,6 +35,17 @@ export interface NymTunnelSupervisorOptions {
   log?(message: string): void
   /** Names a request in the log; defaults to the Zcash category label. */
   label?(request: NymFetchRequest): string
+}
+
+/** How a request a user is watching waits for the tunnel. */
+export interface NymTunnelWait {
+  /**
+   * Bound on the wait for a usable tunnel. Past it the request fails unsent while the build
+   * goes on, so the next try finds the tunnel further along.
+   */
+  limitMs?: number
+  /** Called once the request entered the tunnel. */
+  onSent?(): void
 }
 
 const RESET_MESSAGE = 'Private broadcast network was reset'
@@ -85,11 +97,14 @@ export class NymTunnelSupervisor {
    * carries it without the destination check, whose result the request itself would report
    * anyway. With many destinations in use, checking each one first would hold every first
    * request behind a queue of checks.
+   *
+   * `wait` is for a request a user is watching, see {@link NymTunnelWait}.
    */
   async fetch(
     request: NymFetchRequest,
     withdrawn?: AbortSignal,
-    proveFirst = true
+    proveFirst = true,
+    wait: NymTunnelWait = {}
   ): Promise<NymFetchResponse> {
     const label = `#${++this.requestCount} ${(this.options.label ?? nymRequestLabel)(request)}`
     const log = (message: string) => this.options.log?.(`${label}: ${message}`)
@@ -111,7 +126,9 @@ export class NymTunnelSupervisor {
       let link: NymTunnelLink
       try {
         origin = new URL(request.url).origin
-        link = (proveFirst ? null : this.usableLink()) ?? (await this.ensureHealthy(origin))
+        link =
+          (proveFirst ? null : this.usableLink()) ??
+          (await this.healthyWithin(origin, wait.limitMs))
         if (withdrawn?.aborted) throw new Error('request was withdrawn')
       } catch (error) {
         // Nothing was sent: callers rely on this prefix to say so.
@@ -126,6 +143,7 @@ export class NymTunnelSupervisor {
       const startedAt = this.options.now()
       sentAt = startedAt
       log(`SENT after waiting ${since(queuedAt)} ms for the tunnel`)
+      wait.onSent?.()
       this.requestsInTunnel += 1
       try {
         const response = await link.fetch(request, this.options.fetchTimeoutMs)
@@ -217,6 +235,15 @@ export class NymTunnelSupervisor {
       if (other !== origin && this.isFresh(other)) return true
     }
     return false
+  }
+
+  /** `ensureHealthy`, no longer awaited once `limitMs` passed; the build itself goes on. */
+  private healthyWithin(origin: string, limitMs: number | undefined): Promise<NymTunnelLink> {
+    const ready = this.ensureHealthy(origin)
+    if (limitMs === undefined) return ready
+    // Once the wait is over, a failure of the build is no longer this request's to report.
+    ready.catch(() => undefined)
+    return withTimeout(ready, limitMs, 'Nym tunnel')
   }
 
   private async ensureHealthy(origin: string): Promise<NymTunnelLink> {

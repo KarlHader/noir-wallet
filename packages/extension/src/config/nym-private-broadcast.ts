@@ -53,6 +53,11 @@ export const NYM_PRIVATE_BROADCAST = Object.freeze({
   /** While a send is being prepared, the tunnel is re-proven at most this often. */
   prewarmIntervalMs: 30_000,
   fetchTimeoutMs: 150_000,
+  /**
+   * How long an estimate or quote waits for a usable tunnel before it fails unsent. Covers one
+   * tunnel build with its destination check; the build goes on, so the next try starts ahead.
+   */
+  estimateTunnelWaitMs: 60_000,
   maxTunnelBuildAttempts: 3,
   /**
    * Wait for one relayed request (an estimate or quote, a status lookup, a history read). A

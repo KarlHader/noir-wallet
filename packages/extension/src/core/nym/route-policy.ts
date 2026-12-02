@@ -64,6 +64,25 @@ export const NYM_KIND_GROUPS: Readonly<Record<NymRequestKind, NymRouteGroup>> = 
   nearHistory: 'nearHistory'
 })
 
+/** Sent once, on a user's confirmation. */
+const SUBMISSION_KINDS: ReadonlySet<NymRequestKind> = new Set([
+  'broadcast',
+  'evmBroadcast',
+  'solanaBroadcast',
+  'nearBroadcast',
+  'bitcoinBroadcast',
+  'swapOrder'
+])
+
+/**
+ * Whether a user is waiting on requests of `kind`: the estimate or quote on the form in front
+ * of them, or the broadcast they just confirmed. Status lookups and history reads run
+ * unattended.
+ */
+export function isUserAwaitedNymKind(kind: NymRequestKind): boolean {
+  return NYM_KIND_GROUPS[kind] === 'estimate' || SUBMISSION_KINDS.has(kind)
+}
+
 // A plain set, so no inherited property of the table is ever read as a kind.
 const NYM_REQUEST_KINDS: ReadonlySet<string> = new Set(Object.keys(NYM_KIND_GROUPS))
 
