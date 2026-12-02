@@ -1,3 +1,4 @@
+import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import {
   NYM_TUNNEL_PORT_MESSAGE,
   type NymFetchRequest,
@@ -41,7 +42,10 @@ async function handle(port: MessagePort, command: NymTunnelCommand): Promise<voi
   try {
     if (command.kind === 'setup') {
       const { setupMixTunnel } = await loadMixFetch()
-      await setupMixTunnel({ clientId: command.clientId })
+      await setupMixTunnel({
+        clientId: command.clientId,
+        dnsTimeoutMs: NYM_PRIVATE_BROADCAST.tunnelDnsTimeoutMs
+      })
       const reply: NymTunnelReply = { id: command.id, ok: true }
       port.postMessage(reply)
       return

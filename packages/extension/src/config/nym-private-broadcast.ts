@@ -39,6 +39,12 @@ export const NYM_PRIVATE_BROADCAST = Object.freeze({
    */
   feeQuoteTimeoutMs: 45_000,
   tunnelSetupTimeoutMs: 90_000,
+  /**
+   * The tunnel's bound on resolving a host through one DoH resolver, in place of its 8 s
+   * default. Each lookup opens a connection to the resolver through the mixnet, measured at
+   * 3 to 10 s; a lookup that outlasts the bound on all three resolvers fails the request.
+   */
+  tunnelDnsTimeoutMs: 20_000,
   healthCheckTimeoutMs: 60_000,
   /** Re-check of a destination the tunnel already reached; such answers arrive within seconds. */
   recheckTimeoutMs: 20_000,
