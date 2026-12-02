@@ -97,11 +97,11 @@ test('the log holds the Nym requests and nothing of the direct traffic', async t
 
   await fetch(NODE, broadcast)
   assert.deepEqual(lines, [
-    `info bg#1 【nym-广播与状态】 ${BROADCAST}: handed to the tunnel`,
-    `info bg#1 【nym-广播与状态】 ${BROADCAST}: answered HTTP 200 after 25 ms`
+    `info bg#1 【nym-广播】 ${BROADCAST}: handed to the tunnel`,
+    `info bg#1 【nym-广播】 ${BROADCAST}: answered HTTP 200 after 25 ms`
   ])
-  // The tunnel's log repeats the caller's number and the group it routed the request by.
-  assert.deepEqual(tunnelled, [{ url: NODE, label: { tag: 'bg#1', group: 'broadcast' } }])
+  // The tunnel's log repeats the caller's number and the kind it routed the request as.
+  assert.deepEqual(tunnelled, [{ url: NODE, label: { tag: 'bg#1', kind: 'evmBroadcast' } }])
 })
 
 test('a request its own switch released names the group that let it go', async t => {
@@ -109,26 +109,48 @@ test('a request its own switch released names the group that let it go', async t
   const { lines, direct, tunnelled, fetch } = routedFetch()
 
   await fetch(NODE, broadcast)
-  // Without `nym-`: the request went directly, under the group the user turned off.
-  assert.deepEqual(lines, [
-    `info bg#1 【广播与状态】 ${BROADCAST}: direct (the 广播与状态 group is off)`
-  ])
+  // Without `nym-`: the request went directly. The line names the kind, the reason the switch.
+  assert.deepEqual(lines, [`info bg#1 【广播】 ${BROADCAST}: direct (the 广播与状态 group is off)`])
   assert.deepEqual(direct, [NODE])
   assert.deepEqual(tunnelled, [])
+})
+
+test('a broadcast and the status lookups after it read apart under their one switch', async t => {
+  stubNymPreference(t, true)
+  const { lines, tunnelled, fetch } = routedFetch()
+
+  await fetch(NODE, broadcast)
+  await fetch(NODE, { method: 'POST', body: rpc('eth_getTransactionReceipt') })
+  await fetch('https://api.rhea.finance/api/swap/order-submit', { method: 'POST', body: '{}' })
+  await fetch('https://api.rhea.finance/api/swap/order-status')
+  assert.deepEqual(
+    lines.filter(line => line.includes('handed to the tunnel')),
+    [
+      `info bg#1 【nym-广播】 ${BROADCAST}: handed to the tunnel`,
+      'info bg#2 【nym-状态查询】 evmTransactionLookup POST node.example rpc eth_getTransactionReceipt: handed to the tunnel',
+      'info bg#3 【nym-广播】 swapOrder POST api.rhea.finance/api/swap/order-submit: handed to the tunnel',
+      'info bg#4 【nym-状态查询】 swapStatus GET api.rhea.finance/api/swap/order-status: handed to the tunnel'
+    ]
+  )
+  // All four followed the one switch the settings offer.
+  assert.deepEqual(
+    tunnelled.map(({ label }) => label.kind),
+    ['evmBroadcast', 'evmTransactionLookup', 'swapOrder', 'swapStatus']
+  )
 })
 
 test('the main switch and an unreadable setting are told apart', async t => {
   stubNymPreference(t, false)
   const off = routedFetch()
   await off.fetch(NODE, broadcast)
-  assert.deepEqual(off.lines, [`info bg#1 【广播与状态】 ${BROADCAST}: direct (Nym is off)`])
+  assert.deepEqual(off.lines, [`info bg#1 【广播】 ${BROADCAST}: direct (Nym is off)`])
   assert.deepEqual(off.direct, [NODE])
 
   stubNymPreference(t, null)
   const unreadable = routedFetch()
   await assert.rejects(unreadable.fetch(NODE, broadcast))
   assert.deepEqual(unreadable.lines, [
-    `warn bg#1 【nym-广播与状态】 ${BROADCAST}: NOT SENT: the Nym setting could not be read`
+    `warn bg#1 【nym-广播】 ${BROADCAST}: NOT SENT: the Nym setting could not be read`
   ])
   // Fail-closed: nothing reached the destination.
   assert.deepEqual(unreadable.direct, [])
@@ -139,8 +161,8 @@ test('an answer the destination refused and a failure the tunnel reported are wa
   const refused = routedFetch({ tunnel: () => new Response('', { status: 503 }) })
   await refused.fetch(NODE, broadcast)
   assert.deepEqual(refused.lines, [
-    `info bg#1 【nym-广播与状态】 ${BROADCAST}: handed to the tunnel`,
-    `warn bg#1 【nym-广播与状态】 ${BROADCAST}: answered HTTP 503 after 25 ms`
+    `info bg#1 【nym-广播】 ${BROADCAST}: handed to the tunnel`,
+    `warn bg#1 【nym-广播】 ${BROADCAST}: answered HTTP 503 after 25 ms`
   ])
 
   const failed = routedFetch({
@@ -148,8 +170,8 @@ test('an answer the destination refused and a failure the tunnel reported are wa
   })
   await assert.rejects(failed.fetch(NODE, broadcast))
   assert.deepEqual(failed.lines, [
-    `info bg#1 【nym-广播与状态】 ${BROADCAST}: handed to the tunnel`,
-    `warn bg#1 【nym-广播与状态】 ${BROADCAST}: FAILED after 25 ms: TypeError: Private broadcast network unavailable`
+    `info bg#1 【nym-广播】 ${BROADCAST}: handed to the tunnel`,
+    `warn bg#1 【nym-广播】 ${BROADCAST}: FAILED after 25 ms: TypeError: Private broadcast network unavailable`
   ])
 })
 
@@ -164,8 +186,8 @@ test('a request the caller gave up on is marked as still in the tunnel', async t
   })
   await assert.rejects(fetch(NODE, { ...broadcast, signal: stop.signal }))
   assert.deepEqual(lines, [
-    `info bg#1 【nym-广播与状态】 ${BROADCAST}: handed to the tunnel`,
-    `warn bg#1 【nym-广播与状态】 ${BROADCAST}: the caller stopped waiting after 25 ms (AbortError: Aborted); the tunnel may still deliver the request`
+    `info bg#1 【nym-广播】 ${BROADCAST}: handed to the tunnel`,
+    `warn bg#1 【nym-广播】 ${BROADCAST}: the caller stopped waiting after 25 ms (AbortError: Aborted); the tunnel may still deliver the request`
   ])
 })
 
@@ -180,7 +202,7 @@ test('each request of a context is numbered in turn', async t => {
   )
 })
 
-test('the tunnel names a request by the group its caller routed it with', () => {
+test('the tunnel names a request by the kind its caller routed it as', () => {
   const lookup = {
     url: NODE,
     method: 'POST',
@@ -190,11 +212,11 @@ test('the tunnel names a request by the group its caller routed it with', () => 
   // The method alone reads as a status lookup; the caller knows it serves the history.
   assert.equal(
     nymTunnelRequestLabel(lookup),
-    '【nym-广播与状态】 transactionLookup POST node.example rpc getrawtransaction'
+    '【nym-状态查询】 transactionLookup POST node.example rpc getrawtransaction'
   )
   assert.equal(
-    nymTunnelRequestLabel(lookup, { tag: 'bg#7', group: 'zcashHistory' }),
-    'bg#7 【nym-Zcash历史】 transactionLookup POST node.example rpc getrawtransaction'
+    nymTunnelRequestLabel(lookup, { tag: 'bg#7', kind: 'transparentHistory' }),
+    'bg#7 【nym-Zcash历史】 transparentHistory POST node.example rpc getrawtransaction'
   )
   // A Zcash Worker request carries its number and is named by its own gRPC-web call.
   assert.equal(
@@ -204,7 +226,7 @@ test('the tunnel names a request by the group its caller routed it with', () => 
     ),
     'zec#3 【nym-Zcash历史】 transparentHistory POST node.example grpc GetTaddressTxids'
   )
-  // The tunnel's own errands are about no group at all.
+  // The tunnel's own errands are about no kind at all.
   assert.equal(
     nymTunnelRequestLabel({
       url: 'https://api.ipify.org/',

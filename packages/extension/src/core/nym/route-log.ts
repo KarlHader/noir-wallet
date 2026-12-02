@@ -2,22 +2,46 @@ import type { NymRouteStep, NymRouteTrace } from './fetch-router'
 import {
   lightwalletdMethod,
   nymDestinationHost,
-  NYM_GROUP_LOG_NAMES,
   type NymRouteGroup,
   type NymRouting
 } from './private-broadcast-protocol'
-import type { NymRouteDecision } from './route-policy'
+import type { NymRequestKind, NymRouteDecision } from './route-policy'
 
 /**
  * The debug log of a context's Nym requests. It follows a request from the context that made
  * it, so a request its caller gave up on can be told from one the tunnel failed, and names it
  * the same way as the tunnel's own log. Only requests the policy routes are written, so the
- * log is not buried under the wallet's direct traffic. A line carries the group, kind, HTTP
- * method, host, endpoint words and RPC method names; never a query, address, transaction ID,
- * access key or payload.
+ * log is not buried under the wallet's direct traffic. A line carries the request's name, kind,
+ * HTTP method, host, endpoint words and RPC method names; never a query, address, transaction
+ * ID, access key or payload.
  */
 
-export { NYM_GROUP_LOG_NAMES }
+/**
+ * What each kind of request is called in the log. A switch covers a transaction's broadcast
+ * and the status lookups that follow it, but the log tells them apart, so one line says whether
+ * the wallet was sending the transaction or asking about one it already sent.
+ */
+export const NYM_KIND_LOG_NAMES: Readonly<Record<NymRequestKind, string>> = Object.freeze({
+  feeQuote: '交易前试算',
+  evmEstimate: '交易前试算',
+  swapQuote: '交易前试算',
+  broadcast: '广播',
+  evmBroadcast: '广播',
+  swapOrder: '广播',
+  transactionLookup: '状态查询',
+  evmTransactionLookup: '状态查询',
+  swapStatus: '状态查询',
+  transparentHistory: 'Zcash历史',
+  evmHistory: 'EVM历史'
+})
+
+/** What each switch is called in the log, in the words of the setting the user sees. */
+export const NYM_GROUP_LOG_NAMES: Readonly<Record<NymRouteGroup, string>> = Object.freeze({
+  estimate: '交易前试算',
+  broadcast: '广播与状态',
+  zcashHistory: 'Zcash历史',
+  evmHistory: 'EVM历史'
+})
 
 /** The decision of a request worth logging: one the policy routes through Nym. */
 export type NymRoutedDecision = Extract<NymRouteDecision, { route: 'nym' }>
@@ -109,10 +133,11 @@ export function createNymRouteLog(options: NymRouteLogOptions): NymRouteLog {
     const startedAt = options.now()
     const elapsed = () => Math.round(options.now() - startedAt)
     const group = NYM_GROUP_LOG_NAMES[decision.group]
+    const name = NYM_KIND_LOG_NAMES[decision.kind]
     const described = describeNymRequest(request, decision)
-    // The tunnel's log marks its requests `nym-`; one its switch released keeps the bare group.
+    // The tunnel's log marks its requests `nym-`; one its switch released keeps the bare name.
     const label = (step: NymRouteStep) =>
-      `${tag} 【${step.step === 'direct' ? '' : 'nym-'}${group}】 ${described}`
+      `${tag} 【${step.step === 'direct' ? '' : 'nym-'}${name}】 ${described}`
 
     function line(step: NymRouteStep): [NymRouteLogLevel, string] {
       switch (step.step) {

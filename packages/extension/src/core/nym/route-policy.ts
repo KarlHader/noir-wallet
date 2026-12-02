@@ -40,6 +40,13 @@ export const NYM_KIND_GROUPS: Readonly<Record<NymRequestKind, NymRouteGroup>> = 
   evmHistory: 'evmHistory'
 })
 
+// A plain set, so no inherited property of the table is ever read as a kind.
+const NYM_REQUEST_KINDS: ReadonlySet<string> = new Set(Object.keys(NYM_KIND_GROUPS))
+
+export function isNymRequestKind(value: unknown): value is NymRequestKind {
+  return typeof value === 'string' && NYM_REQUEST_KINDS.has(value)
+}
+
 export interface NymClassifiableRequest {
   readonly url: string
   readonly method: string

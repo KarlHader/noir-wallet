@@ -415,7 +415,7 @@ for (const [directGroup, historyRoute, statusRoute] of [
   })
 }
 
-test('a node call is logged, and named to the tunnel, by the group it followed', async t => {
+test('a node call is logged, and named to the tunnel, by the kind it was asked as', async t => {
   stubNymPreference(t, true)
   stubDirectFetch(t)
   const lines = []
@@ -439,26 +439,27 @@ test('a node call is logged, and named to the tunnel, by the group it followed',
   // says which, so the log and the tunnel do not have to guess from the method.
   await getVerboseTransaction(NODE, TXID, undefined, 'transparentHistory')
   assert.deepEqual(
-    { tag: relayed[0].tag, group: relayed[0].group },
-    { tag: 'bg#1', group: 'zcashHistory' }
+    { tag: relayed[0].tag, kind: relayed[0].kind },
+    { tag: 'bg#1', kind: 'transparentHistory' }
   )
   assert.deepEqual(lines, [
     `info bg#1 【nym-Zcash历史】 transparentHistory ${lookup}: handed to the tunnel`,
     `info bg#1 【nym-Zcash历史】 transparentHistory ${lookup}: answered HTTP 200 after 25 ms`
   ])
 
+  // The status of a sent transaction reads apart from its broadcast, though one switch covers both.
   await getVerboseTransaction(NODE, TXID)
   assert.deepEqual(
-    { tag: relayed[1].tag, group: relayed[1].group },
-    { tag: 'bg#2', group: 'broadcast' }
+    { tag: relayed[1].tag, kind: relayed[1].kind },
+    { tag: 'bg#2', kind: 'transactionLookup' }
   )
   assert.deepEqual(lines.slice(2), [
-    `info bg#2 【nym-广播与状态】 transactionLookup ${lookup}: handed to the tunnel`,
-    `info bg#2 【nym-广播与状态】 transactionLookup ${lookup}: answered HTTP 200 after 25 ms`
+    `info bg#2 【nym-状态查询】 transactionLookup ${lookup}: handed to the tunnel`,
+    `info bg#2 【nym-状态查询】 transactionLookup ${lookup}: answered HTTP 200 after 25 ms`
   ])
 })
 
-test('a node call the user sends directly is logged once, under its own group', async t => {
+test('a node call the user sends directly is logged once, naming the switch that released it', async t => {
   stubNymPreference(t, true, ['zcashHistory', 'broadcast'])
   const directCalls = stubDirectFetch(t)
   const lines = []
@@ -483,7 +484,8 @@ test('a node call the user sends directly is logged once, under its own group', 
   await zcashNodeRpc(NODE, 'getblockchaininfo')
   assert.equal(directCalls.length, 3)
   assert.equal(lines.length, 2)
-  assert.ok(lines[1].includes('bg#2 【广播与状态】 transactionLookup'))
+  assert.ok(lines[1].includes('bg#2 【状态查询】 transactionLookup'))
+  assert.ok(lines[1].endsWith('direct (the 广播与状态 group is off)'))
 })
 
 test('relay messages accept only bounded HTTPS requests and well-formed replies', () => {
@@ -497,7 +499,7 @@ test('relay messages accept only bounded HTTPS requests and well-formed replies'
   const binary = { ...valid, bodyText: '', bodyBase64: 'AAECAw==' }
   assert.deepEqual(parseNymRelayRequest(binary), binary)
   // The caller's own name for the request, which only the debug log reads.
-  const named = { ...valid, tag: 'bg#12', group: 'zcashHistory' }
+  const named = { ...valid, tag: 'bg#12', kind: 'transparentHistory' }
   assert.deepEqual(parseNymRelayRequest(named), named)
   assert.throws(() => parseNymRelayRequest({ ...valid, url: 'http://node.example' }))
   assert.throws(() => parseNymRelayRequest({ ...valid, method: 'CONNECT' }))
@@ -505,7 +507,9 @@ test('relay messages accept only bounded HTTPS requests and well-formed replies'
   assert.throws(() => parseNymRelayRequest({ ...valid, bodyText: 'x'.repeat(4 * 1024 * 1024 + 1) }))
   assert.throws(() => parseNymRelayRequest({ ...valid, bodyBase64: 'AAECAw==' }))
   assert.throws(() => parseNymRelayRequest({ ...valid, tag: 'background page #1' }))
-  assert.throws(() => parseNymRelayRequest({ ...valid, group: 'transparentHistory' }))
+  // A group name is not a kind, and no inherited property of the kind table is one either.
+  assert.throws(() => parseNymRelayRequest({ ...valid, kind: 'zcashHistory' }))
+  assert.throws(() => parseNymRelayRequest({ ...valid, kind: 'constructor' }))
 
   assert.throws(
     () => parseNymRelayReply({ ok: false, error: 'exit unreachable' }),

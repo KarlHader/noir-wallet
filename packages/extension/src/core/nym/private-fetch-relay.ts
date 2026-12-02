@@ -6,7 +6,7 @@
 
 import { base64ToBytes, bytesToBase64 } from '@/lib/bytes'
 import type { NymRequestLabel } from './fetch-router'
-import { isNymRouteGroup, type NymRouteGroup } from './private-broadcast-protocol'
+import { isNymRequestKind, type NymRequestKind } from './route-policy'
 
 export const NYM_PRIVATE_FETCH_MESSAGE = 'NYM_PRIVATE_FETCH'
 export const NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE = 'NYM_PRIVATE_FETCH_OFFSCREEN'
@@ -31,10 +31,10 @@ export interface NymRelayRequest {
   /** Debug builds name the request, so the tunnel's log can be matched to its caller's. */
   tag?: string
   /**
-   * The group the caller routed the request by. The tunnel reads a request's kind from its own
-   * copy, which cannot tell which switch a shared method followed, so the caller says.
+   * The kind the caller routed the request as. The tunnel reads a request's kind from its own
+   * copy, which cannot tell what a method shared by two kinds was asked for, so the caller says.
    */
-  group?: NymRouteGroup
+  kind?: NymRequestKind
 }
 
 export interface NymRelayResponse {
@@ -90,10 +90,7 @@ export function parseNymRelayRequest(value: unknown): NymRelayRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid private request')
   }
-  const { url, method, headers, bodyText, bodyBase64, tag, group } = value as Record<
-    string,
-    unknown
-  >
+  const { url, method, headers, bodyText, bodyBase64, tag, kind } = value as Record<string, unknown>
   if (typeof url !== 'string' || new URL(url).protocol !== 'https:') {
     throw new Error('Private requests must use HTTPS')
   }
@@ -127,9 +124,9 @@ export function parseNymRelayRequest(value: unknown): NymRelayRequest {
     if (!isNymRequestTag(tag)) throw new Error('Invalid private request tag')
     request.tag = tag
   }
-  if (group !== undefined) {
-    if (!isNymRouteGroup(group)) throw new Error('Invalid private request group')
-    request.group = group
+  if (kind !== undefined) {
+    if (!isNymRequestKind(kind)) throw new Error('Invalid private request kind')
+    request.kind = kind
   }
   return request
 }
@@ -235,7 +232,9 @@ export async function nymPrivateFetch(
         method: request.method,
         headers: [...request.headers],
         ...(body === null ? { bodyText: null } : encodeNymRelayBody(body)),
-        ...(label === undefined ? {} : { tag: label.tag, group: label.group })
+        ...(label === undefined
+          ? {}
+          : { tag: label.tag, ...(isNymRequestKind(label.kind) ? { kind: label.kind } : {}) })
       },
       signal
     )

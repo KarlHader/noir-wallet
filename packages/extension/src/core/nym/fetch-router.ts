@@ -7,7 +7,12 @@ import {
 /** What the router needs from a request's classification; `route-policy` supplies it. */
 export type NymRouterDecision =
   | { readonly route: 'direct' }
-  | { readonly route: 'nym'; readonly group: NymRouteGroup }
+  | {
+      readonly route: 'nym'
+      readonly group: NymRouteGroup
+      /** The finer kind behind the group. The router only forwards it, for the tunnel's log. */
+      readonly kind: string
+    }
 
 export interface NymRouterRequest {
   readonly url: string
@@ -35,10 +40,10 @@ export interface NymRouteTrace {
   report(step: NymRouteStep): void
 }
 
-/** How the tunnel's log names a request: its caller's tag and the group it was routed by. */
+/** How the tunnel's log names a request: its caller's tag and the kind the caller routed it as. */
 export interface NymRequestLabel {
   readonly tag: string
-  readonly group: NymRouteGroup
+  readonly kind: string
 }
 
 export interface NymFetchRouterOptions<D extends NymRouterDecision = NymRouterDecision> {
@@ -131,7 +136,7 @@ export function createNymRoutedFetch<D extends NymRouterDecision>(
     try {
       const response = await options.tunnelFetch(input, init, {
         tag: trace.tag,
-        group: decision.group
+        kind: decision.kind
       })
       trace.report({ step: 'answered', status: response.status })
       return response

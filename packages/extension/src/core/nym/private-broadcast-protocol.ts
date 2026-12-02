@@ -123,33 +123,23 @@ export function nymDestinationHost(value: string): string {
   }
 }
 
+// A lightwalletd method name; any other path segment may be an access key and is left out.
+const LIGHTWALLETD_METHOD_NAME = /^[A-Za-z]\w{0,47}$/
+
 /**
- * A group and method label without addresses, transaction IDs, or request payloads. The group
- * is the one the user switches, so a log line names a request the same way the settings do.
+ * Names a request the log knows no kind for — the tunnel's own errands — by its destination
+ * and, for a lightwalletd call, the method it asks. Carries no address, transaction ID, access
+ * key or payload. A routed request is named by its kind instead, see `NYM_KIND_LOG_NAMES`.
  */
 export function nymRequestLabel(request: NymFetchRequest): string {
   let method: string | null = null
-  let category: keyof NymRouteSwitches | null = null
   try {
-    const url = new URL(request.url)
-    method = lightwalletdMethod(url)
-    category = lightwalletdRouteCategory(method)
-    if (!method && request.body) {
-      const body: unknown = JSON.parse(new TextDecoder().decode(request.body))
-      if (body && typeof body === 'object' && !Array.isArray(body)) {
-        const rpcMethod: unknown = (body as Record<string, unknown>).method
-        if (typeof rpcMethod === 'string') {
-          category = zcashNodeRpcRouteCategory(rpcMethod)
-          // Only known RPC methods may appear in the log; all params remain private.
-          if (category) method = rpcMethod
-        }
-      }
-    }
+    method = lightwalletdMethod(new URL(request.url))
   } catch {
-    // An unreadable request still gets the existing host-only label.
+    // An unreadable URL still gets the host-only label.
   }
-  const prefix = category ? `【nym-${NYM_GROUP_LOG_NAMES[NYM_CATEGORY_GROUPS[category]]}】 ` : ''
-  return `${prefix}${method || 'request'} @ ${nymDestinationHost(request.url)}`
+  const name = method !== null && LIGHTWALLETD_METHOD_NAME.test(method) ? method : 'request'
+  return `${name} @ ${nymDestinationHost(request.url)}`
 }
 
 /** Only these Zcash request categories participate in Nym routing. */
@@ -201,17 +191,6 @@ export const NYM_CATEGORY_GROUPS: Readonly<Record<NymRouteCategory, NymRouteGrou
     transparentHistory: 'zcashHistory'
   }
 )
-
-/**
- * The name each group carries in the debug log, in the words of its setting. Every context
- * names a request by its group, so one wallet action reads as one story across the consoles.
- */
-export const NYM_GROUP_LOG_NAMES: Readonly<Record<NymRouteGroup, string>> = Object.freeze({
-  estimate: '交易前试算',
-  broadcast: '广播与状态',
-  zcashHistory: 'Zcash历史',
-  evmHistory: 'EVM历史'
-})
 
 /** Builds the switch for every group from one rule. */
 export function nymRouteGroupSwitches(

@@ -747,8 +747,8 @@ test('the Zcash Worker logs its Nym requests and names them to the tunnel', asyn
     await send(scope)
     const described = 'broadcast POST lightwalletd.example grpc SendTransaction'
     assert.deepEqual(lines, [
-      `info zec#1 【nym-广播与状态】 ${described}: handed to the tunnel`,
-      `info zec#1 【nym-广播与状态】 ${described}: answered HTTP 200 after 25 ms`
+      `info zec#1 【nym-广播】 ${described}: handed to the tunnel`,
+      `info zec#1 【nym-广播】 ${described}: answered HTTP 200 after 25 ms`
     ])
     // The Worker's number travels with the request, so the tunnel's log repeats it.
     assert.equal(asked[0].tag, 'zec#1')
@@ -772,7 +772,7 @@ test('the Worker names the switch that released one of its requests', async () =
     await send(scope)
     assert.deepEqual(directCalls, [`${LIGHTWALLETD}/${SERVICE}/SendTransaction`])
     assert.deepEqual(lines, [
-      'info zec#1 【广播与状态】 broadcast POST lightwalletd.example grpc SendTransaction: direct (the 广播与状态 group is off)'
+      'info zec#1 【广播】 broadcast POST lightwalletd.example grpc SendTransaction: direct (the 广播与状态 group is off)'
     ])
   } finally {
     channel.port1.close()
@@ -788,7 +788,7 @@ test('a Worker request the setting could not answer is logged as not sent', asyn
     await assert.rejects(send(scope), /Private broadcast network unavailable/)
     assert.deepEqual(directCalls, [])
     assert.deepEqual(lines, [
-      'warn zec#1 【nym-广播与状态】 broadcast POST lightwalletd.example grpc SendTransaction: NOT SENT: the Nym setting could not be read'
+      'warn zec#1 【nym-广播】 broadcast POST lightwalletd.example grpc SendTransaction: NOT SENT: the Nym setting could not be read'
     ])
   } finally {
     channel.port1.close()

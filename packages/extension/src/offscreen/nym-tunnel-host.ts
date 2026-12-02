@@ -5,7 +5,6 @@ import {
   planNymTunnelClient,
   type NymFetchRequest,
   type NymFetchResponse,
-  type NymRouteGroup,
   type NymTunnelCommand,
   type NymTunnelReply
 } from '@/core/nym/private-broadcast-protocol'
@@ -17,8 +16,8 @@ import {
   type NymRelayRequest,
   type NymRelayResponse
 } from '@/core/nym/private-fetch-relay'
-import { describeNymRequest, NYM_GROUP_LOG_NAMES } from '@/core/nym/route-log'
-import { classifyNymRequest, type NymRequestKind } from '@/core/nym/route-policy'
+import { describeNymRequest, NYM_KIND_LOG_NAMES } from '@/core/nym/route-log'
+import { classifyNymRequest, NYM_KIND_GROUPS, type NymRequestKind } from '@/core/nym/route-policy'
 import { NymTunnelSupervisor, type NymTunnelLink } from '@/core/nym/tunnel-supervisor'
 import { readNymPrewarmOriginsFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { withTimeout } from '@/lib/async-utils'
@@ -35,21 +34,21 @@ function debug(message: string): void {
 // Enough for a JSON-RPC envelope; larger bodies are labelled by their destination alone.
 const MAX_LABELLED_BODY_BYTES = 64 * 1024
 
-/** How a request's caller named it: its log number, and the group it routed the request by. */
+/** How a request's caller named it: its log number, and the kind it routed the request as. */
 export interface NymCallerLabel {
   readonly tag?: string
-  readonly group?: NymRouteGroup
+  readonly kind?: NymRequestKind
 }
 
 const callerLabels = new WeakMap<NymFetchRequest, NymCallerLabel>()
 
 function noteCallerLabel(request: NymFetchRequest, label: NymCallerLabel): void {
-  if (label.tag !== undefined || label.group !== undefined) callerLabels.set(request, label)
+  if (label.tag !== undefined || label.kind !== undefined) callerLabels.set(request, label)
 }
 
 /**
- * Names a request in the debug log by its caller's tag and routing group, falling back to what
- * the request itself says. Like the group label, it carries no address, amount, or payload.
+ * Names a request in the debug log by its caller's tag and kind, falling back to what the
+ * request itself says. Like the caller's own log, it carries no address, amount, or payload.
  */
 export function nymTunnelRequestLabel(request: NymFetchRequest, caller?: NymCallerLabel): string {
   const tag = caller?.tag === undefined ? '' : `${caller.tag} `
@@ -58,11 +57,12 @@ export function nymTunnelRequestLabel(request: NymFetchRequest, caller?: NymCall
     method: request.method,
     bodyText: requestBodyText(request.body, MAX_LABELLED_BODY_BYTES)
   }
-  const decision = classifyNymRequest(described)
-  // The caller's group wins: it knows which switch a method shared by two groups followed.
-  const group = caller?.group ?? (decision.route === 'nym' ? decision.group : null)
-  if (group === null) return `${tag}${nymRequestLabel(request)}`
-  return `${tag}【nym-${NYM_GROUP_LOG_NAMES[group]}】 ${describeNymRequest(described, decision)}`
+  const classified = classifyNymRequest(described)
+  // The caller's kind wins: it knows what a method shared by two kinds was asked for.
+  const kind = caller?.kind ?? (classified.route === 'nym' ? classified.kind : null)
+  if (kind === null) return `${tag}${nymRequestLabel(request)}`
+  const decision = { route: 'nym', kind, group: NYM_KIND_GROUPS[kind] } as const
+  return `${tag}【nym-${NYM_KIND_LOG_NAMES[kind]}】 ${describeNymRequest(described, decision)}`
 }
 
 /**
@@ -290,7 +290,7 @@ export async function nymTunnelRelayFetch(request: NymRelayRequest): Promise<Nym
     headers: request.headers,
     body: decodeNymRelayBody(request)
   }
-  noteCallerLabel(tunnelRequest, { tag: request.tag, group: request.group })
+  noteCallerLabel(tunnelRequest, { tag: request.tag, kind: request.kind })
   const response = await nymTunnelHost.fetch(
     tunnelRequest,
     undefined,

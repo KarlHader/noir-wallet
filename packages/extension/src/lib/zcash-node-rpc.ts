@@ -178,7 +178,7 @@ async function privateNodeRpc<T>(
         headers: [['content-type', 'application/json']],
         bodyText: body,
         // The tunnel reads the method, which cannot tell a history lookup from a status one.
-        ...(trace ? { tag: trace.tag, group: NYM_CATEGORY_GROUPS[category] } : {})
+        ...(trace ? { tag: trace.tag, kind: category } : {})
       },
       signal
     )
