@@ -62,7 +62,7 @@ const TESTNET = 'testnet'
 
 export const RPC_REGISTRY: RpcRegistryDocument = {
   version: RPC_REGISTRY_SCHEMA_VERSION,
-  updatedAt: '2026-11-25T00:00:00.000Z',
+  updatedAt: '2026-12-02T00:00:00.000Z',
   chains: [
     {
       id: 'zcash-mainnet',
@@ -76,11 +76,6 @@ export const RPC_REGISTRY: RpcRegistryDocument = {
           id: 'zec-rocks',
           label: 'zec.rocks',
           url: 'https://zjs.zec.rocks'
-        },
-        {
-          id: 'deltarpc-web',
-          label: 'DeltaRPC Singapore Proxy',
-          url: 'https://zcashwebrpc.deltarpc.com'
         },
         {
           id: 'deltarpc-web-1',
@@ -272,7 +267,7 @@ export const RPC_REGISTRY: RpcRegistryDocument = {
 
 export const ZCASH_RPC_REGISTRY: RpcRegistryDocument = {
   version: RPC_REGISTRY_SCHEMA_VERSION,
-  updatedAt: '2026-10-09T02:55:00.000Z',
+  updatedAt: '2026-12-02T00:00:00.000Z',
   chains: RPC_REGISTRY.chains.filter(chain => chain.id === 'zcash-mainnet')
 }
 
