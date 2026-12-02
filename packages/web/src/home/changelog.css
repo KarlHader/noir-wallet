@@ -1,0 +1,480 @@
+/* /changelog (Changelog.tsx). The header, buttons, eyebrow, section titles and footer come from
+   site.css; these are the page's own parts: the hero with the latest release, then a timeline of
+   releases for each major version. */
+
+/* The latest-release card: the home page's dark panel, with a border that fades downward and
+   turns mint around a mouse pointer (.spot, see useSpotlight) */
+.cl-panel {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background:
+    linear-gradient(#16161d, #16161d) padding-box,
+    radial-gradient(
+        300px circle at var(--mx, 50%) var(--my, 50%),
+        rgb(61 255 190 / calc(var(--spot, 0) * 0.95)),
+        transparent 70%
+      )
+      border-box,
+    linear-gradient(180deg, #696969, #343434) border-box;
+}
+
+/* ---------- Hero: copy on the left and the latest release on the right, over a still version of
+   the home page's dot grid ---------- */
+.cl-hero {
+  position: relative;
+  isolation: isolate;
+  padding: clamp(48px, 6.4vw, 96px) 0 clamp(24px, 3vw, 48px);
+  overflow: hidden;
+}
+.cl-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: radial-gradient(circle, rgb(255 255 255 / 0.17) 1px, transparent 1.6px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(ellipse 62% 78% at 74% 44%, #000, transparent);
+  mask-image: radial-gradient(ellipse 62% 78% at 74% 44%, #000, transparent);
+}
+/* A soft mint light behind the latest release */
+.cl-hero::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 4%;
+  right: max(-120px, calc((100% - 1236px) / 2 - 90px));
+  width: 640px;
+  height: 640px;
+  background: radial-gradient(closest-side, rgb(61 255 190 / 0.1), transparent);
+  pointer-events: none;
+}
+.cl-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+  align-items: center;
+  gap: 56px 72px;
+}
+.cl-hero h1 {
+  margin-top: 14px;
+  font-size: clamp(40px, 4vw, 60px);
+  font-weight: 700;
+  line-height: 1.14;
+  letter-spacing: -0.015em;
+}
+.cl-nb {
+  white-space: nowrap;
+}
+.cl-lede {
+  max-width: 560px;
+  margin-top: 22px;
+  font-size: 18px;
+  font-weight: 300;
+  line-height: 1.55;
+  color: #d9d9d9;
+}
+.cl-hero .cta-row {
+  margin-top: 32px;
+}
+.cl-latest {
+  padding: 30px 32px 28px;
+}
+.cl-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--mute-2);
+}
+.cl-label i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mint);
+  box-shadow: 0 0 0 4px rgb(61 255 190 / 0.14);
+}
+.cl-ver {
+  margin-top: 14px;
+  font:
+    700 72px/0.95 'Doto',
+    ui-monospace,
+    monospace;
+  color: var(--mint);
+  text-shadow: 0 0 28px rgb(61 255 190 / 0.35);
+}
+.cl-day {
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--mute-2);
+}
+.cl-latest ul {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid #2c2c34;
+}
+.cl-latest li,
+.cl-items li {
+  position: relative;
+  font-weight: 300;
+  line-height: 1.55;
+}
+.cl-latest li {
+  padding-left: 18px;
+  font-size: 15px;
+  color: #d9d9d9;
+}
+.cl-latest li::before,
+.cl-items li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.74em;
+  width: 8px;
+  height: 1.5px;
+  background: var(--mint);
+}
+.cl-read {
+  display: inline-flex;
+  gap: 6px;
+  margin-top: 22px;
+  font-size: 14px;
+  color: var(--mint);
+  text-decoration: none;
+}
+.cl-read:hover {
+  text-decoration: underline;
+}
+.cl-read:focus-visible,
+.cl-v:focus-visible,
+.cl-more:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* ---------- Releases: one section per major version, each release a row on a timeline ---------- */
+.cl-list {
+  padding: clamp(40px, 5vw, 72px) 0 clamp(96px, 10vw, 140px);
+}
+.cl-line + .cl-line {
+  margin-top: clamp(64px, 7vw, 104px);
+}
+.cl-line-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid #26262e;
+}
+.cl-line-head .h2 {
+  margin-top: 0;
+}
+.cl-line-head p {
+  font-size: 15px;
+  font-weight: 300;
+  color: var(--mute);
+}
+.cl-timeline {
+  position: relative;
+}
+/* The thread through the release dots, brightest at the newest */
+.cl-timeline::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 46px;
+  bottom: 46px;
+  width: 1px;
+  background: linear-gradient(rgb(61 255 190 / 0.5), #2a2a33 220px, #2a2a33);
+}
+.cl-rel {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 16px 48px;
+  padding: 36px 0;
+  border-bottom: 1px solid #1c1c23;
+  scroll-margin-top: 96px;
+}
+.cl-meta {
+  position: relative;
+  padding-left: 30px;
+}
+.cl-meta::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 9px;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid #4b4b56;
+  border-radius: 50%;
+  background: #000;
+}
+.cl-rel.is-latest .cl-meta::before,
+.cl-rel.is-major .cl-meta::before {
+  border-color: var(--mint);
+  box-shadow: 0 0 12px rgb(61 255 190 / 0.6);
+}
+.cl-v {
+  font:
+    700 28px/1 'Doto',
+    ui-monospace,
+    monospace;
+  color: #fff;
+  text-decoration: none;
+}
+.cl-v:hover {
+  color: var(--mint);
+}
+.cl-meta time {
+  display: block;
+  margin-top: 10px;
+  font-size: 14px;
+  color: var(--mute);
+}
+.cl-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.cl-tag {
+  padding: 3px 10px;
+  border: 1px solid rgb(61 255 190 / 0.4);
+  border-radius: 999px;
+  background: rgb(61 255 190 / 0.06);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--mint);
+}
+.cl-tag.is-major {
+  border-color: rgb(255 204 0 / 0.45);
+  background: rgb(255 204 0 / 0.07);
+  color: #ffcc00;
+}
+.cl-items {
+  display: grid;
+  gap: 14px;
+}
+.cl-items li {
+  padding-left: 22px;
+  font-size: 16px;
+  color: #e4e4e4;
+}
+.cl-items li::before {
+  left: 2px;
+  width: 9px;
+}
+.cl-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  margin-top: 28px;
+  padding: 12px 16px;
+  border: 1px dashed #3a3a44;
+  border-radius: 2px;
+  background: transparent;
+  color: #e4e4e4;
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+.cl-more:hover {
+  border-color: var(--mint);
+}
+.cl-more span {
+  font:
+    400 13px/1 'Doto',
+    ui-monospace,
+    monospace;
+  color: var(--mute);
+}
+
+/* ---------- Version index: every release a click away, the one being read marked. A sticky
+   column beside the timeline on wide screens; a sticky row of chips under the header on narrower
+   ones (Changelog.tsx sets --cl-head to the header's height). ---------- */
+.cl-index ol {
+  display: grid;
+  gap: 2px;
+}
+.cl-index a {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  border-left: 2px solid transparent;
+  color: var(--mute-2);
+  text-decoration: none;
+  transition:
+    color 0.15s,
+    border-color 0.15s,
+    background-color 0.15s;
+}
+.cl-index a:hover {
+  color: #fff;
+}
+.cl-index a[aria-current='location'] {
+  border-left-color: var(--mint);
+  background: rgb(61 255 190 / 0.06);
+  color: var(--mint);
+}
+.cl-index a:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: -2px;
+}
+.cl-index-v {
+  font:
+    700 14px/1.2 'Doto',
+    ui-monospace,
+    monospace;
+}
+.cl-index time {
+  flex: none;
+  font-size: 12px;
+  color: var(--mute);
+}
+.cl-index-title {
+  padding: 0 12px 10px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+.cl-index-major {
+  padding: 14px 12px 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #e4e4e4;
+}
+@media (min-width: 1100px) {
+  .cl-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 220px;
+    align-items: start;
+    gap: 0 64px;
+  }
+  .cl-lines {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .cl-index {
+    grid-column: 2;
+    grid-row: 1;
+    position: sticky;
+    top: calc(var(--cl-head, 80px) + 24px);
+    max-height: calc(100vh - var(--cl-head, 80px) - 48px);
+    overflow-y: auto;
+    padding: 18px 0;
+    border-left: 1px solid #1c1c23;
+    scrollbar-width: thin;
+  }
+}
+@media (max-width: 1099px) {
+  .cl-index {
+    position: sticky;
+    top: var(--cl-head, 64px);
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 calc(-1 * var(--gutter)) 8px;
+    padding: 10px var(--gutter);
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 1px solid #1c1c23;
+    background: rgba(0, 0, 0, 0.86);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+  }
+  .cl-index::-webkit-scrollbar {
+    display: none;
+  }
+  .cl-index-title,
+  .cl-index time {
+    display: none;
+  }
+  .cl-index-line,
+  .cl-index ol {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cl-index-major {
+    padding: 0 4px 0 8px;
+    font-size: 12px;
+    color: var(--mute);
+    white-space: nowrap;
+  }
+  .cl-index-line:first-of-type .cl-index-major {
+    padding-left: 0;
+  }
+  .cl-index a {
+    padding: 6px 11px;
+    border: 1px solid #2c2c34;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .cl-index a[aria-current='location'] {
+    border-color: rgb(61 255 190 / 0.5);
+  }
+  /* A release scrolled to stops under the header and the index row */
+  .cl-rel {
+    scroll-margin-top: calc(var(--cl-head, 64px) + 72px);
+  }
+}
+
+@media (max-width: 759px) {
+  .cl-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+  }
+  .cl-ver {
+    font-size: 56px;
+  }
+  .cl-latest {
+    padding: 24px 22px;
+  }
+  .cl-rel {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    padding: 28px 0;
+  }
+  .cl-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px 12px;
+    padding-left: 26px;
+  }
+  .cl-meta::before {
+    top: 7px;
+  }
+  .cl-meta time,
+  .cl-tags {
+    margin-top: 0;
+  }
+  .cl-v {
+    font-size: 24px;
+  }
+  .cl-items li {
+    font-size: 15px;
+  }
+  .cl-timeline::before {
+    top: 40px;
+  }
+  .cl-more {
+    flex-direction: column;
+    gap: 6px;
+  }
+}

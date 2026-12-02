@@ -99,6 +99,13 @@ export function SiteFooter({
           </li>
         ))}
       </ul>
+      {/* The release notes, with the latest version (releases.ts) */}
+      <p className="foot-links" data-reveal="up">
+        <a href="/changelog">
+          Changelog
+          <span className="foot-ver">v{__LATEST_RELEASE__.version}</span>
+        </a>
+      </p>
       <p className="foot-copy" data-reveal="up">
         © 2026 Noir Privacy Terminal. All rights reserved.
       </p>

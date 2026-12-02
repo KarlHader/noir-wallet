@@ -1,7 +1,9 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { readFileSync } from 'fs'
 import { resolve } from 'path'
+import { releasesFrom } from './src/home/releases'
 import {
   SEO_PAGES,
   SITE_URL,
@@ -29,6 +31,16 @@ const previewOrigin =
     ? process.env.CF_PAGES_URL
     : undefined
 const seoBuild: SeoBuild = { origin: previewOrigin || SITE_URL, repositoryUrl }
+
+// The wallet's release notes (src/home/releases.ts): the notes the extension shows after it updates,
+// dated from the repository's CHANGELOG.md. Read when the build or the dev server starts, so a
+// release reaches /changelog, the demo wallet's About page and the hero's update mark with the
+// next deploy. The dev server needs a restart to pick up a change.
+const releaseNotes = releasesFrom(
+  JSON.parse(readFileSync(resolve(__dirname, 'public/changelog.json'), 'utf8')),
+  readFileSync(resolve(__dirname, '../../CHANGELOG.md'), 'utf8')
+)
+const latestRelease = { version: releaseNotes[0].version, date: releaseNotes[0].date }
 
 export default defineConfig({
   cacheDir: resolve(__dirname, '../../output/node_modules/.vite/web'),
@@ -93,7 +105,10 @@ export default defineConfig({
   ],
   define: {
     __WALLET_REPOSITORY_URL__: JSON.stringify(repositoryUrl),
-    __WALLET_RELEASES_URL__: JSON.stringify(releasesUrl)
+    __WALLET_RELEASES_URL__: JSON.stringify(releasesUrl),
+    // Only /changelog reads the whole list; everything else needs the latest release alone
+    __RELEASE_NOTES__: JSON.stringify(releaseNotes),
+    __LATEST_RELEASE__: JSON.stringify(latestRelease)
   },
   resolve: {
     alias: {

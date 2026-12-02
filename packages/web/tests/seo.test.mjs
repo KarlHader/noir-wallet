@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
   CAMPAIGN,
+  CHANGELOG,
   FEEDBACK_REWARDS,
   HOME,
   SEO_PAGES,
@@ -44,7 +45,8 @@ test('each page is written to the file served at its path', () => {
   assert.deepEqual(SEO_PAGES.map(htmlFile), [
     'index.html',
     'campaign.html',
-    'feedback-rewards.html'
+    'feedback-rewards.html',
+    'changelog.html'
   ])
 })
 
@@ -114,6 +116,7 @@ test('the dev server picks the page by path and falls back to the home page', ()
   assert.equal(seoPageFor('/campaign'), CAMPAIGN)
   assert.equal(seoPageFor('/campaign/?utm_source=x#prizes'), CAMPAIGN)
   assert.equal(seoPageFor('/feedback-rewards'), FEEDBACK_REWARDS)
+  assert.equal(seoPageFor('/changelog/#v2.1.3'), CHANGELOG)
   assert.equal(seoPageFor('/frost'), HOME)
 })
 
@@ -122,7 +125,11 @@ test('the sitemap lists the open pages, and robots.txt points to it', () => {
   assert.ok(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>'))
   assert.deepEqual(
     [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1]),
-    ['https://www.zknoir.com/', 'https://www.zknoir.com/campaign']
+    [
+      'https://www.zknoir.com/',
+      'https://www.zknoir.com/campaign',
+      'https://www.zknoir.com/changelog'
+    ]
   )
   assert.match(robotsTxt(), /^User-agent: \*$/m)
   assert.match(robotsTxt(), /^Sitemap: https:\/\/www\.zknoir\.com\/sitemap\.xml$/m)

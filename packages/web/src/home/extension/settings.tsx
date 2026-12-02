@@ -915,7 +915,7 @@ function About({ dispatch }: { dispatch: Dispatch<Action> }) {
         <div className="xd-about">
           <img src={IMG.logo} alt="" />
           <b>Noir Wallet</b>
-          <span>Version 2.0.0</span>
+          <span>Version {__LATEST_RELEASE__.version}</span>
           <p>A privacy-first multi-chain wallet built for security and ease of use</p>
           <span className="xd-about-social">
             {SOCIAL.map(link => (

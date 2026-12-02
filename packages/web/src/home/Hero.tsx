@@ -16,6 +16,7 @@ import { loadDemo } from './demoLoader'
 import { Icon } from './Icon'
 import { prefersReducedMotion, useInView } from './motion'
 import { TypeIn } from './TypeIn'
+import { useReleaseNews } from './useReleaseNews'
 
 /** Each chain is drawn in its own color (see .tone-* in site.css). */
 type Tone = 'eth' | 'zec' | 'arb' | 'bnb' | 'base'
@@ -401,13 +402,32 @@ export function Hero({ onTry }: { onTry: () => void }) {
   }, [reduced, visible])
 
   const warm = () => void loadDemo()
+  // The latest wallet release, counted from its publication on GitHub (useReleaseNews.ts): an
+  // update mark on the pill for 24 hours and a note above the headline for 7 days. While GitHub
+  // is asked, the note keeps its place unseen, so the copy does not move when it shows.
+  const news = useReleaseNews(__LATEST_RELEASE__)
+  const noteSpace = news.note || news.checking
 
   return (
     <section className={`hero${shielded ? ' is-shield' : ''}`} aria-labelledby="hero-title">
       <div ref={stageRef} className="hero-stage">
         <div className="hero-copy">
           <div ref={columnRef} className="hero-wrap">
-            <div className="inner" data-dim="26">
+            <div className={noteSpace ? 'inner has-news' : 'inner'} data-dim="26">
+              {noteSpace ? (
+                <a
+                  className={news.note ? 'hero-news' : 'hero-news is-checking'}
+                  href={`/changelog#v${__LATEST_RELEASE__.version}`}
+                  data-reveal="up"
+                >
+                  <b>New</b>
+                  <span>Noir Wallet {__LATEST_RELEASE__.version} is out</span>
+                  <em>
+                    <span className="hero-news-more">See what’s new </span>
+                    <span aria-hidden="true">→</span>
+                  </em>
+                </a>
+              ) : null}
               <h1 id="hero-title" data-reveal="type">
                 <TypeIn text="The Privacy-first Multichain Wallet" />
               </h1>
@@ -480,6 +500,15 @@ export function Hero({ onTry }: { onTry: () => void }) {
               <span className="hero-phone-hint">
                 <Icon name="pointer" />
                 Try the extension
+                {news.mark ? (
+                  <span
+                    className="hero-phone-new"
+                    title={`Updated to v${__LATEST_RELEASE__.version}`}
+                  >
+                    <Icon name="update" />
+                    <span className="sr-only">, updated to v{__LATEST_RELEASE__.version}</span>
+                  </span>
+                ) : null}
               </span>
             </button>
           </div>
