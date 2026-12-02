@@ -18,13 +18,13 @@ import {
 } from '@/lib/wallet-settings-storage'
 
 const NYM_PRIVATE_BROADCAST_SETTING = 'nymPrivateBroadcastEnabled'
-/** The request groups the user sends directly while Nym routing is on. */
-const NYM_DIRECT_GROUPS_SETTING = 'nymDirectGroups'
+/** The request groups the user routes through Nym once the main switch is on. */
+const NYM_ROUTED_GROUPS_SETTING = 'nymRoutedGroups'
 
 /** Settings the background commits; page snapshots of the wallet settings do not carry them. */
 export const NYM_BACKGROUND_SETTINGS = Object.freeze([
   NYM_PRIVATE_BROADCAST_SETTING,
-  NYM_DIRECT_GROUPS_SETTING
+  NYM_ROUTED_GROUPS_SETTING
 ])
 
 const NOTHING_ROUTED: NymRouting = Object.freeze({
@@ -50,16 +50,17 @@ export function parseNymPrivateBroadcastEnabled(raw: unknown): boolean {
 }
 
 /**
- * The groups the user sends directly; none until they turn one off. A malformed value throws
- * like the main switch does, so callers block the request instead of sending it directly. A
- * name that is not a group releases nothing to the direct path, so it is dropped.
+ * The groups the user routes through Nym; none until they turn one on, so turning the main
+ * switch on changes nothing by itself. A malformed value throws like the main switch does, so
+ * callers block the request instead of sending it directly. A name that is not a group routes
+ * nothing, so it is dropped.
  */
-function parseNymDirectGroups(raw: unknown): NymRouteGroup[] {
+function parseNymRoutedGroups(raw: unknown): NymRouteGroup[] {
   const state = decodePersistedWalletSettings(raw)
   if (raw !== undefined && raw !== null && state === null) {
     throw new Error('Persisted wallet settings are corrupted')
   }
-  const value = state?.[NYM_DIRECT_GROUPS_SETTING]
+  const value = state?.[NYM_ROUTED_GROUPS_SETTING]
   if (value === undefined) return []
   if (!Array.isArray(value) || !value.every(name => typeof name === 'string')) {
     throw new Error('Persisted Nym route groups are invalid')
@@ -72,8 +73,8 @@ function parseNymDirectGroups(raw: unknown): NymRouteGroup[] {
  * build leaves direct stays direct.
  */
 export function parseNymRouting(raw: unknown): NymRouting {
-  const direct = parseNymDirectGroups(raw)
-  const groups = nymRouteGroupSwitches(group => !direct.includes(group))
+  const routed = parseNymRoutedGroups(raw)
+  const groups = nymRouteGroupSwitches(group => routed.includes(group))
   return {
     enabled: parseNymPrivateBroadcastEnabled(raw),
     routes: nymRouteSwitches(
@@ -96,10 +97,10 @@ export async function writeNymRouteGroup(
   routed: boolean
 ): Promise<NymRouting> {
   const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY)
-  const direct = parseNymDirectGroups(stored[SETTINGS_STORAGE_KEY]).filter(name => name !== group)
-  if (!routed) direct.push(group)
+  const chosen = parseNymRoutedGroups(stored[SETTINGS_STORAGE_KEY]).filter(name => name !== group)
+  if (routed) chosen.push(group)
   await patchStoredWalletSettings({
-    [NYM_DIRECT_GROUPS_SETTING]: NYM_ROUTE_GROUPS.filter(name => direct.includes(name))
+    [NYM_ROUTED_GROUPS_SETTING]: NYM_ROUTE_GROUPS.filter(name => chosen.includes(name))
   })
   return readNymRouting()
 }

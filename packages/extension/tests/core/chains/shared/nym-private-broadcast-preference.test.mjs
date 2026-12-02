@@ -63,6 +63,15 @@ const ALL_ROUTED = {
 }
 
 const ALL_GROUPS = { estimate: true, broadcast: true, zcashHistory: true, evmHistory: true }
+const NO_GROUPS = { estimate: false, broadcast: false, zcashHistory: false, evmHistory: false }
+const NOTHING_ROUTED = {
+  broadcast: false,
+  feeQuote: false,
+  transactionLookup: false,
+  transparentHistory: false
+}
+/** Every group turned on, in the order the setting lists them. */
+const EVERY_GROUP = ['estimate', 'broadcast', 'zcashHistory', 'evmHistory']
 /** The Zcash categories with one group turned off. */
 const BROADCAST_DIRECT = { ...ALL_ROUTED, broadcast: false, transactionLookup: false }
 const ZCASH_HISTORY_DIRECT = { ...ALL_ROUTED, transparentHistory: false }
@@ -90,16 +99,26 @@ test('unreadable settings leave the Nym preference unknown instead of off', asyn
   await assert.rejects(readNymPrivateBroadcastEnabled())
 })
 
-test('every request group follows Nym until the user turns it off', () => {
-  const allRouted = { routes: ALL_ROUTED, groups: ALL_GROUPS }
-  assert.deepEqual(parseNymRouting(undefined), { enabled: false, ...allRouted })
+test('no request group follows Nym until the user turns that group on', () => {
+  const nothing = { routes: NOTHING_ROUTED, groups: NO_GROUPS }
+  assert.deepEqual(parseNymRouting(undefined), { enabled: false, ...nothing })
+  // The main switch alone routes nothing: the user turns on the request types they want.
   assert.deepEqual(parseNymRouting(settings({ nymPrivateBroadcastEnabled: true })), {
     enabled: true,
-    ...allRouted
+    ...nothing
   })
+  assert.deepEqual(
+    parseNymRouting(settings({ nymPrivateBroadcastEnabled: true, nymRoutedGroups: EVERY_GROUP })),
+    { enabled: true, routes: ALL_ROUTED, groups: ALL_GROUPS }
+  )
   // A group takes its Zcash categories with it, so the Zcash Worker follows the same choice.
   assert.deepEqual(
-    parseNymRouting(settings({ nymPrivateBroadcastEnabled: true, nymDirectGroups: ['broadcast'] })),
+    parseNymRouting(
+      settings({
+        nymPrivateBroadcastEnabled: true,
+        nymRoutedGroups: EVERY_GROUP.filter(group => group !== 'broadcast')
+      })
+    ),
     {
       enabled: true,
       routes: BROADCAST_DIRECT,
@@ -109,7 +128,10 @@ test('every request group follows Nym until the user turns it off', () => {
   // No Zcash category belongs to the EVM history group.
   assert.deepEqual(
     parseNymRouting(
-      settings({ nymPrivateBroadcastEnabled: true, nymDirectGroups: ['evmHistory'] })
+      settings({
+        nymPrivateBroadcastEnabled: true,
+        nymRoutedGroups: EVERY_GROUP.filter(group => group !== 'evmHistory')
+      })
     ),
     { enabled: true, routes: ALL_ROUTED, groups: { ...ALL_GROUPS, evmHistory: false } }
   )
@@ -118,23 +140,23 @@ test('every request group follows Nym until the user turns it off', () => {
 test('unreadable group settings leave the routing unknown instead of direct', async t => {
   for (const invalid of ['broadcast', [1], ['broadcast', 1], { broadcast: false }, null]) {
     assert.throws(() =>
-      parseNymRouting(settings({ nymPrivateBroadcastEnabled: true, nymDirectGroups: invalid }))
+      parseNymRouting(settings({ nymPrivateBroadcastEnabled: true, nymRoutedGroups: invalid }))
     )
   }
   stubExtensionStorage(t, {
-    [SETTINGS_KEY]: settings({ nymPrivateBroadcastEnabled: true, nymDirectGroups: 'broadcast' })
+    [SETTINGS_KEY]: settings({ nymPrivateBroadcastEnabled: true, nymRoutedGroups: 'broadcast' })
   })
   await assert.rejects(readNymRouting())
 
-  // A name that is not a group sends nothing directly, so it never widens the direct path.
+  // A name that is not a group routes nothing, so it never widens what leaves through Nym.
   assert.deepEqual(
     parseNymRouting(
-      settings({ nymPrivateBroadcastEnabled: true, nymDirectGroups: ['sendAndSwap', 'estimate'] })
+      settings({ nymPrivateBroadcastEnabled: true, nymRoutedGroups: ['sendAndSwap', 'estimate'] })
     ),
     {
       enabled: true,
-      routes: { ...ALL_ROUTED, feeQuote: false },
-      groups: { ...ALL_GROUPS, estimate: false }
+      routes: { ...NOTHING_ROUTED, feeQuote: true },
+      groups: { ...NO_GROUPS, estimate: true }
     }
   )
 })
@@ -143,25 +165,25 @@ test('a group choice is saved next to the other wallet settings', async t => {
   const stored = stubExtensionStorage(t, {
     [SETTINGS_KEY]: settings({ networkMode: 'testnet', nymPrivateBroadcastEnabled: true })
   })
-  const evmHistoryDirect = {
+  const evmHistoryRouted = {
     enabled: true,
-    routes: ALL_ROUTED,
-    groups: { ...ALL_GROUPS, evmHistory: false }
+    routes: NOTHING_ROUTED,
+    groups: { ...NO_GROUPS, evmHistory: true }
   }
-  assert.deepEqual(await writeNymRouteGroup('evmHistory', false), evmHistoryDirect)
-  await writeNymRouteGroup('estimate', false)
-  // Turning a group off twice does not list it twice; the list keeps the settings order.
-  await writeNymRouteGroup('evmHistory', false)
+  assert.deepEqual(await writeNymRouteGroup('evmHistory', true), evmHistoryRouted)
+  await writeNymRouteGroup('estimate', true)
+  // Turning a group on twice does not list it twice; the list keeps the settings order.
+  await writeNymRouteGroup('evmHistory', true)
   assert.deepEqual(JSON.parse(stored.get(SETTINGS_KEY)).state, {
     networkMode: 'testnet',
     nymPrivateBroadcastEnabled: true,
-    nymDirectGroups: ['estimate', 'evmHistory']
+    nymRoutedGroups: ['estimate', 'evmHistory']
   })
 
-  assert.deepEqual(await writeNymRouteGroup('estimate', true), evmHistoryDirect)
+  assert.deepEqual(await writeNymRouteGroup('estimate', false), evmHistoryRouted)
   // The main switch keeps the group choices for the next time it is turned on.
   await writeNymPrivateBroadcastEnabled(false)
-  assert.deepEqual(await readNymRouting(), { ...evmHistoryDirect, enabled: false })
+  assert.deepEqual(await readNymRouting(), { ...evmHistoryRouted, enabled: false })
 })
 
 test('the Nym preference is saved next to the other wallet settings', async t => {
@@ -201,9 +223,9 @@ test('a popup settings write can neither drop nor set the Nym preference', async
   assert.equal(await readNymPrivateBroadcastEnabled(), false)
 
   // The same holds for the group choices.
-  await writeNymRouteGroup('broadcast', false)
-  await adapter.setItem(SETTINGS_KEY, settings({ networkMode: 'testnet', nymDirectGroups: [] }))
-  assert.deepEqual(JSON.parse(stored.get(SETTINGS_KEY)).state.nymDirectGroups, ['broadcast'])
+  await writeNymRouteGroup('broadcast', true)
+  await adapter.setItem(SETTINGS_KEY, settings({ networkMode: 'testnet', nymRoutedGroups: [] }))
+  assert.deepEqual(JSON.parse(stored.get(SETTINGS_KEY)).state.nymRoutedGroups, ['broadcast'])
 
   // Before the background ever committed a choice, a page cannot introduce one either.
   stored.set(SETTINGS_KEY, settings({ networkMode: 'testnet' }))
@@ -212,11 +234,11 @@ test('a popup settings write can neither drop nor set the Nym preference', async
     settings({
       networkMode: 'testnet',
       nymPrivateBroadcastEnabled: true,
-      nymDirectGroups: ['broadcast']
+      nymRoutedGroups: ['broadcast']
     })
   )
   assert.equal('nymPrivateBroadcastEnabled' in JSON.parse(stored.get(SETTINGS_KEY)).state, false)
-  assert.equal('nymDirectGroups' in JSON.parse(stored.get(SETTINGS_KEY)).state, false)
+  assert.equal('nymRoutedGroups' in JSON.parse(stored.get(SETTINGS_KEY)).state, false)
 })
 
 test('saving a Nym choice answers without waiting for the Worker to take the send timeout', async t => {
@@ -238,10 +260,11 @@ test('saving a Nym choice answers without waiting for the Worker to take the sen
   })
   const settle = () => new Promise(resolve => setImmediate(resolve))
 
+  // The main switch routes nothing on its own, so the save leaves every group off.
   assert.deepEqual(await settings.setEnabled(true), {
     enabled: true,
-    routes: ALL_ROUTED,
-    groups: ALL_GROUPS
+    routes: NOTHING_ROUTED,
+    groups: NO_GROUPS
   })
   await settle()
   assert.equal(syncBatches.length, 1)
@@ -250,15 +273,15 @@ test('saving a Nym choice answers without waiting for the Worker to take the sen
   assert.deepEqual(closed, [])
 
   // A group without the broadcast or its transaction lookup never involves the Worker.
-  assert.equal((await settings.setGroup('evmHistory', false)).groups.evmHistory, false)
-  assert.equal((await settings.setGroup('estimate', false)).routes.feeQuote, false)
+  assert.equal((await settings.setGroup('evmHistory', true)).groups.evmHistory, true)
+  assert.equal((await settings.setGroup('estimate', true)).routes.feeQuote, true)
   await settle()
   assert.equal(syncBatches.length, 1)
 
   // Saves that land while the Worker is busy are answered at once and share one later update.
-  assert.equal((await settings.setGroup('broadcast', false)).routes.transactionLookup, false)
-  const routing = await settings.setGroup('broadcast', true)
-  assert.equal(routing.routes.broadcast, true)
+  assert.equal((await settings.setGroup('broadcast', true)).routes.transactionLookup, true)
+  const routing = await settings.setGroup('broadcast', false)
+  assert.equal(routing.routes.broadcast, false)
   await settle()
   assert.equal(syncBatches.length, 1)
   syncBatches[0]()
@@ -398,15 +421,19 @@ test('ZeroIndexer sends wait for the mixnet only while Nym routing is on', async
   assert.ok(direct.urls.length > 0)
   assert.equal(direct.sendTimeoutMs, undefined)
 
+  // The main switch alone routes no broadcast, so the send keeps its direct wait.
   await writeNymPrivateBroadcastEnabled(true)
+  assert.equal((await getZeroIndexerBroadcastOptions('mainnet', true)).sendTimeoutMs, undefined)
+
+  await writeNymRouteGroup('broadcast', true)
   const routed = await getZeroIndexerBroadcastOptions('mainnet', true)
   assert.deepEqual(routed.urls, direct.urls)
   assert.equal(routed.sendTimeoutMs, NYM_PRIVATE_BROADCAST.zeroIndexerSendTimeoutMs)
 
   // The longer wait covers the broadcast and its transaction lookup, which share one group.
-  await writeNymRouteGroup('estimate', false)
-  const withoutEstimate = await getZeroIndexerBroadcastOptions('mainnet', true)
-  assert.equal(withoutEstimate.sendTimeoutMs, NYM_PRIVATE_BROADCAST.zeroIndexerSendTimeoutMs)
+  await writeNymRouteGroup('estimate', true)
+  const withEstimate = await getZeroIndexerBroadcastOptions('mainnet', true)
+  assert.equal(withEstimate.sendTimeoutMs, NYM_PRIVATE_BROADCAST.zeroIndexerSendTimeoutMs)
   await writeNymRouteGroup('broadcast', false)
   assert.equal((await getZeroIndexerBroadcastOptions('mainnet', true)).sendTimeoutMs, undefined)
 })

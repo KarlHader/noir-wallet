@@ -38,11 +38,12 @@ interface NymRouteGroupsProps {
   onToggle: (group: NymRouteGroup) => void
 }
 
-/** Lets the user send whole groups of requests directly while Nym routing is on. */
+/** Lets the user choose which groups of requests go through Nym while Nym routing is on. */
 export function NymRouteGroups({ groups, disabled, onToggle }: NymRouteGroupsProps) {
-  const [open, setOpen] = useState(false)
-  const panelId = useId()
   const routedCount = NYM_ROUTE_GROUPS.filter(group => groups[group]).length
+  // Every group starts off, so the choice opens with the switch that has nothing to route yet.
+  const [open, setOpen] = useState(routedCount === 0)
+  const panelId = useId()
 
   return (
     <div className="border-t border-white/10">
@@ -65,9 +66,9 @@ export function NymRouteGroups({ groups, disabled, onToggle }: NymRouteGroupsPro
       {open && (
         <div id={panelId} className="border-t border-white/10 px-4 pb-4 pt-3">
           <p className="text-xs leading-relaxed text-muted">
-            Choose which transaction requests go through Nym. A request type you turn off is sent
-            directly, so it is faster but shows your IP address. Wallet sync, balances and prices
-            always connect directly.
+            Choose which transaction requests go through Nym. Every request type starts off, so turn
+            on the ones you want to hide: a type left off is sent directly, which is faster but
+            shows your IP address. Wallet sync, balances and prices always connect directly.
           </p>
           <ul className="mt-1 divide-y divide-white/10">
             {NYM_ROUTE_GROUPS.map(group => {

@@ -10,7 +10,7 @@ const { createNymRouteLog, describeNymRouting } =
 const { createNymRoutedFetch } = await import('../../../../src/core/nym/fetch-router.ts')
 const { classifyNymRequest } = await import('../../../../src/core/nym/route-policy.ts')
 const { nymTunnelRequestLabel } = await import('../../../../src/offscreen/nym-tunnel-host.ts')
-const { nymRouteGroupSwitches } =
+const { NYM_ROUTE_GROUPS, nymRouteGroupSwitches } =
   await import('../../../../src/core/nym/private-broadcast-protocol.ts')
 const { readNymRouting } =
   await import('../../../../src/infrastructure/chains/nym-private-broadcast-preferences.ts')
@@ -21,8 +21,12 @@ const BROADCAST = 'evmBroadcast POST node.example rpc eth_sendRawTransaction'
 const rpc = method => JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: [] })
 const broadcast = { method: 'POST', body: rpc('eth_sendRawTransaction') }
 
-/** Stores the user's Nym choice; `null` makes the settings unreadable. */
+/**
+ * Stores the user's Nym choice; `null` makes the settings unreadable. `direct` lists the groups
+ * the user left off, so the rest are saved as the groups they turned on.
+ */
 function stubNymPreference(t, enabled, direct = []) {
+  const routed = NYM_ROUTE_GROUPS.filter(group => !direct.includes(group))
   const original = globalThis.chrome
   globalThis.chrome = {
     storage: {
@@ -31,7 +35,7 @@ function stubNymPreference(t, enabled, direct = []) {
           if (enabled === null) throw new Error('storage unavailable')
           return {
             [key]: JSON.stringify({
-              state: { nymPrivateBroadcastEnabled: enabled, nymDirectGroups: direct },
+              state: { nymPrivateBroadcastEnabled: enabled, nymRoutedGroups: routed },
               version: 0
             })
           }
