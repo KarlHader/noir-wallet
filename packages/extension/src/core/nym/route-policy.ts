@@ -1,9 +1,9 @@
 /**
  * Decides from a request's URL, method and text body whether it leaves through the Nym tunnel,
- * and names what kind of request it is. Only requests about a transaction are routed: on every
- * chain the wallet sends from, the estimate or quote that carries its content, its broadcast and
- * the lookups that name it; and the activity history of Zcash and EVM accounts. Everything else
- * is sent directly.
+ * and names what kind of request it is. Only requests about a transaction or an account's
+ * transactions are routed: on every chain the wallet sends from, the estimate or quote that
+ * carries a transaction's content, its broadcast and the lookups that name it, and the reads of
+ * the account's activity history. Everything else is sent directly.
  */
 
 import {
@@ -34,6 +34,10 @@ export type NymRequestKind =
   | 'bitcoinBroadcast'
   /** A sent transaction's status, and whether its inputs were spent by it or by another. */
   | 'bitcoinTransactionLookup'
+  /** An address's transactions, and each one the activity list shows. */
+  | 'solanaHistory'
+  | 'bitcoinHistory'
+  | 'nearHistory'
   | 'swapQuote'
   | 'swapOrder'
   | 'swapStatus'
@@ -54,7 +58,10 @@ export const NYM_KIND_GROUPS: Readonly<Record<NymRequestKind, NymRouteGroup>> = 
   nearTransactionLookup: 'broadcast',
   bitcoinTransactionLookup: 'broadcast',
   swapStatus: 'broadcast',
-  evmHistory: 'evmHistory'
+  evmHistory: 'evmHistory',
+  bitcoinHistory: 'bitcoinHistory',
+  solanaHistory: 'solanaHistory',
+  nearHistory: 'nearHistory'
 })
 
 // A plain set, so no inherited property of the table is ever read as a kind.
@@ -91,7 +98,9 @@ const RPC_METHODS: readonly (readonly [NymRequestKind, readonly string[]])[] = [
   ['evmTransactionLookup', ['eth_getTransactionReceipt', 'eth_getTransactionByHash']],
   ['solanaTransactionLookup', ['getSignatureStatuses']],
   ['nearTransactionLookup', ['tx']],
-  ['evmHistory', ['ankr_getTransactionsByAddress', 'ankr_getTokenTransfers']]
+  ['evmHistory', ['ankr_getTransactionsByAddress', 'ankr_getTokenTransfers']],
+  // Only the activity list reads a whole Solana transaction; it lists them by address first.
+  ['solanaHistory', ['getSignaturesForAddress', 'getTransaction']]
 ]
 
 const RPC_KIND_PRIORITY: readonly NymRequestKind[] = [
@@ -199,8 +208,9 @@ function jsonRpcKind(bodyText: string | null | undefined): NymRequestKind | null
 
 /**
  * The Esplora REST requests about a Bitcoin transaction: posting its hex, its status, and the
- * spends of its inputs that settle it. Endpoints are configurable, so the path and body name the
- * request; the rest of the API (balances, UTXOs, parent transactions, history) stays direct.
+ * spends of its inputs that settle it; and an address's transaction history. Endpoints are
+ * configurable, so the path and body name the request; the rest of the API (address summaries,
+ * UTXOs, parent transactions, fees, the tip) stays direct.
  */
 function bitcoinEsploraKind(
   url: URL,
@@ -212,9 +222,19 @@ function bitcoinEsploraKind(
       ? 'bitcoinBroadcast'
       : null
   }
-  return method === 'GET' && /\/tx\/[0-9a-f]{64}\/(?:status|outspend\/\d+)$/.test(url.pathname)
-    ? 'bitcoinTransactionLookup'
+  if (method !== 'GET') return null
+  if (/\/tx\/[0-9a-f]{64}\/(?:status|outspend\/\d+)$/.test(url.pathname)) {
+    return 'bitcoinTransactionLookup'
+  }
+  // Esplora pages an address's history by confirmed and mempool transactions.
+  return /\/address\/[^/]+\/txs(?:\/mempool|\/chain(?:\/[0-9a-f]{64})?)?$/.test(url.pathname)
+    ? 'bitcoinHistory'
     : null
+}
+
+/** FastNear's transfer index, which the NEAR activity list reads by account and direction. */
+function isNearTransferHistory(url: URL, method: string): boolean {
+  return method === 'POST' && /\/v0\/transfers$/.test(url.pathname)
 }
 
 /** The account history reads of an Etherscan-compatible explorer. */
@@ -234,6 +254,7 @@ function requestKind(url: URL, request: NymClassifiableRequest): NymRequestKind 
     jsonRpcKind(request.bodyText) ??
     SWAP_PATH_RULES.find(rule => rule.path.test(url.pathname))?.kind ??
     bitcoinEsploraKind(url, method, request.bodyText) ??
+    (isNearTransferHistory(url, method) ? 'nearHistory' : null) ??
     (isEtherscanHistory(url) ? 'evmHistory' : null)
   )
 }

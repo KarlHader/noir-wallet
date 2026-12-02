@@ -819,7 +819,15 @@ function routedFetchHarness({ routing, decision, tunnelFails = false }) {
   return { calls, routed }
 }
 
-const USER_GROUPS = { estimate: true, broadcast: true, zcashHistory: true, evmHistory: true }
+const USER_GROUPS = {
+  estimate: true,
+  broadcast: true,
+  zcashHistory: true,
+  evmHistory: true,
+  bitcoinHistory: true,
+  solanaHistory: true,
+  nearHistory: true
+}
 
 test('the fetch router sends a routed request through the tunnel and never falls back', async () => {
   const on = { enabled: true, routes: ALL_ROUTES, groups: USER_GROUPS }

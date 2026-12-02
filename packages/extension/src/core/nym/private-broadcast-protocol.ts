@@ -171,7 +171,10 @@ export const NYM_ROUTE_GROUPS = Object.freeze([
   'estimate',
   'broadcast',
   'zcashHistory',
-  'evmHistory'
+  'evmHistory',
+  'bitcoinHistory',
+  'solanaHistory',
+  'nearHistory'
 ] as const)
 
 export type NymRouteGroup = (typeof NYM_ROUTE_GROUPS)[number]

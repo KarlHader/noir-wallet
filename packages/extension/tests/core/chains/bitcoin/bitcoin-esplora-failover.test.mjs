@@ -85,7 +85,15 @@ function routeBroadcastsThroughNym(t) {
   noteNymRouting({
     enabled: true,
     routes: {},
-    groups: { estimate: false, broadcast: true, zcashHistory: false, evmHistory: false }
+    groups: {
+      estimate: false,
+      broadcast: true,
+      zcashHistory: false,
+      evmHistory: false,
+      bitcoinHistory: false,
+      solanaHistory: false,
+      nearHistory: false
+    }
   })
   t.after(() => {
     setNymRoutingPolicy(null)

@@ -244,13 +244,13 @@ test('the saved choice is logged in the words of its switches', () => {
     describeNymRouting({
       enabled: true,
       routes: {},
-      groups: groups(['zcashHistory', 'evmHistory'])
+      groups: groups(['zcashHistory', 'evmHistory', 'solanaHistory'])
     }),
-    'Nym is ON: through Nym: 交易前试算, 广播与状态; direct: Zcash历史, EVM历史'
+    'Nym is ON: through Nym: 交易前试算, 广播与状态, Bitcoin历史, NEAR历史; direct: Zcash历史, EVM历史, Solana历史'
   )
   assert.equal(
     describeNymRouting({ enabled: true, routes: {}, groups: groups([]) }),
-    'Nym is ON: through Nym: 交易前试算, 广播与状态, Zcash历史, EVM历史; direct: none'
+    'Nym is ON: through Nym: 交易前试算, 广播与状态, Zcash历史, EVM历史, Bitcoin历史, Solana历史, NEAR历史; direct: none'
   )
   assert.equal(
     describeNymRouting({ enabled: false, routes: {}, groups: groups([]) }),

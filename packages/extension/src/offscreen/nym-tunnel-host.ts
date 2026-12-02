@@ -259,6 +259,9 @@ const REPEATABLE_KINDS: ReadonlySet<NymRequestKind> = new Set([
   'solanaTransactionLookup',
   'nearTransactionLookup',
   'bitcoinTransactionLookup',
+  'bitcoinHistory',
+  'solanaHistory',
+  'nearHistory',
   'swapQuote',
   'swapStatus'
 ])

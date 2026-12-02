@@ -13,6 +13,7 @@ const SERVICE = 'cash.z.wallet.sdk.rpc.CompactTxStreamer'
 const NODE = 'https://node.example'
 const RHEA = 'https://api.rhea.finance'
 const ONE_CLICK = `${RHEA}/proxy/1click/v0`
+const FASTNEAR = 'https://transfers.main.fastnear.com'
 const ALL_ROUTES = nymRouteSwitches(() => true)
 
 const rpcCall = (method, params = []) => ({ jsonrpc: '2.0', id: 1, method, params })
@@ -66,6 +67,16 @@ test('a transaction request is routed with its kind and group', () => {
     [post(`${NODE}/tx`, '02000000AB'), 'bitcoinBroadcast', 'broadcast'],
     [get(`${NODE}/api/tx/${'ab'.repeat(32)}/status`), 'bitcoinTransactionLookup', 'broadcast'],
     [get(`${NODE}/api/tx/${'ab'.repeat(32)}/outspend/3`), 'bitcoinTransactionLookup', 'broadcast'],
+    [post(NODE, rpc('getSignaturesForAddress')), 'solanaHistory', 'solanaHistory'],
+    [post(NODE, rpc('getTransaction')), 'solanaHistory', 'solanaHistory'],
+    [get(`${NODE}/api/address/bc1qexample/txs`), 'bitcoinHistory', 'bitcoinHistory'],
+    [get(`${NODE}/address/bc1qexample/txs/mempool`), 'bitcoinHistory', 'bitcoinHistory'],
+    [
+      get(`${NODE}/api/address/bc1qexample/txs/chain/${'ab'.repeat(32)}`),
+      'bitcoinHistory',
+      'bitcoinHistory'
+    ],
+    [post(`${FASTNEAR}/v0/transfers`, '{"account_id":"a.near"}'), 'nearHistory', 'nearHistory'],
     [post(`${RHEA}/crosschain/swap/quote`, '{}'), 'swapQuote', 'estimate'],
     [post(`${ONE_CLICK}/quote`, '{"dry":false}'), 'swapQuote', 'estimate'],
     [post(`${RHEA}/crosschain/swap/swap`, '{}'), 'swapOrder', 'broadcast'],
@@ -122,13 +133,12 @@ test('a request that is not about a transaction is sent directly', () => {
       'eth_getLogs',
       'getblockchaininfo',
       'constructor',
-      // Solana and NEAR balances, history and chain reads.
+      // Solana and NEAR balances, token holdings and chain reads.
       'getGenesisHash',
       'getLatestBlockhash',
       'getBalance',
       'getTokenAccountsByOwner',
-      'getSignaturesForAddress',
-      'getTransaction',
+      'getMultipleAccounts',
       'query',
       'block',
       'gas_price',
@@ -137,10 +147,10 @@ test('a request that is not about a transaction is sent directly', () => {
     // A contract read, as opposed to the simulation of a transaction.
     post(NODE, ethCall('latest')),
     post(NODE, JSON.stringify(rpcCall('eth_call', { to: '0x1' }))),
-    // Bitcoin balances, UTXOs, fees, parent transactions and history.
+    // Bitcoin address summaries, UTXOs, fees and parent transactions.
     get(`${NODE}/api/address/bc1qexample`),
     get(`${NODE}/api/address/bc1qexample/utxo`),
-    get(`${NODE}/api/address/bc1qexample/txs`),
+    post(`${NODE}/api/address/bc1qexample/txs`, '{}'),
     get(`${NODE}/api/fee-estimates`),
     get(`${NODE}/api/blocks/tip/height`),
     get(`${NODE}/api/tx/${'ab'.repeat(32)}/hex`),
@@ -148,6 +158,9 @@ test('a request that is not about a transaction is sent directly', () => {
     post(`${NODE}/api/tx`, '{"hex":"02"}'),
     post(`${NODE}/api/tx`, 'not hex'),
     get(`${NODE}/api/tx`),
+    // NEAR token holdings, and the transfer index read any other way.
+    get('https://api.fastnear.com/v1/account/a.near/ft'),
+    get(`${FASTNEAR}/v0/transfers`),
     get(`${NODE}/api/?module=account&action=balance&address=0x1`),
     get(`${NODE}/api/?module=contract&action=txlist`),
     // The signed-in Confidential account, and the services' other reads.

@@ -62,16 +62,24 @@ const ALL_ROUTED = {
   transparentHistory: true
 }
 
-const ALL_GROUPS = { estimate: true, broadcast: true, zcashHistory: true, evmHistory: true }
-const NO_GROUPS = { estimate: false, broadcast: false, zcashHistory: false, evmHistory: false }
+/** Every group turned on, in the order the setting lists them. */
+const EVERY_GROUP = [
+  'estimate',
+  'broadcast',
+  'zcashHistory',
+  'evmHistory',
+  'bitcoinHistory',
+  'solanaHistory',
+  'nearHistory'
+]
+const ALL_GROUPS = Object.fromEntries(EVERY_GROUP.map(group => [group, true]))
+const NO_GROUPS = Object.fromEntries(EVERY_GROUP.map(group => [group, false]))
 const NOTHING_ROUTED = {
   broadcast: false,
   feeQuote: false,
   transactionLookup: false,
   transparentHistory: false
 }
-/** Every group turned on, in the order the setting lists them. */
-const EVERY_GROUP = ['estimate', 'broadcast', 'zcashHistory', 'evmHistory']
 /** The Zcash categories with one group turned off. */
 const BROADCAST_DIRECT = { ...ALL_ROUTED, broadcast: false, transactionLookup: false }
 const ZCASH_HISTORY_DIRECT = { ...ALL_ROUTED, transparentHistory: false }

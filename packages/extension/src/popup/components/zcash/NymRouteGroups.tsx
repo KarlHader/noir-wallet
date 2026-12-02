@@ -29,6 +29,18 @@ const GROUP_COPY: Readonly<Record<NymRouteGroup, GroupCopy>> = {
   evmHistory: {
     label: 'EVM activity',
     description: 'Loading your activity on Ethereum-compatible networks.'
+  },
+  bitcoinHistory: {
+    label: 'Bitcoin activity',
+    description: 'Loading the transactions of your Bitcoin addresses.'
+  },
+  solanaHistory: {
+    label: 'Solana activity',
+    description: 'Loading your Solana transactions.'
+  },
+  nearHistory: {
+    label: 'NEAR activity',
+    description: 'Loading your NEAR transfers.'
   }
 }
 

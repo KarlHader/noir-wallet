@@ -39,7 +39,10 @@ export const NYM_KIND_LOG_NAMES: Readonly<Record<NymRequestKind, string>> = Obje
   bitcoinTransactionLookup: '状态查询',
   swapStatus: '状态查询',
   transparentHistory: 'Zcash历史',
-  evmHistory: 'EVM历史'
+  evmHistory: 'EVM历史',
+  bitcoinHistory: 'Bitcoin历史',
+  solanaHistory: 'Solana历史',
+  nearHistory: 'NEAR历史'
 })
 
 /** What each switch is called in the log, in the words of the setting the user sees. */
@@ -47,7 +50,10 @@ export const NYM_GROUP_LOG_NAMES: Readonly<Record<NymRouteGroup, string>> = Obje
   estimate: '交易前试算',
   broadcast: '广播与状态',
   zcashHistory: 'Zcash历史',
-  evmHistory: 'EVM历史'
+  evmHistory: 'EVM历史',
+  bitcoinHistory: 'Bitcoin历史',
+  solanaHistory: 'Solana历史',
+  nearHistory: 'NEAR历史'
 })
 
 /** The decision of a request worth logging: one the policy routes through Nym. */
