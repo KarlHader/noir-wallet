@@ -127,9 +127,9 @@ test('a broadcast and the status lookups after it read apart under their one swi
     lines.filter(line => line.includes('handed to the tunnel')),
     [
       `info bg#1 【nym-广播】 ${BROADCAST}: handed to the tunnel`,
-      'info bg#2 【nym-状态查询】 evmTransactionLookup POST node.example rpc eth_getTransactionReceipt: handed to the tunnel',
+      'info bg#2 【nym-广播交易状态查询】 evmTransactionLookup POST node.example rpc eth_getTransactionReceipt: handed to the tunnel',
       'info bg#3 【nym-广播】 swapOrder POST api.rhea.finance/api/swap/order-submit: handed to the tunnel',
-      'info bg#4 【nym-状态查询】 swapStatus GET api.rhea.finance/api/swap/order-status: handed to the tunnel'
+      'info bg#4 【nym-Swap订单状态查询】 swapStatus GET api.rhea.finance/api/swap/order-status: handed to the tunnel'
     ]
   )
   // All four followed the one switch the settings offer.
@@ -212,7 +212,7 @@ test('the tunnel names a request by the kind its caller routed it as', () => {
   // The method alone reads as a status lookup; the caller knows it serves the history.
   assert.equal(
     nymTunnelRequestLabel(lookup),
-    '【nym-状态查询】 transactionLookup POST node.example rpc getrawtransaction'
+    '【nym-广播交易状态查询】 transactionLookup POST node.example rpc getrawtransaction'
   )
   assert.equal(
     nymTunnelRequestLabel(lookup, { tag: 'bg#7', kind: 'transparentHistory' }),
@@ -244,13 +244,13 @@ test('the saved choice is logged in the words of its switches', () => {
     describeNymRouting({
       enabled: true,
       routes: {},
-      groups: groups(['zcashHistory', 'evmHistory', 'solanaHistory'])
+      groups: groups(['history'])
     }),
-    'Nym is ON: through Nym: 交易前试算, 广播与状态, Bitcoin历史, NEAR历史; direct: Zcash历史, EVM历史, Solana历史'
+    'Nym is ON: through Nym: 交易前试算, 广播与状态; direct: 活动历史'
   )
   assert.equal(
     describeNymRouting({ enabled: true, routes: {}, groups: groups([]) }),
-    'Nym is ON: through Nym: 交易前试算, 广播与状态, Zcash历史, EVM历史, Bitcoin历史, Solana历史, NEAR历史; direct: none'
+    'Nym is ON: through Nym: 交易前试算, 广播与状态, 活动历史; direct: none'
   )
   assert.equal(
     describeNymRouting({ enabled: false, routes: {}, groups: groups([]) }),

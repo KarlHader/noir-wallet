@@ -19,7 +19,8 @@ import type { NymRequestKind, NymRouteDecision } from './route-policy'
 /**
  * What each kind of request is called in the log. A switch covers a transaction's broadcast
  * and the status lookups that follow it, but the log tells them apart, so one line says whether
- * the wallet was sending the transaction or asking about one it already sent.
+ * the wallet was sending the transaction, asking a chain about one it already sent, or asking
+ * a swap service how an order is going.
  */
 export const NYM_KIND_LOG_NAMES: Readonly<Record<NymRequestKind, string>> = Object.freeze({
   feeQuote: '交易前试算',
@@ -32,12 +33,12 @@ export const NYM_KIND_LOG_NAMES: Readonly<Record<NymRequestKind, string>> = Obje
   nearBroadcast: '广播',
   bitcoinBroadcast: '广播',
   swapOrder: '广播',
-  transactionLookup: '状态查询',
-  evmTransactionLookup: '状态查询',
-  solanaTransactionLookup: '状态查询',
-  nearTransactionLookup: '状态查询',
-  bitcoinTransactionLookup: '状态查询',
-  swapStatus: '状态查询',
+  transactionLookup: '广播交易状态查询',
+  evmTransactionLookup: '广播交易状态查询',
+  solanaTransactionLookup: '广播交易状态查询',
+  nearTransactionLookup: '广播交易状态查询',
+  bitcoinTransactionLookup: '广播交易状态查询',
+  swapStatus: 'Swap订单状态查询',
   transparentHistory: 'Zcash历史',
   evmHistory: 'EVM历史',
   bitcoinHistory: 'Bitcoin历史',
@@ -49,11 +50,7 @@ export const NYM_KIND_LOG_NAMES: Readonly<Record<NymRequestKind, string>> = Obje
 export const NYM_GROUP_LOG_NAMES: Readonly<Record<NymRouteGroup, string>> = Object.freeze({
   estimate: '交易前试算',
   broadcast: '广播与状态',
-  zcashHistory: 'Zcash历史',
-  evmHistory: 'EVM历史',
-  bitcoinHistory: 'Bitcoin历史',
-  solanaHistory: 'Solana历史',
-  nearHistory: 'NEAR历史'
+  history: '活动历史'
 })
 
 /** The decision of a request worth logging: one the policy routes through Nym. */

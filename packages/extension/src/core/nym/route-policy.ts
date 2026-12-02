@@ -58,10 +58,10 @@ export const NYM_KIND_GROUPS: Readonly<Record<NymRequestKind, NymRouteGroup>> = 
   nearTransactionLookup: 'broadcast',
   bitcoinTransactionLookup: 'broadcast',
   swapStatus: 'broadcast',
-  evmHistory: 'evmHistory',
-  bitcoinHistory: 'bitcoinHistory',
-  solanaHistory: 'solanaHistory',
-  nearHistory: 'nearHistory'
+  evmHistory: 'history',
+  bitcoinHistory: 'history',
+  solanaHistory: 'history',
+  nearHistory: 'history'
 })
 
 /** Sent once, on a user's confirmation. */

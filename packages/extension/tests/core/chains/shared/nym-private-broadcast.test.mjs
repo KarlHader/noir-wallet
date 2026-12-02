@@ -822,11 +822,7 @@ function routedFetchHarness({ routing, decision, tunnelFails = false }) {
 const USER_GROUPS = {
   estimate: true,
   broadcast: true,
-  zcashHistory: true,
-  evmHistory: true,
-  bitcoinHistory: true,
-  solanaHistory: true,
-  nearHistory: true
+  history: true
 }
 
 test('the fetch router sends a routed request through the tunnel and never falls back', async () => {
@@ -849,7 +845,7 @@ test('the fetch router sends a routed request through the tunnel and never falls
 
 test('the fetch router releases a request only for a readable off or a request the policy leaves out', async () => {
   const on = { enabled: true, routes: ALL_ROUTES, groups: USER_GROUPS }
-  const history = { route: 'nym', group: 'evmHistory' }
+  const history = { route: 'nym', group: 'history' }
   const cases = [
     // Nym routing is off.
     [{ ...on, enabled: false }, history, 'direct'],
@@ -858,7 +854,7 @@ test('the fetch router releases a request only for a readable off or a request t
     [null, { route: 'direct' }, 'direct'],
     // A request follows the switch of its own group only.
     [on, history, 'tunnel'],
-    [{ ...on, groups: { ...USER_GROUPS, evmHistory: false } }, history, 'direct'],
+    [{ ...on, groups: { ...USER_GROUPS, history: false } }, history, 'direct'],
     [{ ...on, groups: { ...USER_GROUPS, broadcast: false } }, history, 'tunnel']
   ]
   for (const [routing, decision, expected] of cases) {

@@ -63,15 +63,7 @@ const ALL_ROUTED = {
 }
 
 /** Every group turned on, in the order the setting lists them. */
-const EVERY_GROUP = [
-  'estimate',
-  'broadcast',
-  'zcashHistory',
-  'evmHistory',
-  'bitcoinHistory',
-  'solanaHistory',
-  'nearHistory'
-]
+const EVERY_GROUP = ['estimate', 'broadcast', 'history']
 const ALL_GROUPS = Object.fromEntries(EVERY_GROUP.map(group => [group, true]))
 const NO_GROUPS = Object.fromEntries(EVERY_GROUP.map(group => [group, false]))
 const NOTHING_ROUTED = {
@@ -133,16 +125,47 @@ test('no request group follows Nym until the user turns that group on', () => {
       groups: { ...ALL_GROUPS, broadcast: false }
     }
   )
-  // No Zcash category belongs to the EVM history group.
+  // The activity group carries the Zcash transparent history with every other chain's.
   assert.deepEqual(
     parseNymRouting(
       settings({
         nymPrivateBroadcastEnabled: true,
-        nymRoutedGroups: EVERY_GROUP.filter(group => group !== 'evmHistory')
+        nymRoutedGroups: EVERY_GROUP.filter(group => group !== 'history')
       })
     ),
-    { enabled: true, routes: ALL_ROUTED, groups: { ...ALL_GROUPS, evmHistory: false } }
+    { enabled: true, routes: ZCASH_HISTORY_DIRECT, groups: { ...ALL_GROUPS, history: false } }
   )
+})
+
+test('any per-chain activity choice an earlier build saved turns the one activity group on', async t => {
+  for (const earlier of [
+    'zcashHistory',
+    'evmHistory',
+    'bitcoinHistory',
+    'solanaHistory',
+    'nearHistory'
+  ]) {
+    assert.deepEqual(
+      parseNymRouting(settings({ nymPrivateBroadcastEnabled: true, nymRoutedGroups: [earlier] })),
+      {
+        enabled: true,
+        routes: { ...NOTHING_ROUTED, transparentHistory: true },
+        groups: { ...NO_GROUPS, history: true }
+      }
+    )
+  }
+  // The next save keeps the choice under the one group's name.
+  const stored = stubExtensionStorage(t, {
+    [SETTINGS_KEY]: settings({
+      nymPrivateBroadcastEnabled: true,
+      nymRoutedGroups: ['evmHistory', 'nearHistory']
+    })
+  })
+  await writeNymRouteGroup('estimate', true)
+  assert.deepEqual(JSON.parse(stored.get(SETTINGS_KEY)).state.nymRoutedGroups, [
+    'estimate',
+    'history'
+  ])
 })
 
 test('unreadable group settings leave the routing unknown instead of direct', async t => {
@@ -173,25 +196,25 @@ test('a group choice is saved next to the other wallet settings', async t => {
   const stored = stubExtensionStorage(t, {
     [SETTINGS_KEY]: settings({ networkMode: 'testnet', nymPrivateBroadcastEnabled: true })
   })
-  const evmHistoryRouted = {
+  const historyRouted = {
     enabled: true,
-    routes: NOTHING_ROUTED,
-    groups: { ...NO_GROUPS, evmHistory: true }
+    routes: { ...NOTHING_ROUTED, transparentHistory: true },
+    groups: { ...NO_GROUPS, history: true }
   }
-  assert.deepEqual(await writeNymRouteGroup('evmHistory', true), evmHistoryRouted)
+  assert.deepEqual(await writeNymRouteGroup('history', true), historyRouted)
   await writeNymRouteGroup('estimate', true)
   // Turning a group on twice does not list it twice; the list keeps the settings order.
-  await writeNymRouteGroup('evmHistory', true)
+  await writeNymRouteGroup('history', true)
   assert.deepEqual(JSON.parse(stored.get(SETTINGS_KEY)).state, {
     networkMode: 'testnet',
     nymPrivateBroadcastEnabled: true,
-    nymRoutedGroups: ['estimate', 'evmHistory']
+    nymRoutedGroups: ['estimate', 'history']
   })
 
-  assert.deepEqual(await writeNymRouteGroup('estimate', false), evmHistoryRouted)
+  assert.deepEqual(await writeNymRouteGroup('estimate', false), historyRouted)
   // The main switch keeps the group choices for the next time it is turned on.
   await writeNymPrivateBroadcastEnabled(false)
-  assert.deepEqual(await readNymRouting(), { ...evmHistoryRouted, enabled: false })
+  assert.deepEqual(await readNymRouting(), { ...historyRouted, enabled: false })
 })
 
 test('the Nym preference is saved next to the other wallet settings', async t => {
@@ -281,7 +304,7 @@ test('saving a Nym choice answers without waiting for the Worker to take the sen
   assert.deepEqual(closed, [])
 
   // A group without the broadcast or its transaction lookup never involves the Worker.
-  assert.equal((await settings.setGroup('evmHistory', true)).groups.evmHistory, true)
+  assert.equal((await settings.setGroup('history', true)).groups.history, true)
   assert.equal((await settings.setGroup('estimate', true)).routes.feeQuote, true)
   await settle()
   assert.equal(syncBatches.length, 1)
@@ -353,7 +376,7 @@ test('the offscreen document accepts only a definite answer from the background'
     }
   }
   const routes = ZCASH_HISTORY_DIRECT
-  const groups = { ...ALL_GROUPS, zcashHistory: false }
+  const groups = { ...ALL_GROUPS, history: false }
   answer({ success: true, enabled: true, routes, groups })
   assert.deepEqual(await readNymRoutingFromBackground(), { enabled: true, routes, groups })
   const all = { routes: ALL_ROUTED, groups: ALL_GROUPS }

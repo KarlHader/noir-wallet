@@ -50,6 +50,18 @@ export function parseNymPrivateBroadcastEnabled(raw: unknown): boolean {
 }
 
 /**
+ * The per-chain activity groups an earlier build saved. Any of them turns the one activity
+ * group on, so a history the user chose to hide never starts going out directly.
+ */
+const EARLIER_HISTORY_GROUPS: ReadonlySet<string> = new Set([
+  'zcashHistory',
+  'evmHistory',
+  'bitcoinHistory',
+  'solanaHistory',
+  'nearHistory'
+])
+
+/**
  * The groups the user routes through Nym; none until they turn one on, so turning the main
  * switch on changes nothing by itself. A malformed value throws like the main switch does, so
  * callers block the request instead of sending it directly. A name that is not a group routes
@@ -65,7 +77,9 @@ function parseNymRoutedGroups(raw: unknown): NymRouteGroup[] {
   if (!Array.isArray(value) || !value.every(name => typeof name === 'string')) {
     throw new Error('Persisted Nym route groups are invalid')
   }
-  return value.filter(isNymRouteGroup)
+  return value
+    .map(name => (EARLIER_HISTORY_GROUPS.has(name) ? 'history' : name))
+    .filter(isNymRouteGroup)
 }
 
 /**

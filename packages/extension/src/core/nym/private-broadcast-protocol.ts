@@ -163,19 +163,11 @@ export type NymRouteCategory = keyof NymRouteSwitches
 
 /**
  * The request groups the user switches: the estimate or quote before a transaction, its
- * broadcast with the status lookups that follow, and each chain family's activity history.
+ * broadcast with the status lookups that follow, and the activity history of every chain.
  * The Zcash categories and the router's request kinds are the finer detail behind them and
  * never appear in settings.
  */
-export const NYM_ROUTE_GROUPS = Object.freeze([
-  'estimate',
-  'broadcast',
-  'zcashHistory',
-  'evmHistory',
-  'bitcoinHistory',
-  'solanaHistory',
-  'nearHistory'
-] as const)
+export const NYM_ROUTE_GROUPS = Object.freeze(['estimate', 'broadcast', 'history'] as const)
 
 export type NymRouteGroup = (typeof NYM_ROUTE_GROUPS)[number]
 export type NymRouteGroupSwitches = Readonly<Record<NymRouteGroup, boolean>>
@@ -191,7 +183,7 @@ export const NYM_CATEGORY_GROUPS: Readonly<Record<NymRouteCategory, NymRouteGrou
     feeQuote: 'estimate',
     // A lookup names the transaction, so it follows the broadcast it would otherwise expose.
     transactionLookup: 'broadcast',
-    transparentHistory: 'zcashHistory'
+    transparentHistory: 'history'
   }
 )
 

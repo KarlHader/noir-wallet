@@ -89,11 +89,7 @@ function routeBroadcastsThroughNym(t) {
     groups: {
       estimate: false,
       broadcast: true,
-      zcashHistory: false,
-      evmHistory: false,
-      bitcoinHistory: false,
-      solanaHistory: false,
-      nearHistory: false
+      history: false
     }
   })
   t.after(() => {
