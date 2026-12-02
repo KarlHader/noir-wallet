@@ -140,12 +140,16 @@ interface PathRule {
 
 /**
  * Paths of the swap services. Their origins are build settings, so the path names the request
- * on whichever host serves it. The signed-in Confidential account requests of the same
- * services are not listed: their session already identifies the account to the service.
+ * on whichever host serves it. A Confidential account's intent is its order: preparing and
+ * submitting it are routed like any other order. The account's sign-in, balances and order
+ * list are not listed: they carry no transaction.
  */
 const SWAP_PATH_RULES: readonly PathRule[] = [
   { path: /\/quote$/, kind: 'swapQuote' },
-  { path: /\/crosschain\/swap\/(?:swap|report)$|\/api\/swap\/order-submit$/, kind: 'swapOrder' },
+  {
+    path: /\/crosschain\/swap\/(?:swap|report)$|\/api\/swap\/order-submit$|\/(?:generate|submit)-intent$/,
+    kind: 'swapOrder'
+  },
   {
     path: /\/api\/swap\/order-status$|\/status\/owner$|\/status\/auth\/(?:challenge|verify)$/,
     kind: 'swapStatus'

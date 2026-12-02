@@ -82,6 +82,9 @@ test('a transaction request is routed with its kind and group', () => {
     [post(`${RHEA}/crosschain/swap/swap`, '{}'), 'swapOrder', 'broadcast'],
     [post(`${RHEA}/crosschain/swap/report`, '{}'), 'swapOrder', 'broadcast'],
     [post(`${RHEA}/api/swap/order-submit`, '{}'), 'swapOrder', 'broadcast'],
+    // A Confidential account's swap is an intent the wallet prepares, signs and submits.
+    [post(`${ONE_CLICK}/generate-intent`, '{}'), 'swapOrder', 'broadcast'],
+    [post(`${ONE_CLICK}/submit-intent`, '{}'), 'swapOrder', 'broadcast'],
     [get(`${RHEA}/api/swap/order-status?recordId=1`), 'swapStatus', 'broadcast'],
     [get(`${ONE_CLICK}/status/owner?depositAddress=example`), 'swapStatus', 'broadcast'],
     [post(`${RHEA}/api/1click/status/auth/challenge`, '{}'), 'swapStatus', 'broadcast'],
@@ -163,12 +166,10 @@ test('a request that is not about a transaction is sent directly', () => {
     get(`${FASTNEAR}/v0/transfers`),
     get(`${NODE}/api/?module=account&action=balance&address=0x1`),
     get(`${NODE}/api/?module=contract&action=txlist`),
-    // The signed-in Confidential account, and the services' other reads.
+    // The Confidential account's sign-in and reads, and the services' other reads.
     post(`${ONE_CLICK}/auth/authenticate`, '{}'),
     post(`${ONE_CLICK}/auth/refresh`, '{}'),
     get('https://1click.chaindefuser.com/v0/account/balances'),
-    post(`${ONE_CLICK}/generate-intent`, '{}'),
-    post(`${ONE_CLICK}/submit-intent`, '{}'),
     get(`${RHEA}/v3/private/orders?signer_id=0x1`),
     post(`${RHEA}/api/swap/history/auth/challenge`, '{}'),
     get(`${RHEA}/api/swap/confidential-app-fee`),
