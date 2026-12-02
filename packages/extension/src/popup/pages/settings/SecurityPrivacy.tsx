@@ -11,6 +11,7 @@ import {
   setGoogleAnalyticsEnabled
 } from '@/lib/analytics/preferences'
 import { Switch } from '@/popup/components/ui/switch'
+import { NymBroadcastHelp } from '@/popup/components/zcash/NymBroadcastHelp'
 import { NymRouteGroups } from '@/popup/components/zcash/NymRouteGroups'
 import { ZcashBroadcastHelp } from '@/popup/components/zcash/ZcashBroadcastHelp'
 import { toast } from '@/store/toast-store'
@@ -35,6 +36,8 @@ export function SecurityPrivacy() {
   const [zeroIndexerSaving, setZeroIndexerSaving] = useState(false)
   const [broadcastNode, setBroadcastNode] = useState('Auto')
   const nymRouting = useNymRoutingPreference()
+  // Set when the user turns Nym routing on during this visit, not for a switch found on.
+  const [nymJustEnabled, setNymJustEnabled] = useState(false)
   const enabledRevision = useRef(0)
   const enabledLoadRevision = useRef(0)
 
@@ -137,6 +140,11 @@ export function SecurityPrivacy() {
     }
   }
 
+  const handleNymToggle = async () => {
+    const enabled = await nymRouting.toggle()
+    if (enabled !== null) setNymJustEnabled(enabled)
+  }
+
   const handleAnalyticsToggle = async () => {
     if (!isLoaded || isSaving) return
     const nextEnabled = !analyticsEnabled
@@ -208,19 +216,34 @@ export function SecurityPrivacy() {
               </button>
             </div>
             {nymRouting.available && (
-              <div className="flex items-center gap-2 border-t border-white/10 p-4">
-                <span className="min-w-0 text-sm">Broadcast over Nym</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={nymRouting.enabled}
-                  aria-label="Broadcast over Nym"
-                  disabled={!nymRouting.loaded || nymRouting.loading || nymRouting.saving}
-                  onClick={() => void nymRouting.toggle()}
-                  className="ml-auto shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
-                >
-                  <Switch checked={nymRouting.enabled} />
-                </button>
+              <div className="border-t border-white/10">
+                <div className="flex items-center gap-2 p-4">
+                  <span className="min-w-0 text-sm">Broadcast over Nym</span>
+                  <NymBroadcastHelp />
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={nymRouting.enabled}
+                    aria-label="Broadcast over Nym"
+                    disabled={!nymRouting.loaded || nymRouting.loading || nymRouting.saving}
+                    onClick={() => void handleNymToggle()}
+                    className="ml-auto shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+                  >
+                    <Switch checked={nymRouting.enabled} />
+                  </button>
+                </div>
+                {nymJustEnabled && nymRouting.enabled && (
+                  <p
+                    role="status"
+                    className="mx-4 mb-4 flex gap-2 rounded-lg bg-white/5 px-3 py-2 text-xs leading-relaxed text-muted"
+                  >
+                    <Icon icon="lucide:info" className="mt-0.5 size-3.5 shrink-0" />
+                    <span>
+                      Nym hides your IP address, but requests through it are slower. Turn on the
+                      request types to route below.
+                    </span>
+                  </p>
+                )}
               </div>
             )}
             {nymRouting.available && nymRouting.enabled && nymRouting.groups && (

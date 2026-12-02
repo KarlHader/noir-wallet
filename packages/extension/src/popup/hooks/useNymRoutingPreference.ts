@@ -75,8 +75,9 @@ export function useNymRoutingPreference() {
     }
   }, [available, load])
 
-  const toggle = useCallback(async () => {
-    if (!loaded || saving) return
+  /** Resolves to the saved choice, or null when nothing was saved. */
+  const toggle = useCallback(async (): Promise<boolean | null> => {
+    if (!loaded || saving) return null
     const request = ++revision.current
     setSaving(true)
     try {
@@ -88,8 +89,10 @@ export function useNymRoutingPreference() {
         throw new Error(getResponseErrorMessage(response) || SAVE_ERROR)
       }
       if (request === revision.current) setEnabled(response.enabled)
+      return response.enabled
     } catch (error) {
       toast.error(error instanceof Error ? error.message : SAVE_ERROR)
+      return null
     } finally {
       setSaving(false)
     }
