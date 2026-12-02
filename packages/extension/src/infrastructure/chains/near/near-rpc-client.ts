@@ -1,4 +1,5 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
+import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { getNearNetworkConfigs } from '@/config/networks'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import { parseChainId } from '@/core/chains/registry'
@@ -207,17 +208,21 @@ export function createNearRpcClient(
     let timedOut = false
     const onExternalAbort = () => controller.abort()
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
-    const timeout = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, timeoutMs)
     requestId = requestId >= 2_147_483_647 ? 1 : requestId + 1
     const id = requestId
+    const body = JSON.stringify({ jsonrpc: '2.0', id, method, params })
+    const timeout = setTimeout(
+      () => {
+        timedOut = true
+        controller.abort()
+      },
+      nymRequestTimeoutMs({ url: rpcUrl, method: 'POST', bodyText: body }, timeoutMs)
+    )
     try {
       const response = await fetchImplementation(rpcUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+        body,
         cache: 'no-store',
         credentials: 'omit',
         redirect: 'error',

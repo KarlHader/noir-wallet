@@ -250,11 +250,15 @@ function requestBodyText(body: Uint8Array | null, maxBytes: number): string | nu
   }
 }
 
-/** Reads of the EVM and swap services, which are safe to repeat. */
+/** Reads of the chain and swap services, which are safe to repeat. */
 const REPEATABLE_KINDS: ReadonlySet<NymRequestKind> = new Set([
   'evmEstimate',
   'evmTransactionLookup',
   'evmHistory',
+  'solanaEstimate',
+  'solanaTransactionLookup',
+  'nearTransactionLookup',
+  'bitcoinTransactionLookup',
   'swapQuote',
   'swapStatus'
 ])

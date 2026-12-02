@@ -1,8 +1,9 @@
 /**
  * Decides from a request's URL, method and text body whether it leaves through the Nym tunnel,
- * and names what kind of request it is. Only requests about a transaction are routed: the
- * estimate or quote that carries its content, its broadcast, the lookups that name it, and the
- * activity history of Zcash and EVM accounts. Everything else is sent directly.
+ * and names what kind of request it is. Only requests about a transaction are routed: on every
+ * chain the wallet sends from, the estimate or quote that carries its content, its broadcast and
+ * the lookups that name it; and the activity history of Zcash and EVM accounts. Everything else
+ * is sent directly.
  */
 
 import {
@@ -24,6 +25,15 @@ export type NymRequestKind =
   | 'evmBroadcast'
   | 'evmTransactionLookup'
   | 'evmHistory'
+  /** The simulation and the fee query of a Solana transaction, both carrying its message. */
+  | 'solanaEstimate'
+  | 'solanaBroadcast'
+  | 'solanaTransactionLookup'
+  | 'nearBroadcast'
+  | 'nearTransactionLookup'
+  | 'bitcoinBroadcast'
+  /** A sent transaction's status, and whether its inputs were spent by it or by another. */
+  | 'bitcoinTransactionLookup'
   | 'swapQuote'
   | 'swapOrder'
   | 'swapStatus'
@@ -32,10 +42,17 @@ export type NymRequestKind =
 export const NYM_KIND_GROUPS: Readonly<Record<NymRequestKind, NymRouteGroup>> = Object.freeze({
   ...NYM_CATEGORY_GROUPS,
   evmEstimate: 'estimate',
+  solanaEstimate: 'estimate',
   swapQuote: 'estimate',
   evmBroadcast: 'broadcast',
+  solanaBroadcast: 'broadcast',
+  nearBroadcast: 'broadcast',
+  bitcoinBroadcast: 'broadcast',
   swapOrder: 'broadcast',
   evmTransactionLookup: 'broadcast',
+  solanaTransactionLookup: 'broadcast',
+  nearTransactionLookup: 'broadcast',
+  bitcoinTransactionLookup: 'broadcast',
   swapStatus: 'broadcast',
   evmHistory: 'evmHistory'
 })
@@ -59,27 +76,33 @@ export type NymRouteDecision =
   | { readonly route: 'nym'; readonly kind: NymRequestKind; readonly group: NymRouteGroup }
 
 /**
- * EVM JSON-RPC methods by kind, most consequential first: a batch takes the kind listed first
- * among its members. Chain endpoints come from the RPC registry and from users, so the method
- * names the request, never the host. `eth_call` is judged by its block tag, see `evmCallKind`.
+ * EVM, Solana and NEAR JSON-RPC methods by kind, most consequential first: a batch takes the
+ * kind listed first among its members. Chain endpoints come from the RPC registry and from
+ * users, so the method names the request, never the host. `eth_call` is judged by its block
+ * tag, see `evmCallKind`.
  */
-const EVM_RPC_METHODS: readonly (readonly [NymRequestKind, readonly string[]])[] = [
+const RPC_METHODS: readonly (readonly [NymRequestKind, readonly string[]])[] = [
   ['evmBroadcast', ['eth_sendRawTransaction']],
+  ['solanaBroadcast', ['sendTransaction']],
+  ['nearBroadcast', ['broadcast_tx_async', 'broadcast_tx_commit']],
   // `eth_getCode` asks about the recipient of the transfer being prepared.
   ['evmEstimate', ['eth_estimateGas', 'eth_getCode']],
+  ['solanaEstimate', ['simulateTransaction', 'getFeeForMessage']],
   ['evmTransactionLookup', ['eth_getTransactionReceipt', 'eth_getTransactionByHash']],
+  ['solanaTransactionLookup', ['getSignatureStatuses']],
+  ['nearTransactionLookup', ['tx']],
   ['evmHistory', ['ankr_getTransactionsByAddress', 'ankr_getTokenTransfers']]
 ]
 
 const RPC_KIND_PRIORITY: readonly NymRequestKind[] = [
-  ...EVM_RPC_METHODS.map(([kind]) => kind),
+  ...RPC_METHODS.map(([kind]) => kind),
   // The zcashd methods of `zcashNodeRpcRouteCategory`.
   'transactionLookup',
   'transparentHistory'
 ]
 
-const EVM_RPC_METHOD_KINDS: ReadonlyMap<string, NymRequestKind> = new Map(
-  EVM_RPC_METHODS.flatMap(([kind, methods]) => methods.map(method => [method, kind] as const))
+const RPC_METHOD_KINDS: ReadonlyMap<string, NymRequestKind> = new Map(
+  RPC_METHODS.flatMap(([kind, methods]) => methods.map(method => [method, kind] as const))
 )
 
 interface PathRule {
@@ -150,7 +173,7 @@ function jsonRpcCallKind(call: unknown): NymRequestKind | null {
   const { method, params } = call as Record<string, unknown>
   if (typeof method !== 'string') return null
   if (method === 'eth_call') return evmCallKind(params)
-  return zcashNodeRpcRouteCategory(method) ?? EVM_RPC_METHOD_KINDS.get(method) ?? null
+  return zcashNodeRpcRouteCategory(method) ?? RPC_METHOD_KINDS.get(method) ?? null
 }
 
 function jsonRpcKind(bodyText: string | null | undefined): NymRequestKind | null {
@@ -174,6 +197,26 @@ function jsonRpcKind(bodyText: string | null | undefined): NymRequestKind | null
   return leading
 }
 
+/**
+ * The Esplora REST requests about a Bitcoin transaction: posting its hex, its status, and the
+ * spends of its inputs that settle it. Endpoints are configurable, so the path and body name the
+ * request; the rest of the API (balances, UTXOs, parent transactions, history) stays direct.
+ */
+function bitcoinEsploraKind(
+  url: URL,
+  method: string,
+  bodyText: string | null | undefined
+): NymRequestKind | null {
+  if (method === 'POST') {
+    return /\/tx$/.test(url.pathname) && /^(?:[0-9a-f]{2})+$/i.test(bodyText ?? '')
+      ? 'bitcoinBroadcast'
+      : null
+  }
+  return method === 'GET' && /\/tx\/[0-9a-f]{64}\/(?:status|outspend\/\d+)$/.test(url.pathname)
+    ? 'bitcoinTransactionLookup'
+    : null
+}
+
 /** The account history reads of an Etherscan-compatible explorer. */
 function isEtherscanHistory(url: URL): boolean {
   return (
@@ -190,6 +233,7 @@ function requestKind(url: URL, request: NymClassifiableRequest): NymRequestKind 
   return (
     jsonRpcKind(request.bodyText) ??
     SWAP_PATH_RULES.find(rule => rule.path.test(url.pathname))?.kind ??
+    bitcoinEsploraKind(url, method, request.bodyText) ??
     (isEtherscanHistory(url) ? 'evmHistory' : null)
   )
 }

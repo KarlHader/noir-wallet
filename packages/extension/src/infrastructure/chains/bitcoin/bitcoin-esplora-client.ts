@@ -1,4 +1,5 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
+import { isNymRoutedRequest, nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { getBitcoinChainId, parseChainId } from '@/core/chains/registry'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import type { ChainId } from '@/core/chains/domain'
@@ -20,6 +21,17 @@ export {
   BitcoinRpcError,
   type BitcoinRpcErrorCode
 } from './bitcoin-esplora-error'
+
+/** Timeouts of requests that waited on the Nym tunnel rather than on their endpoint. */
+const nymRoutedTimeouts = new WeakSet<BitcoinRpcError>()
+
+/**
+ * Whether `error` is the timeout of a request routed through Nym. The tunnel cannot withdraw
+ * such a request, and another endpoint would wait as long again.
+ */
+export function isBitcoinNymRoutedTimeout(error: BitcoinRpcError): boolean {
+  return nymRoutedTimeouts.has(error)
+}
 
 export interface BitcoinEsploraClientConfig {
   readonly chainId: string
@@ -330,12 +342,21 @@ export function createBitcoinEsploraClient(
     let timedOut = false
     const onExternalAbort = () => controller.abort()
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
-    const timeout = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, timeoutMs)
+    const url = new URL(path, baseUrl).toString()
+    const awaited = {
+      url,
+      method: init.method ?? 'GET',
+      bodyText: typeof init.body === 'string' ? init.body : null
+    }
+    const timeout = setTimeout(
+      () => {
+        timedOut = true
+        controller.abort()
+      },
+      nymRequestTimeoutMs(awaited, timeoutMs)
+    )
     try {
-      const response = await fetchImplementation(new URL(path, baseUrl).toString(), {
+      const response = await fetchImplementation(url, {
         ...init,
         cache: 'no-store',
         credentials: 'omit',
@@ -348,10 +369,12 @@ export function createBitcoinEsploraClient(
     } catch (error) {
       if (error instanceof BitcoinRpcError) throw error
       if (controller.signal.aborted) {
-        throw new BitcoinRpcError(
+        const failure = new BitcoinRpcError(
           timedOut ? 'timeout' : 'cancelled',
           timedOut ? 'Bitcoin RPC request timed out' : 'Bitcoin RPC request was cancelled'
         )
+        if (timedOut && isNymRoutedRequest(awaited)) nymRoutedTimeouts.add(failure)
+        throw failure
       }
       throw new BitcoinRpcError('network-unavailable', 'Bitcoin RPC request failed')
     } finally {
