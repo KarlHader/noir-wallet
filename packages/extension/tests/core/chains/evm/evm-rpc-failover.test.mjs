@@ -193,6 +193,44 @@ test.describe('EVM RPC failover', () => {
     ])
   })
 
+  test('a client marked direct keeps its own wait while Nym routing is on', async t => {
+    routeEverythingThroughNym(t)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const requests = []
+    const client = createEvmRpcFailoverClient(
+      {
+        chainId: 'eip155:1',
+        endpoints: [
+          { id: 'primary', label: 'Primary', url: 'https://primary.example' },
+          { id: 'fallback', label: 'Fallback', url: 'https://fallback.example' }
+        ],
+        timeoutMs: 1_000,
+        // Token metadata and the dApp's own reads are sent directly, whatever the policy says.
+        direct: true
+      },
+      async (url, init) => {
+        const request = JSON.parse(init.body)
+        requests.push([url, request.method])
+        if (request.method === 'eth_chainId') return rpcResponse(request.id, '0x1')
+        if (url === 'https://fallback.example/') return rpcResponse(request.id, '0x2a')
+        return neverAnswers(init)
+      }
+    )
+
+    const balance = client.getNativeBalance(ADDRESS)
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+    await settle()
+    // The direct wait ends on its own clock, and the next endpoint is asked.
+    t.mock.timers.tick(1_000)
+    await expect(balance).resolves.toBe('42')
+    expect(requests).toEqual([
+      ['https://primary.example/', 'eth_chainId'],
+      ['https://primary.example/', 'eth_getBalance'],
+      ['https://fallback.example/', 'eth_chainId'],
+      ['https://fallback.example/', 'eth_getBalance']
+    ])
+  })
+
   test('does not retry deterministic JSON-RPC execution errors', async () => {
     const requests = []
     const client = createEvmRpcFailoverClient(
