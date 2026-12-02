@@ -1,4 +1,6 @@
+import type { NymRouteTrace } from './fetch-router'
 import {
+  NYM_CATEGORY_GROUPS,
   NYM_INCOMPLETE_ERROR,
   NYM_PRIVATE_BROADCAST_PORT_MESSAGE,
   NYM_UNAVAILABLE_ERROR,
@@ -10,6 +12,7 @@ import {
   type NymWorkerReply,
   type NymWorkerRequest
 } from './private-broadcast-protocol'
+import type { NymLoggedRequest, NymRoutedDecision } from './route-log'
 
 export interface PrivateBroadcastFetchScope {
   fetch: typeof globalThis.fetch
@@ -32,8 +35,8 @@ export interface PrivateBroadcastFetchController {
    */
   readRoutingChoice(category: NymRouteCategory): Promise<boolean | null>
   /**
-   * Runs one wallet sync step. While a step runs and no send does, the transaction,
-   * transparent history and UTXO reads go direct (unless `routeWalletSync` is set).
+   * Runs one wallet sync step. While a step runs and no send does, the transaction and
+   * transparent history reads go direct (unless `routeWalletSync` is set).
    */
   duringWalletSync<T>(operation: () => Promise<T>): Promise<T>
   /** Marks a send as queued or running until the returned call; meanwhile nothing goes direct. */
@@ -80,6 +83,11 @@ export function installNymPrivateBroadcastFetch(
     routes: NymRouteSwitches
     /** Route wallet sync's own requests too, instead of sending them direct. */
     routeWalletSync: boolean
+    /**
+     * Debug builds follow each request of a routed category with this. A request of no such
+     * category, wallet sync's own reads included, is sent directly and never traced.
+     */
+    trace?(request: NymLoggedRequest, decision: NymRoutedDecision): NymRouteTrace
   }
 ): PrivateBroadcastFetchController {
   const directFetch = scope.fetch.bind(scope)
@@ -163,7 +171,11 @@ export function installNymPrivateBroadcastFetch(
     })
   }
 
-  async function tunnelFetch(activePort: MessagePort, request: Request): Promise<NymFetchResponse> {
+  async function tunnelFetch(
+    activePort: MessagePort,
+    request: Request,
+    tag?: string
+  ): Promise<NymFetchResponse> {
     const signal = request.signal
     const body =
       request.method === 'GET' || request.method === 'HEAD'
@@ -175,7 +187,8 @@ export function installNymPrivateBroadcastFetch(
       activePort,
       {
         kind: 'fetch',
-        request: { url: request.url, method: request.method, headers: [...request.headers], body }
+        request: { url: request.url, method: request.method, headers: [...request.headers], body },
+        ...(tag === undefined ? {} : { tag })
       },
       signal,
       options.requestTimeoutMs,
@@ -185,40 +198,54 @@ export function installNymPrivateBroadcastFetch(
     return reply.response
   }
 
+  /** Why a request of a routed category is sent directly after all, for the log. */
+  type WorkerRoute = { routed: true } | { routed: false; why: 'nym-off' | 'group-off' }
+
   /** The user's answer for `category`; anything but a complete, well-formed answer rejects. */
   async function askRoutingChoice(
     activePort: MessagePort,
     category: NymRouteCategory,
     signal: AbortSignal
-  ): Promise<boolean> {
+  ): Promise<WorkerRoute> {
     const mode = await exchange(activePort, { kind: 'mode' }, signal, options.modeTimeoutMs)
     const routes = mode.kind === 'mode' ? parseNymRouteSwitches(mode.routes) : null
     if (mode.kind !== 'mode' || typeof mode.enabled !== 'boolean' || !routes) {
       throw new TypeError(NYM_UNAVAILABLE_ERROR)
     }
-    return mode.enabled && routes[category]
+    if (!mode.enabled) return { routed: false, why: 'nym-off' }
+    if (!routes[category]) return { routed: false, why: 'group-off' }
+    return { routed: true }
   }
 
   async function guardedFetch(request: Request, category: NymRouteCategory): Promise<Response> {
-    let enabled: boolean
+    const trace =
+      options.trace?.(
+        { url: request.url, method: request.method },
+        { route: 'nym', kind: category, group: NYM_CATEGORY_GROUPS[category] }
+      ) ?? null
+    let route: WorkerRoute
     let activePort: MessagePort
     try {
       if (!port) throw new TypeError(NYM_UNAVAILABLE_ERROR)
       activePort = port
       // Only a definite "off" may release the request to the direct path.
-      enabled = await askRoutingChoice(activePort, category, request.signal)
+      route = await askRoutingChoice(activePort, category, request.signal)
     } catch {
       stats.blocked += 1
+      trace?.report({ step: 'blocked' })
       if (request.signal.aborted) throw abortReason(request.signal)
       throw new TypeError(NYM_UNAVAILABLE_ERROR)
     }
-    if (!enabled) {
+    if (!route.routed) {
       stats.direct += 1
+      trace?.report({ step: 'direct', why: route.why })
       return directFetch(request)
     }
+    trace?.report({ step: 'tunnel' })
     try {
-      const response = await tunnelFetch(activePort, request)
+      const response = await tunnelFetch(activePort, request, trace?.tag)
       stats.routed += 1
+      trace?.report({ step: 'answered', status: response.status })
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
@@ -226,6 +253,7 @@ export function installNymPrivateBroadcastFetch(
       })
     } catch (error) {
       stats.blocked += 1
+      trace?.report({ step: 'failed', error, callerStopped: request.signal.aborted })
       if (request.signal.aborted) throw abortReason(request.signal)
       // The tunnel host names the one failure that precedes sending; any other is uncertain.
       const neverSent = error instanceof Error && error.message.startsWith(NYM_UNAVAILABLE_ERROR)
@@ -251,7 +279,8 @@ export function installNymPrivateBroadcastFetch(
     async readRoutingChoice(category) {
       if (!port) return null
       try {
-        return await askRoutingChoice(port, category, new AbortController().signal)
+        const route = await askRoutingChoice(port, category, new AbortController().signal)
+        return route.routed
       } catch {
         return null
       }

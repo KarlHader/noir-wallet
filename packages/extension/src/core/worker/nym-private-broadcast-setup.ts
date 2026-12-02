@@ -1,8 +1,25 @@
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
+import { createNymRouteLog } from '../nym/route-log'
 import {
   installNymPrivateBroadcastFetch,
   type PrivateBroadcastFetchController
 } from '../nym/worker-private-broadcast-fetch'
+
+/**
+ * The Zcash Worker's requests do not pass the fetch router, so the Worker writes its own copy
+ * of the router's log. Its lines appear in the offscreen console, beside the tunnel's.
+ */
+const routeLog = __DEBUG_LOGS__
+  ? createNymRouteLog({
+      context: 'zec',
+      now: () => performance.now(),
+      write: (level, line) => {
+        const text = `[NymRoute] ${line}`
+        if (level === 'warn') console.warn(text)
+        else console.info(text)
+      }
+    })
+  : undefined
 
 // Installed before the WASM module loads; its bindings resolve the global fetch per call.
 export const nymPrivateBroadcast: PrivateBroadcastFetchController | null =
@@ -12,7 +29,8 @@ export const nymPrivateBroadcast: PrivateBroadcastFetchController | null =
         modeTimeoutMs: NYM_PRIVATE_BROADCAST.workerModeTimeoutMs,
         base: self.location.href,
         routes: NYM_PRIVATE_BROADCAST.routes,
-        routeWalletSync: NYM_PRIVATE_BROADCAST.routeWalletSync
+        routeWalletSync: NYM_PRIVATE_BROADCAST.routeWalletSync,
+        trace: routeLog
       })
     : null
 

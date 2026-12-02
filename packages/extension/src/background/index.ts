@@ -145,7 +145,6 @@ import {
   prewarmNymTunnelInOffscreen
 } from '@/core/worker/client'
 import { createNymPrewarmTrigger } from '@/core/nym/prewarm'
-import { RPC_REGISTRY_URL } from '@/config/rpc-endpoints'
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import {
   isNymRouteGroup,
@@ -2866,29 +2865,28 @@ async function applyLatestZeroIndexerRuntime(): Promise<string | undefined> {
   }
 }
 
-// The registry is the wallet's own service and among the first destinations it asks.
-const NYM_OPEN_WALLET_ORIGINS = nymPrewarmOrigins([RPC_REGISTRY_URL])
-
 const nymRoutingSettings = createNymRoutingSettings({
   applySendTimeout: () => enqueueZeroIndexerUpdate(applyLatestZeroIndexerRuntime),
-  openTunnel: () => prewarmNymTunnelInOffscreen(NYM_OPEN_WALLET_ORIGINS),
+  openTunnel: async () => prewarmNymTunnelInOffscreen(await getNymPrewarmOrigins()),
   closeTunnel: closeNymTunnelInOffscreen
 })
 
 /**
- * Readies the tunnel while an extension page is in use, so the wallet's first routed requests
- * do not wait for it to be built. A no-op while Nym routing is off.
+ * Readies the tunnel while an extension page is in use, so the first estimate, quote or
+ * history read does not wait for it to be built. A no-op while nothing is routed.
  */
 const prewarmNymTunnelForOpenWallet = createNymPrewarmTrigger({
   now: () => performance.now(),
   minIntervalMs: NYM_PRIVATE_BROADCAST.prewarmIntervalMs,
-  loadOrigins: async () => ((await readNymRouting()).enabled ? NYM_OPEN_WALLET_ORIGINS : []),
+  loadOrigins: getNymPrewarmOrigins,
   prewarm: prewarmNymTunnelInOffscreen
 })
 
+/** The Zcash destinations to prove ahead of routed requests; empty while nothing is routed. */
 async function getNymPrewarmOrigins(): Promise<string[]> {
-  const routes = nymRoutedCategories(await readNymRouting())
-  if (!Object.values(routes).some(Boolean)) return []
+  const routing = await readNymRouting()
+  if (!routing.enabled || !Object.values(routing.groups).some(Boolean)) return []
+  const routes = nymRoutedCategories(routing)
   const zeroIndexer =
     routes.broadcast || routes.transactionLookup
       ? await readZeroIndexerEnabled()

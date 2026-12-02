@@ -1,7 +1,8 @@
 /**
- * Routing the wallet's requests through the Nym mixnet. `available` is the build-time switch
- * that packages the tunnel (every build, unless built with `NYM_PRIVATE_BROADCAST=0`). In a
- * build that has it, the user's wallet setting decides whether requests are routed.
+ * Routing the wallet's transaction requests through the Nym mixnet. `available` is the
+ * build-time switch that packages the tunnel (every build, unless built with
+ * `NYM_PRIVATE_BROADCAST=0`). In a build that has it, the user's wallet setting decides whether
+ * requests are routed.
  */
 export const NYM_PRIVATE_BROADCAST = Object.freeze({
   available: typeof __NYM_PRIVATE_BROADCAST__ === 'boolean' && __NYM_PRIVATE_BROADCAST__,
@@ -23,21 +24,12 @@ export const NYM_PRIVATE_BROADCAST = Object.freeze({
      */
     feeQuote: true,
     transactionLookup: true,
-    transparentHistory: true,
-    // Includes address balance reads and the streaming UTXO endpoint used during sync.
-    transparentUtxos: true,
-    /**
-     * Intents quotes and status reads for swaps that spend ZEC, with the sign-in a status read
-     * needs: they hand the swap service the refund and deposit addresses seconds before and
-     * after the routed broadcast. Confidential quotes and status reads stay direct because
-     * their signed session already identifies the account there.
-     */
-    zecSwap: true
+    transparentHistory: true
   }),
   /**
-   * Off: wallet sync's own transaction, transparent history and UTXO reads go direct, since
-   * routed they held every sync on the mixnet and failed it whenever the tunnel failed. The
-   * same reads outside sync, and any read while a send is queued or running, stay routed.
+   * Off: wallet sync's own transaction and transparent history reads go direct, since routed
+   * they held every sync on the mixnet and failed it whenever the tunnel failed. The same
+   * reads outside sync, and any read while a send is queued or running, stay routed.
    */
   routeWalletSync: false,
   /**
@@ -57,9 +49,9 @@ export const NYM_PRIVATE_BROADCAST = Object.freeze({
   fetchTimeoutMs: 150_000,
   maxTunnelBuildAttempts: 3,
   /**
-   * Wait for one relayed request (txid status lookup, ZEC swap quote or status). A request
-   * that outlasts a tunnel rebuild reports an error and its caller retries on its next poll
-   * or quote; the rebuild continues.
+   * Wait for one relayed request (an estimate or quote, a status lookup, a history read). A
+   * request that outlasts a tunnel rebuild reports an error and its caller retries on its next
+   * poll or quote; the rebuild continues.
    */
   relayTimeoutMs: 240_000
 })

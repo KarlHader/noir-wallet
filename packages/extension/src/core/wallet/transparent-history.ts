@@ -63,7 +63,7 @@ export async function readExternalReceiveConfirmations(
   const observed = new Map<string, number>()
   await mapWithConcurrency(hashes, FETCH_CONCURRENCY, async hash => {
     if (signal?.aborted) return
-    const lookup = await lookupTransaction(baseUrl, hash, signal)
+    const lookup = await lookupTransaction(baseUrl, hash, signal, 'transparentHistory')
     if (lookup.status === 'confirmed') observed.set(hash, lookup.confirmations)
   })
   return observed
@@ -115,7 +115,7 @@ async function fetchVerboseTransactions(
   await mapWithConcurrency(txids, FETCH_CONCURRENCY, async txid => {
     try {
       signal?.throwIfAborted()
-      const transaction = await getVerboseTransaction(baseUrl, txid, signal)
+      const transaction = await getVerboseTransaction(baseUrl, txid, signal, 'transparentHistory')
       if (normalizeTxHash(transaction?.txid) !== normalizeTxHash(txid)) {
         failed.add(txid)
         return

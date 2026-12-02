@@ -3,7 +3,6 @@ import Big from 'big.js'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import type { UserAssetDexPoolDiscoveryPolicy } from '@/config/user-asset-market-policy'
 import { parseAssetId, parseChainId } from '@/core/chains/registry'
-import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { DedupPromise } from '@/lib/async-utils'
 
 export const DEX_SCREENER_TOKEN_PAIRS_URL = 'https://api.dexscreener.com/token-pairs/v1'
@@ -416,21 +415,19 @@ export class DexScreenerPoolDiscoveryService {
     }
 
     const controller = new AbortController()
-    let timeout: ReturnType<typeof setTimeout> | undefined
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
-      const url = `${DEX_SCREENER_TOKEN_PAIRS_URL}/${encodeURIComponent(policy.dexScreenerChainId)}/${encodeURIComponent(tokenAddress)}`
-      timeout = setTimeout(
-        () => controller.abort(),
-        nymRequestTimeoutMs({ url, method: 'GET' }, this.timeoutMs)
+      const response = await this.fetchImplementation(
+        `${DEX_SCREENER_TOKEN_PAIRS_URL}/${encodeURIComponent(policy.dexScreenerChainId)}/${encodeURIComponent(tokenAddress)}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          credentials: 'omit',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
+          signal: controller.signal
+        }
       )
-      const response = await this.fetchImplementation(url, {
-        method: 'GET',
-        cache: 'no-store',
-        credentials: 'omit',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer',
-        signal: controller.signal
-      })
       if (!response.ok) {
         this.unavailableUntil.delete(assetId)
         return Object.freeze({ status: 'failed' })

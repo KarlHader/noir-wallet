@@ -2,42 +2,165 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { NETWORKS } from '../../../../src/config/networks.ts'
 import {
+  NYM_CATEGORY_GROUPS,
+  NYM_ROUTE_GROUPS,
   nymRouteCategory,
-  nymRouteSwitches,
-  requiresZcashNodeRpcNymRoute
+  nymRouteSwitches
 } from '../../../../src/core/nym/private-broadcast-protocol.ts'
 import { NYM_KIND_GROUPS, classifyNymRequest } from '../../../../src/core/nym/route-policy.ts'
 
 const SERVICE = 'cash.z.wallet.sdk.rpc.CompactTxStreamer'
 const NODE = 'https://node.example'
-const GROUPS = ['sendAndSwap', 'balancesAndHistory', 'marketAndOther']
+const RHEA = 'https://api.rhea.finance'
+const ONE_CLICK = `${RHEA}/proxy/1click/v0`
 const ALL_ROUTES = nymRouteSwitches(() => true)
 
-const rpcCall = method => ({ jsonrpc: '2.0', id: 1, method, params: [] })
+const rpcCall = (method, params = []) => ({ jsonrpc: '2.0', id: 1, method, params })
 const rpc = (...methods) =>
-  JSON.stringify(methods.length === 1 ? rpcCall(methods[0]) : methods.map(rpcCall))
+  JSON.stringify(methods.length === 1 ? rpcCall(methods[0]) : methods.map(m => rpcCall(m)))
+const ethCall = blockTag =>
+  JSON.stringify(rpcCall('eth_call', [{ to: `0x${'11'.repeat(20)}`, data: '0x' }, blockTag]))
 const grpc = (method, origin = NODE) => ({ url: `${origin}/${SERVICE}/${method}`, method: 'POST' })
 const post = (url, bodyText) => ({ url, method: 'POST', bodyText })
 const get = url => ({ url, method: 'GET' })
+const describe = request => `${request.method} ${request.url} ${request.bodyText ?? ''}`
 
-/** A routed decision carries its kind, that kind's group and a category, and nothing else. */
-function routed(request, label = request.url) {
+/** A routed decision carries its kind and that kind's group, and nothing else. */
+function routed(request) {
   const decision = classifyNymRequest(request)
-  assert.equal(decision.route, 'nym', label)
-  assert.deepEqual(Object.keys(decision).sort(), ['group', 'kind', 'legacyCategory', 'route'])
-  assert.equal(decision.group, NYM_KIND_GROUPS[decision.kind], label)
-  assert.ok(GROUPS.includes(decision.group), label)
-  assert.notEqual(decision.legacyCategory, 'zecSwap', label)
+  assert.equal(decision.route, 'nym', describe(request))
+  assert.deepEqual(Object.keys(decision).sort(), ['group', 'kind', 'route'], describe(request))
+  assert.equal(decision.group, NYM_KIND_GROUPS[decision.kind], describe(request))
   return decision
 }
 
-test('only non-HTTPS, local and Zcash sync requests leave directly', () => {
+test('a transaction request is routed with its kind and group', () => {
+  for (const [request, kind, group] of [
+    [grpc('GetStandardFee'), 'feeQuote', 'estimate'],
+    [grpc('SendTransaction'), 'broadcast', 'broadcast'],
+    [grpc('SendTransaction', `${NODE}/prefix`), 'broadcast', 'broadcast'],
+    [grpc('GetTransaction'), 'transactionLookup', 'broadcast'],
+    [grpc('GetTaddressTxids'), 'transparentHistory', 'zcashHistory'],
+    [grpc('GetTaddressTransactions'), 'transparentHistory', 'zcashHistory'],
+    [post(NODE, rpc('getrawtransaction')), 'transactionLookup', 'broadcast'],
+    [post(NODE, rpc('getblockcount')), 'transactionLookup', 'broadcast'],
+    [post(NODE, rpc('getaddresstxids')), 'transparentHistory', 'zcashHistory'],
+    [post(NODE, rpc('eth_estimateGas')), 'evmEstimate', 'estimate'],
+    [post(NODE, rpc('eth_getCode')), 'evmEstimate', 'estimate'],
+    [post(NODE, ethCall('pending')), 'evmEstimate', 'estimate'],
+    [post(NODE, rpc('eth_sendRawTransaction')), 'evmBroadcast', 'broadcast'],
+    [post(NODE, rpc('eth_getTransactionReceipt')), 'evmTransactionLookup', 'broadcast'],
+    [post(NODE, rpc('eth_getTransactionByHash')), 'evmTransactionLookup', 'broadcast'],
+    [post(NODE, rpc('ankr_getTransactionsByAddress')), 'evmHistory', 'evmHistory'],
+    [post(NODE, rpc('ankr_getTokenTransfers')), 'evmHistory', 'evmHistory'],
+    [get(`${NODE}/api/?module=account&action=txlist&address=0x1`), 'evmHistory', 'evmHistory'],
+    [get(`${NODE}/api/?module=account&action=tokentx&address=0x1`), 'evmHistory', 'evmHistory'],
+    [post(`${RHEA}/crosschain/swap/quote`, '{}'), 'swapQuote', 'estimate'],
+    [post(`${ONE_CLICK}/quote`, '{"dry":false}'), 'swapQuote', 'estimate'],
+    [post(`${RHEA}/crosschain/swap/swap`, '{}'), 'swapOrder', 'broadcast'],
+    [post(`${RHEA}/crosschain/swap/report`, '{}'), 'swapOrder', 'broadcast'],
+    [post(`${RHEA}/api/swap/order-submit`, '{}'), 'swapOrder', 'broadcast'],
+    [get(`${RHEA}/api/swap/order-status?recordId=1`), 'swapStatus', 'broadcast'],
+    [get(`${ONE_CLICK}/status/owner?depositAddress=example`), 'swapStatus', 'broadcast'],
+    [post(`${RHEA}/api/1click/status/auth/challenge`, '{}'), 'swapStatus', 'broadcast'],
+    [post(`${RHEA}/api/1click/status/auth/verify`, '{}'), 'swapStatus', 'broadcast'],
+    // A batch is as sensitive as its most sensitive member.
+    [
+      post(NODE, rpc('eth_chainId', 'eth_sendRawTransaction', 'eth_getBalance')),
+      'evmBroadcast',
+      'broadcast'
+    ],
+    [post(NODE, rpc('getrawtransaction', 'eth_sendRawTransaction')), 'evmBroadcast', 'broadcast'],
+    // A chain endpoint URL that imitates the lightwalletd path keeps its JSON-RPC routed.
+    [
+      post(`${NODE}/${SERVICE}/GetLatestBlock`, rpc('eth_sendRawTransaction')),
+      'evmBroadcast',
+      'broadcast'
+    ]
+  ]) {
+    const decision = routed(request)
+    assert.equal(decision.kind, kind, describe(request))
+    assert.equal(decision.group, group, describe(request))
+  }
+})
+
+test('a request that is not about a transaction is sent directly', () => {
   const cdn = NETWORKS.mainnet.compactBlockCdn.baseUrl
+  for (const request of [
+    // Wallet sync and balances.
+    ...[
+      'GetBlockRange',
+      'GetTreeState',
+      'GetSubtreeRoots',
+      'GetLatestBlock',
+      'GetLightdInfo',
+      'GetAddressUtxos',
+      'GetTaddressBalance',
+      'FutureMethod'
+    ].map(method => grpc(method)),
+    get(`${cdn}/manifest.json`),
+    ...[
+      'eth_chainId',
+      'eth_blockNumber',
+      'eth_getBalance',
+      'eth_getTransactionCount',
+      'eth_gasPrice',
+      'eth_maxPriorityFeePerGas',
+      'eth_feeHistory',
+      'eth_getBlockByNumber',
+      'eth_getLogs',
+      'getblockchaininfo',
+      'constructor',
+      // Other chain families.
+      'sendTransaction',
+      'getSignaturesForAddress',
+      'broadcast_tx_commit',
+      'query'
+    ].map(method => post(NODE, rpc(method))),
+    // A contract read, as opposed to the simulation of a transaction.
+    post(NODE, ethCall('latest')),
+    post(NODE, JSON.stringify(rpcCall('eth_call', { to: '0x1' }))),
+    post(`${NODE}/api/tx`, '0200000001'),
+    get(`${NODE}/api/address/bc1qexample/txs`),
+    get(`${NODE}/api/?module=account&action=balance&address=0x1`),
+    get(`${NODE}/api/?module=contract&action=txlist`),
+    // The signed-in Confidential account, and the services' other reads.
+    post(`${ONE_CLICK}/auth/authenticate`, '{}'),
+    post(`${ONE_CLICK}/auth/refresh`, '{}'),
+    get('https://1click.chaindefuser.com/v0/account/balances'),
+    post(`${ONE_CLICK}/generate-intent`, '{}'),
+    post(`${ONE_CLICK}/submit-intent`, '{}'),
+    get(`${RHEA}/v3/private/orders?signer_id=0x1`),
+    post(`${RHEA}/api/swap/history/auth/challenge`, '{}'),
+    get(`${RHEA}/api/swap/confidential-app-fee`),
+    get(`${RHEA}/get_chain_prices?chain=near`),
+    get(`${RHEA}/api/swap/supported_to_tokens?chain=near`),
+    get(`${RHEA}/quote/latest`),
+    get('https://api.coingecko.com/api/v3/coins/markets'),
+    get('https://rpc.zknoir.com/v1/rpc-endpoints'),
+    get('https://unknown.example/anything'),
+    post('https://unknown.example/', '{"method":'),
+    post('https://unknown.example/', '[]'),
+    post('https://unknown.example/', null),
+    get('not a url'),
+    // Only a gRPC-web call of the lightwalletd service is read as one.
+    { url: `${NODE}/SendTransaction`, method: 'POST' },
+    { url: `${NODE}/${SERVICE}/SendTransaction/extra`, method: 'POST' },
+    get(`${NODE}/${SERVICE}/SendTransaction`),
+    post(`${NODE}/${SERVICE}/SendTransaction`, rpc('eth_getBalance'))
+  ]) {
+    assert.deepEqual(
+      classifyNymRequest(request),
+      { route: 'direct', reason: 'out-of-scope' },
+      describe(request)
+    )
+  }
+})
+
+test('a transaction request the tunnel cannot carry is sent directly', () => {
   for (const [request, reason] of [
-    [get('chrome-extension://extension-id/assets/wallet.wasm'), 'not-https'],
     [post('http://node.example/', rpc('eth_sendRawTransaction')), 'not-https'],
-    [get('data:text/plain,x'), 'not-https'],
-    [get('blob:chrome-extension://extension-id/1'), 'not-https'],
+    [{ url: `http://node.example/${SERVICE}/SendTransaction`, method: 'POST' }, 'not-https'],
     ...[
       'localhost:8545',
       'dev.localhost',
@@ -52,137 +175,45 @@ test('only non-HTTPS, local and Zcash sync requests leave directly', () => {
       '[::1]',
       '[fd00::1]',
       '[fe80::1]'
-    ].map(host => [post(`https://${host}/`, rpc('eth_sendRawTransaction')), 'local-host']),
-    ...[
-      'GetBlockRange',
-      'GetTreeState',
-      'GetSubtreeRoots',
-      'GetLatestBlock',
-      'GetBlock',
-      'GetLightdInfo',
-      'FutureMethod'
-    ].flatMap(method => [
-      [grpc(method), 'zcash-sync'],
-      [grpc(method, `${NODE}/prefix`), 'zcash-sync']
-    ]),
-    [get(`${cdn}/manifest.json`), 'zcash-sync'],
-    [get(cdn), 'zcash-sync']
+    ].map(host => [post(`https://${host}/`, rpc('eth_sendRawTransaction')), 'local-host'])
   ]) {
-    assert.deepEqual(
-      classifyNymRequest(request),
-      { route: 'direct', reason },
-      `${request.method} ${request.url}`
-    )
+    assert.deepEqual(classifyNymRequest(request), { route: 'direct', reason }, describe(request))
+  }
+  for (const host of [
+    'localhost.example',
+    '10.example.com',
+    '172.32.0.1',
+    '192.169.1.1',
+    '[2001:db8::1]'
+  ]) {
+    const request = post(`https://${host}/`, rpc('eth_sendRawTransaction'))
+    assert.equal(routed(request).kind, 'evmBroadcast', host)
   }
 })
 
-test('an unrecognized or lookalike HTTPS request is routed, never sent directly', () => {
-  const cdn = new URL(NETWORKS.mainnet.compactBlockCdn.baseUrl)
-  for (const request of [
-    get('https://unknown.example/anything'),
-    post('https://unknown.example/', rpc('unknown_method')),
-    post('https://unknown.example/', rpc('constructor')),
-    post('https://unknown.example/', '{"method":'),
-    post('https://unknown.example/', '[]'),
-    post('https://unknown.example/', null),
-    get('not a url'),
-    get('/relative/path'),
-    get('https://localhost.example/'),
-    get('https://10.example.com/'),
-    get('https://172.32.0.1/'),
-    get('https://192.169.1.1/'),
-    get('https://[2001:db8::1]/'),
-    get(`${cdn.origin}/other${cdn.pathname}/manifest.json`),
-    get(`${cdn.origin}${cdn.pathname}0/manifest.json`),
-    get(`https://${cdn.hostname}.example${cdn.pathname}/manifest.json`),
-    // The sync exemption belongs to gRPC-web calls of the lightwalletd service alone.
-    { url: `${NODE}/GetBlockRange`, method: 'POST' },
-    { url: `${NODE}/${SERVICE}/GetBlockRange/extra`, method: 'POST' },
-    get(`${NODE}/${SERVICE}/GetLatestBlock`)
-  ]) {
-    assert.equal(routed(request).kind, 'other', `${request.method} ${request.url}`)
-  }
-  // A chain endpoint URL that imitates the lightwalletd path keeps its requests routed.
-  for (const [request, kind] of [
-    [post(`${NODE}/${SERVICE}/GetLatestBlock`, rpc('eth_sendRawTransaction')), 'chainBroadcast'],
-    [post(`${NODE}/${SERVICE}/tx`, '0200000001'), 'chainBroadcast'],
-    [get(`${NODE}/${SERVICE}/address/bc1qexample/txs`), 'chainHistory']
-  ]) {
-    assert.equal(routed(request).kind, kind, `${request.method} ${request.url}`)
-  }
-})
-
-test('a broadcast of every chain family is classified as a broadcast', () => {
-  for (const request of [
-    grpc('SendTransaction'),
-    post(NODE, rpc('eth_sendRawTransaction')),
-    post(NODE, rpc('sendTransaction')),
-    post(NODE, rpc('broadcast_tx_async')),
-    post(NODE, rpc('broadcast_tx_commit')),
-    post(`${NODE}/api/tx`, '0200000001'),
-    post(`${NODE}/testnet/api/tx`, '0200000001'),
-    // A batch is as sensitive as its most sensitive member.
-    post(NODE, rpc('eth_chainId', 'eth_sendRawTransaction', 'eth_getBalance')),
-    post(NODE, rpc('getrawtransaction', 'eth_sendRawTransaction'))
-  ]) {
-    const decision = routed(request)
-    assert.equal(decision.kind, 'chainBroadcast', `${request.url} ${request.bodyText}`)
-    assert.equal(decision.group, 'sendAndSwap')
-  }
-})
-
-test('Zcash requests keep the category of their existing switch', () => {
+test('the router and the Zcash Worker switch a Zcash request by the same group', () => {
   for (const method of [
     'SendTransaction',
     'GetStandardFee',
     'GetTransaction',
     'GetTaddressTxids',
-    'GetTaddressTransactions',
-    'GetAddressUtxos',
-    'GetAddressUtxosStream',
-    'GetTaddressBalance',
-    'GetTaddressBalanceStream'
+    'GetTaddressTransactions'
   ]) {
-    for (const origin of [NODE, `${NODE}/prefix`]) {
-      const request = grpc(method, origin)
-      const category = nymRouteCategory(new URL(request.url), ALL_ROUTES)
-      assert.notEqual(category, null, method)
-      assert.equal(routed(request).legacyCategory, category, method)
-    }
+    const request = grpc(method)
+    const category = nymRouteCategory(new URL(request.url), ALL_ROUTES)
+    assert.notEqual(category, null, method)
+    const decision = routed(request)
+    assert.equal(decision.kind, category, method)
+    assert.equal(decision.group, NYM_CATEGORY_GROUPS[category], method)
   }
-  for (const method of ['getrawtransaction', 'getblockcount', 'getaddresstxids']) {
-    const { legacyCategory } = routed(post(NODE, rpc(method)))
-    assert.notEqual(legacyCategory, null, method)
-    assert.equal(
-      requiresZcashNodeRpcNymRoute(
-        method,
-        nymRouteSwitches(category => category === legacyCategory)
-      ),
-      true,
-      method
-    )
-  }
-  // A category's switch can send its requests directly, so nothing else may carry one.
-  for (const request of [
-    post(NODE, rpc('getrawtransaction', 'getblockcount', 'eth_getBalance')),
-    post(NODE, rpc('getrawtransaction', 'unknown_method')),
-    post(NODE, rpc('getrawtransaction', 'getaddresstxids')),
-    post(NODE, rpc('eth_getTransactionByHash')),
-    post('https://api.rhea.finance/proxy/1click/v0/quote', '{"dry":false}'),
-    get('https://api.rhea.finance/proxy/1click/v0/status/owner?depositAddress=example'),
-    post('https://api.rhea.finance/api/1click/status/auth/challenge', '{}')
-  ]) {
-    assert.equal(routed(request).legacyCategory, null, `${request.url} ${request.bodyText}`)
-  }
-  assert.equal(
-    routed(post(NODE, rpc('getrawtransaction', 'getblockcount'))).legacyCategory,
-    'transactionLookup'
-  )
 })
 
-test('every kind belongs to a group', () => {
+test('every kind belongs to a group the user can switch', () => {
   for (const [kind, group] of Object.entries(NYM_KIND_GROUPS)) {
-    assert.ok(GROUPS.includes(group), kind)
+    assert.ok(NYM_ROUTE_GROUPS.includes(group), kind)
   }
-  assert.ok('other' in NYM_KIND_GROUPS)
+  assert.deepEqual(
+    [...new Set(Object.values(NYM_KIND_GROUPS))].sort(),
+    [...NYM_ROUTE_GROUPS].sort()
+  )
 })

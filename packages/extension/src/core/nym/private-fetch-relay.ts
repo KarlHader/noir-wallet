@@ -5,6 +5,8 @@
  */
 
 import { base64ToBytes, bytesToBase64 } from '@/lib/bytes'
+import type { NymRequestLabel } from './fetch-router'
+import { isNymRouteGroup, type NymRouteGroup } from './private-broadcast-protocol'
 
 export const NYM_PRIVATE_FETCH_MESSAGE = 'NYM_PRIVATE_FETCH'
 export const NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE = 'NYM_PRIVATE_FETCH_OFFSCREEN'
@@ -16,6 +18,8 @@ export type NymRelayMethod = (typeof RELAY_METHODS)[number]
 // bound leaves room for the largest request the wallet sends, a 2 MB raw transaction in hex.
 const MAX_REQUEST_BODY_CHARS = 4 * 1024 * 1024
 const MAX_HEADERS = 64
+// A context name and that context's request number, such as `bg#12`.
+const RELAY_TAG = /^[a-z]{1,8}#\d{1,9}$/
 
 export interface NymRelayRequest {
   url: string
@@ -24,6 +28,13 @@ export interface NymRelayRequest {
   bodyText: string | null
   /** A body that is not UTF-8 text; `bodyText` is then empty. */
   bodyBase64?: string
+  /** Debug builds name the request, so the tunnel's log can be matched to its caller's. */
+  tag?: string
+  /**
+   * The group the caller routed the request by. The tunnel reads a request's kind from its own
+   * copy, which cannot tell which switch a shared method followed, so the caller says.
+   */
+  group?: NymRouteGroup
 }
 
 export interface NymRelayResponse {
@@ -50,6 +61,11 @@ function isRelayMethod(value: unknown): value is NymRelayMethod {
   return typeof value === 'string' && (RELAY_METHODS as readonly string[]).includes(value)
 }
 
+/** A context name and that context's request number, such as `bg#12`. */
+export function isNymRequestTag(value: unknown): value is string {
+  return typeof value === 'string' && RELAY_TAG.test(value)
+}
+
 /**
  * Splits body bytes into the relay's two body fields. Valid UTF-8 travels as text, which
  * decodes back to the same bytes; anything else (gRPC-web frames) travels as base64.
@@ -74,7 +90,10 @@ export function parseNymRelayRequest(value: unknown): NymRelayRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid private request')
   }
-  const { url, method, headers, bodyText, bodyBase64 } = value as Record<string, unknown>
+  const { url, method, headers, bodyText, bodyBase64, tag, group } = value as Record<
+    string,
+    unknown
+  >
   if (typeof url !== 'string' || new URL(url).protocol !== 'https:') {
     throw new Error('Private requests must use HTTPS')
   }
@@ -103,6 +122,14 @@ export function parseNymRelayRequest(value: unknown): NymRelayRequest {
       throw new Error('Invalid private request body')
     }
     request.bodyBase64 = bodyBase64
+  }
+  if (tag !== undefined) {
+    if (!isNymRequestTag(tag)) throw new Error('Invalid private request tag')
+    request.tag = tag
+  }
+  if (group !== undefined) {
+    if (!isNymRouteGroup(group)) throw new Error('Invalid private request group')
+    request.group = group
   }
   return request
 }
@@ -186,10 +213,12 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 /**
  * A fetch for requests that must leave through the Nym tunnel, so callers keep their own HTTP
  * status, size, and timeout handling. Relay failures reject with `NymPrivateFetchError`.
+ * `label` names the request in the tunnel's debug log.
  */
 export async function nymPrivateFetch(
   input: RequestInfo | URL,
-  init?: RequestInit
+  init?: RequestInit,
+  label?: NymRequestLabel
 ): Promise<Response> {
   // Normalizes the method, headers and body exactly as the platform fetch would send them.
   const request = new Request(input, init)
@@ -205,7 +234,8 @@ export async function nymPrivateFetch(
         url: request.url,
         method: request.method,
         headers: [...request.headers],
-        ...(body === null ? { bodyText: null } : encodeNymRelayBody(body))
+        ...(body === null ? { bodyText: null } : encodeNymRelayBody(body)),
+        ...(label === undefined ? {} : { tag: label.tag, group: label.group })
       },
       signal
     )

@@ -13,8 +13,8 @@ const ADDRESS = '0x1111111111111111111111111111111111111111'
 
 /** Makes this context behave as if its router sent every request through the Nym tunnel. */
 function routeEverythingThroughNym(t) {
-  setNymRoutingPolicy(() => ({ route: 'nym', group: 'balancesAndHistory' }))
-  noteNymRouting({ enabled: true, routes: {}, groups: { balancesAndHistory: true } })
+  setNymRoutingPolicy(() => ({ route: 'nym', group: 'broadcast' }))
+  noteNymRouting({ enabled: true, routes: {}, groups: { broadcast: true } })
   t.after(() => {
     setNymRoutingPolicy(null)
     noteNymRouting(null)

@@ -20,7 +20,6 @@ import {
 import { DedupPromise } from '@/lib/async-utils'
 import { assertMainnetProtocolFeature } from '@/lib/runtime-network'
 import { NymPrivateFetchError } from '@/core/nym/private-fetch-relay'
-import { zecSwapRouteOptions } from '@/core/nym/zec-swap-route'
 import { NYM_BROADCAST_UNAVAILABLE_MESSAGE } from '@/core/zcash/wallet-rpc-errors'
 import Big from 'big.js'
 import { formatUnits } from 'viem'
@@ -731,12 +730,10 @@ export async function fetchQuote(params: QuoteParams): Promise<QuoteResult> {
       appFees: NOIR_SWAP_APP_FEES
     })
 
-    const route = await zecSwapRouteOptions(params.originAsset === ZEC_ZCASH_ASSET)
     const response = await requestOneClickQuote(
       oneClickApiUrl,
       requestBody,
-      (url, init) =>
-        fetchWithTimeout(url, { ...init, timeoutMs: 20000, maxBytes: 1024 * 1024, ...route }),
+      (url, init) => fetchWithTimeout(url, { ...init, timeoutMs: 20000, maxBytes: 1024 * 1024 }),
       { viewer: params.viewer, signal: params.signal }
     )
 

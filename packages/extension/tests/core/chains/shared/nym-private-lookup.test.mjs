@@ -19,10 +19,11 @@ const {
 const { fetchQuote } = await import('../../../../src/core/services/intents-api.ts')
 const { NYM_BROADCAST_UNAVAILABLE_MESSAGE } =
   await import('../../../../src/core/zcash/wallet-rpc-errors.ts')
-const { OneClickStatusClient } =
-  await import('../../../../src/core/services/near-intents/one-click-status-client.ts')
-const { zecSwapJsonRequest } = await import('../../../../src/core/nym/zec-swap-route.ts')
-const { nymRequestLabel } = await import('../../../../src/core/nym/private-broadcast-protocol.ts')
+const { createNymRoutedFetch } = await import('../../../../src/core/nym/fetch-router.ts')
+const { createNymRouteLog, setNymRouteLog } = await import('../../../../src/core/nym/route-log.ts')
+const { classifyNymRequest } = await import('../../../../src/core/nym/route-policy.ts')
+const { readNymRouting } =
+  await import('../../../../src/infrastructure/chains/nym-private-broadcast-preferences.ts')
 
 const NODE = 'https://node.example'
 const TXID = 'ab'.repeat(32)
@@ -35,64 +36,20 @@ const ZEC_QUOTE = {
   viewer: null
 }
 const QUOTE_URL = 'https://api.rhea.finance/proxy/1click/v0/quote'
-const STATUS_ENDPOINT = 'https://api.rhea.finance/proxy/1click/v0'
-const STATUS_ORDER = { depositAddress: `t1${'Z'.repeat(33)}` }
-const STATUS_SCOPE = {
-  endpoint: STATUS_ENDPOINT,
-  network: 'mainnet',
-  walletId: 'wallet-1',
-  accountId: 'account-1',
-  viewer: { chainFamily: 'zcash', walletAddress: ZEC_QUOTE.refundTo, signingMode: 'transparent' }
-}
-/** A status read signs in first: challenge, proof, then the owner's order status. */
-const STATUS_REQUESTS = [
-  ['POST', 'https://api.rhea.finance/api/1click/status/auth/challenge'],
-  ['POST', 'https://api.rhea.finance/api/1click/status/auth/verify'],
-  ['GET', `${STATUS_ENDPOINT}/status/owner?depositAddress=${STATUS_ORDER.depositAddress}`]
-]
-
-function statusAnswer(url) {
-  if (url.endsWith('/challenge')) {
-    return {
-      data: {
-        challengeId: 'challenge-id',
-        signingMethod: 'signmessage',
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        signingInput: {
-          message: 'Rhea 1Click Order Status Read Authorization v1\nNonce: 0123456789abcdef'
-        }
-      }
-    }
-  }
-  if (url.endsWith('/verify')) return { data: { token: 'status-token' } }
-  return { status: 'SUCCESS' }
-}
-
-/** The status client as the background builds it for swaps that spend ZEC outside Confidential. */
-function zecSwapStatusClient() {
-  let token = null
-  return new OneClickStatusClient({
-    tokens: {
-      read: async () => token,
-      write: async (_scope, next) => {
-        token = next
-      },
-      invalidate: async () => {
-        token = null
-      }
-    },
-    resolveSigner: async () => async () => ({ signature: 'test-signature' }),
-    request: zecSwapJsonRequest
-  })
-}
-
-function stubDirectSwapFetch(t, answer = () => ({ message: 'No route' })) {
+/**
+ * Puts the wallet's fetch router in front of a direct fetch that records its calls, as an
+ * extension context installs it.
+ */
+function stubRoutedSwapFetch(t) {
   const calls = []
   const original = globalThis.fetch
-  globalThis.fetch = async input => {
-    calls.push(String(input))
-    return Response.json(answer(String(input)))
-  }
+  globalThis.fetch = createNymRoutedFetch(
+    async input => {
+      calls.push(String(input))
+      return Response.json({ message: 'No route' })
+    },
+    { classify: classifyNymRequest, readRouting: readNymRouting, tunnelFetch: nymPrivateFetch }
+  )
   t.after(() => {
     globalThis.fetch = original
   })
@@ -359,9 +316,9 @@ test('an already aborted sensitive JSON-RPC request stops before reading setting
   assert.equal(relayCalls, 0)
 })
 
-test('quotes for swaps that spend ZEC go through the Nym relay only', async t => {
+test('a swap quote goes through the Nym relay only, whatever asset it spends', async t => {
   stubNymPreference(t, true)
-  const directCalls = stubDirectSwapFetch(t)
+  const directCalls = stubRoutedSwapFetch(t)
   const relayed = []
   setNymPrivateFetchRelay(async request => {
     relayed.push(request)
@@ -369,17 +326,25 @@ test('quotes for swaps that spend ZEC go through the Nym relay only', async t =>
   })
 
   assert.deepEqual(await fetchQuote(ZEC_QUOTE), { quoteStatus: 'error', message: 'No route' })
+  await fetchQuote({
+    ...ZEC_QUOTE,
+    originAsset: 'nep141:wrap.near',
+    destinationAsset: 'nep141:zec.omft.near'
+  })
   assert.deepEqual(
     relayed.map(({ method, url }) => [method, url]),
-    [['POST', QUOTE_URL]]
+    [
+      ['POST', QUOTE_URL],
+      ['POST', QUOTE_URL]
+    ]
   )
   assert.equal(JSON.parse(relayed[0].bodyText).refundTo, ZEC_QUOTE.refundTo)
   assert.deepEqual(directCalls, [])
 })
 
-test('a Nym failure fails ZEC swap quotes without a direct fallback', async t => {
+test('a Nym failure fails a swap quote without a direct fallback', async t => {
   stubNymPreference(t, true)
-  const directCalls = stubDirectSwapFetch(t)
+  const directCalls = stubRoutedSwapFetch(t)
   setNymPrivateFetchRelay(async () => {
     throw new Error('Private broadcast network unavailable: no gateway')
   })
@@ -391,9 +356,9 @@ test('a Nym failure fails ZEC swap quotes without a direct fallback', async t =>
   assert.deepEqual(directCalls, [])
 })
 
-test('an unreadable Nym preference blocks ZEC swap quotes without any request', async t => {
+test('an unreadable Nym preference blocks a swap quote without any request', async t => {
   stubNymPreference(t, null)
-  const directCalls = stubDirectSwapFetch(t)
+  const directCalls = stubRoutedSwapFetch(t)
   let relayCalls = 0
   setNymPrivateFetchRelay(async () => {
     relayCalls += 1
@@ -405,114 +370,9 @@ test('an unreadable Nym preference blocks ZEC swap quotes without any request', 
   assert.equal(relayCalls, 0)
 })
 
-test('quotes for swaps that do not spend ZEC stay on the direct path while Nym is on', async t => {
-  stubNymPreference(t, true)
-  const directCalls = stubDirectSwapFetch(t)
-  setNymPrivateFetchRelay(async () => {
-    throw new Error('relay must not be used')
-  })
-
-  await fetchQuote({
-    ...ZEC_QUOTE,
-    originAsset: 'nep141:wrap.near',
-    destinationAsset: 'nep141:zec.omft.near'
-  })
-  assert.deepEqual(directCalls, [QUOTE_URL])
-})
-
-test('with Nym routing turned off ZEC swap quotes use the direct path', async t => {
-  stubNymPreference(t, false)
-  const directCalls = stubDirectSwapFetch(t)
-  setNymPrivateFetchRelay(async () => {
-    throw new Error('relay must not be used')
-  })
-
-  await fetchQuote(ZEC_QUOTE)
-  assert.deepEqual(directCalls, [QUOTE_URL])
-})
-
-test('status reads for swaps that spend ZEC sign in and read through the Nym relay only', async t => {
-  stubNymPreference(t, true)
-  const directCalls = stubDirectSwapFetch(t, statusAnswer)
-  const relayed = []
-  setNymPrivateFetchRelay(async request => {
-    relayed.push(request)
-    return reply(200, statusAnswer(request.url))
-  })
-
-  assert.deepEqual(await zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER), {
-    status: 'SUCCESS'
-  })
-  assert.deepEqual(
-    relayed.map(({ method, url }) => [method, url]),
-    STATUS_REQUESTS
-  )
-  assert.equal(JSON.parse(relayed[0].bodyText).walletAddress, STATUS_SCOPE.viewer.walletAddress)
-  assert.deepEqual(
-    relayed[2].headers.find(([name]) => name === 'authorization'),
-    ['authorization', 'Bearer status-token']
-  )
-  assert.deepEqual(directCalls, [])
-})
-
-test('a Nym failure fails ZEC swap status reads without a direct fallback', async t => {
-  stubNymPreference(t, true)
-  const directCalls = stubDirectSwapFetch(t, statusAnswer)
-  setNymPrivateFetchRelay(async () => {
-    throw new Error('Private broadcast network unavailable: no gateway')
-  })
-
-  await assert.rejects(
-    zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER),
-    error => error.name === 'NymPrivateFetchError'
-  )
-  assert.deepEqual(directCalls, [])
-})
-
-test('an unreadable Nym preference blocks ZEC swap status reads without any request', async t => {
-  stubNymPreference(t, null)
-  const directCalls = stubDirectSwapFetch(t, statusAnswer)
-  let relayCalls = 0
-  setNymPrivateFetchRelay(async request => {
-    relayCalls += 1
-    return reply(200, statusAnswer(request.url))
-  })
-
-  await assert.rejects(zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER))
-  assert.deepEqual(directCalls, [])
-  assert.equal(relayCalls, 0)
-})
-
-test('with Nym routing turned off ZEC swap status reads use the direct path', async t => {
-  stubNymPreference(t, false)
-  const directCalls = stubDirectSwapFetch(t, statusAnswer)
-  setNymPrivateFetchRelay(async () => {
-    throw new Error('relay must not be used')
-  })
-
-  assert.deepEqual(await zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER), {
-    status: 'SUCCESS'
-  })
-  assert.deepEqual(
-    directCalls,
-    STATUS_REQUESTS.map(([, url]) => url)
-  )
-})
-
 test('requests of a group the user turned off are sent directly while the others stay on Nym', async t => {
-  stubNymPreference(t, true, ['sendAndSwap'])
-  const originalFetch = globalThis.fetch
-  const directCalls = []
-  globalThis.fetch = async (input, init) => {
-    directCalls.push(String(input))
-    if (String(input) === NODE) return Response.json({ result: { confirmations: 1 } })
-    return Response.json(
-      String(input) === QUOTE_URL ? { message: 'No route' } : statusAnswer(String(input))
-    )
-  }
-  t.after(() => {
-    globalThis.fetch = originalFetch
-  })
+  stubNymPreference(t, true, ['estimate'])
+  const directCalls = stubRoutedSwapFetch(t)
   const relayed = []
   setNymPrivateFetchRelay(async request => {
     relayed.push(JSON.parse(request.bodyText).method)
@@ -520,24 +380,108 @@ test('requests of a group the user turned off are sent directly while the others
   })
 
   await fetchQuote(ZEC_QUOTE)
-  await zecSwapStatusClient().query(STATUS_SCOPE, STATUS_ORDER)
-  assert.deepEqual(directCalls, [QUOTE_URL, ...STATUS_REQUESTS.map(([, url]) => url)])
+  assert.deepEqual(directCalls, [QUOTE_URL])
   assert.deepEqual(relayed, [])
 
-  // Transaction lookups and address history belong to a group that is still on, so they
+  // Transaction lookups and address history belong to groups that are still on, so they
   // never reach the direct fetch.
   await zcashNodeRpc(NODE, 'getrawtransaction', [TXID, 1])
   await getAddressTxids(NODE, 't1address')
   assert.deepEqual(relayed, ['getrawtransaction', 'getaddresstxids'])
-  assert.equal(directCalls.length, 4)
+  assert.equal(directCalls.length, 1)
 })
 
-test('tunnel logs label ZEC swap quote, sign-in and status requests', () => {
-  const label = (method, url) => nymRequestLabel({ url, method, headers: [], body: null })
-  assert.equal(label('POST', QUOTE_URL), '【nym-ZEC兑换】 quote @ api.rhea.finance')
-  for (const [method, url] of STATUS_REQUESTS) {
-    assert.equal(label(method, url), '【nym-ZEC兑换】 status @ api.rhea.finance')
-  }
+// The same node method serves a status lookup and an activity history read.
+for (const [directGroup, historyRoute, statusRoute] of [
+  ['zcashHistory', 'direct', 'relay'],
+  ['broadcast', 'relay', 'direct']
+]) {
+  test(`with the ${directGroup} group off a history lookup goes ${historyRoute} and a status lookup ${statusRoute}`, async t => {
+    stubNymPreference(t, true, [directGroup])
+    const directCalls = stubDirectFetch(t)
+    let relayCalls = 0
+    setNymPrivateFetchRelay(async () => {
+      relayCalls += 1
+      return reply(200, { result: { txid: TXID, confirmations: 2 } })
+    })
+    const routes = () => ({ direct: directCalls.length, relay: relayCalls })
+
+    await lookupTransaction(NODE, TXID, undefined, 'transparentHistory')
+    assert.deepEqual(routes(), { direct: 0, relay: 0, [historyRoute]: 1 })
+    await lookupTransaction(NODE, TXID)
+    assert.deepEqual(routes(), { direct: 1, relay: 1 })
+  })
+}
+
+test('a node call is logged, and named to the tunnel, by the group it followed', async t => {
+  stubNymPreference(t, true)
+  stubDirectFetch(t)
+  const lines = []
+  let clock = 0
+  setNymRouteLog(
+    createNymRouteLog({
+      context: 'bg',
+      now: () => (clock += 25),
+      write: (level, line) => lines.push(`${level} ${line}`)
+    })
+  )
+  t.after(() => setNymRouteLog(null))
+  const relayed = []
+  setNymPrivateFetchRelay(async request => {
+    relayed.push(request)
+    return reply(200, { result: { txid: TXID, confirmations: 2 } })
+  })
+  const lookup = 'POST node.example rpc getrawtransaction'
+
+  // The same method serves the activity history and a sent transaction's status; the caller
+  // says which, so the log and the tunnel do not have to guess from the method.
+  await getVerboseTransaction(NODE, TXID, undefined, 'transparentHistory')
+  assert.deepEqual(
+    { tag: relayed[0].tag, group: relayed[0].group },
+    { tag: 'bg#1', group: 'zcashHistory' }
+  )
+  assert.deepEqual(lines, [
+    `info bg#1 【nym-Zcash历史】 transparentHistory ${lookup}: handed to the tunnel`,
+    `info bg#1 【nym-Zcash历史】 transparentHistory ${lookup}: answered HTTP 200 after 25 ms`
+  ])
+
+  await getVerboseTransaction(NODE, TXID)
+  assert.deepEqual(
+    { tag: relayed[1].tag, group: relayed[1].group },
+    { tag: 'bg#2', group: 'broadcast' }
+  )
+  assert.deepEqual(lines.slice(2), [
+    `info bg#2 【nym-广播与状态】 transactionLookup ${lookup}: handed to the tunnel`,
+    `info bg#2 【nym-广播与状态】 transactionLookup ${lookup}: answered HTTP 200 after 25 ms`
+  ])
+})
+
+test('a node call the user sends directly is logged once, under its own group', async t => {
+  stubNymPreference(t, true, ['zcashHistory', 'broadcast'])
+  const directCalls = stubDirectFetch(t)
+  const lines = []
+  let clock = 0
+  setNymRouteLog(
+    createNymRouteLog({
+      context: 'bg',
+      now: () => (clock += 25),
+      write: (level, line) => lines.push(`${level} ${line}`)
+    })
+  )
+  t.after(() => setNymRouteLog(null))
+
+  await getAddressTxids(NODE, `t1${'R'.repeat(33)}`)
+  assert.equal(directCalls.length, 1)
+  assert.deepEqual(lines, [
+    'info bg#1 【Zcash历史】 transparentHistory POST node.example rpc getaddresstxids: direct (the Zcash历史 group is off)'
+  ])
+
+  // A call that was never about a transaction leaves the log alone.
+  await getBlockCount(NODE)
+  await zcashNodeRpc(NODE, 'getblockchaininfo')
+  assert.equal(directCalls.length, 3)
+  assert.equal(lines.length, 2)
+  assert.ok(lines[1].includes('bg#2 【广播与状态】 transactionLookup'))
 })
 
 test('relay messages accept only bounded HTTPS requests and well-formed replies', () => {
@@ -550,11 +494,16 @@ test('relay messages accept only bounded HTTPS requests and well-formed replies'
   assert.deepEqual(parseNymRelayRequest(valid), valid)
   const binary = { ...valid, bodyText: '', bodyBase64: 'AAECAw==' }
   assert.deepEqual(parseNymRelayRequest(binary), binary)
+  // The caller's own name for the request, which only the debug log reads.
+  const named = { ...valid, tag: 'bg#12', group: 'zcashHistory' }
+  assert.deepEqual(parseNymRelayRequest(named), named)
   assert.throws(() => parseNymRelayRequest({ ...valid, url: 'http://node.example' }))
   assert.throws(() => parseNymRelayRequest({ ...valid, method: 'CONNECT' }))
   assert.throws(() => parseNymRelayRequest({ ...valid, headers: [['a']] }))
   assert.throws(() => parseNymRelayRequest({ ...valid, bodyText: 'x'.repeat(4 * 1024 * 1024 + 1) }))
   assert.throws(() => parseNymRelayRequest({ ...valid, bodyBase64: 'AAECAw==' }))
+  assert.throws(() => parseNymRelayRequest({ ...valid, tag: 'background page #1' }))
+  assert.throws(() => parseNymRelayRequest({ ...valid, group: 'transparentHistory' }))
 
   assert.throws(
     () => parseNymRelayReply({ ok: false, error: 'exit unreachable' }),

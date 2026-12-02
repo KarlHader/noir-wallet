@@ -15,7 +15,12 @@ import {
 } from '@/core/nym/private-fetch-relay'
 import { serveNymWorkerPort } from '@/core/nym/worker-port-host'
 import { readNymRoutingFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
-import { nymTunnelRelayFetch, nymTunnelHost, prewarmNymTunnelForSend } from './nym-tunnel-host'
+import {
+  nymTunnelRelayFetch,
+  nymTunnelHost,
+  nymTunnelWorkerFetch,
+  prewarmNymTunnelForSend
+} from './nym-tunnel-host'
 import type { RPCSchema, ZcashTransactionContext } from '@/core/worker/types'
 import { decodeWorkerRpcError, encodeWorkerRpcError } from '@/core/worker/rpc-errors'
 import { isTransactionSubmissionUnknown } from '@/core/zcash/transfer-result'
@@ -74,7 +79,7 @@ if (__NYM_PRIVATE_BROADCAST__) {
         if (!routing.enabled) nymTunnelHost.close()
         return routing
       },
-      fetch: (request, withdrawn) => nymTunnelHost.fetch(request, withdrawn)
+      fetch: (request, withdrawn, tag) => nymTunnelWorkerFetch(request, withdrawn, tag)
     })
     worker.postMessage({ type: NYM_PRIVATE_BROADCAST_PORT_MESSAGE }, [channel.port2])
   })

@@ -14,17 +14,21 @@ interface GroupCopy {
 }
 
 const GROUP_COPY: Readonly<Record<NymRouteGroup, GroupCopy>> = {
-  sendAndSwap: {
-    label: 'Sending and swaps',
-    description: 'Sending transactions, fee quotes, and swap quotes and orders.'
+  estimate: {
+    label: 'Estimates and quotes',
+    description: 'Fee estimates and simulations before a transaction, and swap quotes.'
   },
-  balancesAndHistory: {
-    label: 'Balances and history',
-    description: 'Reading your balances, activity and transaction status.'
+  broadcast: {
+    label: 'Broadcast and status',
+    description: 'Sending transactions and swap orders, and checking their status.'
   },
-  marketAndOther: {
-    label: 'Prices and other data',
-    description: 'Token prices and lists, and the wallet’s own services.'
+  zcashHistory: {
+    label: 'Zcash activity',
+    description: 'Loading the activity of your Zcash transparent address.'
+  },
+  evmHistory: {
+    label: 'EVM activity',
+    description: 'Loading your activity on Ethereum-compatible networks.'
   }
 }
 
@@ -61,8 +65,9 @@ export function NymRouteGroups({ groups, disabled, onToggle }: NymRouteGroupsPro
       {open && (
         <div id={panelId} className="border-t border-white/10 px-4 pb-4 pt-3">
           <p className="text-xs leading-relaxed text-muted">
-            Choose which requests go through Nym. A request type you turn off is sent directly, so
-            it is faster but shows your IP address. Wallet sync always connects directly.
+            Choose which transaction requests go through Nym. A request type you turn off is sent
+            directly, so it is faster but shows your IP address. Wallet sync, balances and prices
+            always connect directly.
           </p>
           <ul className="mt-1 divide-y divide-white/10">
             {NYM_ROUTE_GROUPS.map(group => {

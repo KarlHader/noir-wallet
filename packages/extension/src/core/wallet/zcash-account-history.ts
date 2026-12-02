@@ -34,7 +34,12 @@ export async function inspectZcashTransparentAccountHistory(
       return { status: 'unknown' }
     }
 
-    const firstTransaction = await dependencies.getVerboseTransaction(input.nodeRpcUrl, firstTxid)
+    const firstTransaction = await dependencies.getVerboseTransaction(
+      input.nodeRpcUrl,
+      firstTxid,
+      undefined,
+      'transparentHistory'
+    )
     return {
       status: 'used',
       birthdayHeight: getSafeTransactionBirthdayHeight(firstTransaction.height, input.network)

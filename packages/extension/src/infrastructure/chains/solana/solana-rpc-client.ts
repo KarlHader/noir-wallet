@@ -1,5 +1,4 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
-import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { getSolanaNetworkConfigs } from '@/config/networks'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import { parseChainId } from '@/core/chains/registry'
@@ -242,13 +241,10 @@ export function createSolanaRpcClient(
     let timedOut = false
     const onExternalAbort = () => controller.abort()
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
-    const timeout = setTimeout(
-      () => {
-        timedOut = true
-        controller.abort()
-      },
-      nymRequestTimeoutMs({ url: rpcUrl, method: 'POST' }, timeoutMs)
-    )
+    const timeout = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
     requestId = requestId >= 2_147_483_647 ? 1 : requestId + 1
     const id = requestId
     try {

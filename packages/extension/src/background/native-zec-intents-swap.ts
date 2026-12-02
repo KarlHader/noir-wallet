@@ -39,11 +39,7 @@ import { withUndeletedWalletAccountMetadata } from '@/lib/wallet-metadata-storag
 import { withMetadataLock } from '@/lib/wallet-metadata-storage'
 import { readConfidentialQuoteAppFees } from './confidential-funding-api'
 import { credentialSession } from './credential-session'
-import {
-  queryOneClickOrderStatus,
-  queryZecSwapOrderStatus,
-  resolveZcashOneClickViewer
-} from './one-click-status'
+import { queryOneClickOrderStatus, resolveZcashOneClickViewer } from './one-click-status'
 import type { FundingSource, Network, QuoteBinding } from '@/types/wallet'
 
 const PREFIX = 'native_zec_intents_swap:'
@@ -306,12 +302,7 @@ export async function readNativeZecIntentsSwapStatus(
     binding.oneClickOrder?.depositMemo,
     viewer
   )
-  // Confidential orders stay direct: their signed session already identifies the account.
-  const queryStatus =
-    binding.recipientType === 'CONFIDENTIAL_INTENTS'
-      ? queryOneClickOrderStatus
-      : queryZecSwapOrderStatus
-  const status = await queryStatus({ ...scope, order })
+  const status = await queryOneClickOrderStatus({ ...scope, order })
   return status === null ? null : parseSwapStatusResponse(status, record?.destinationDecimals)
 }
 

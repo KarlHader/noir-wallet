@@ -1,11 +1,11 @@
 import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import {
   NYM_TUNNEL_PORT_MESSAGE,
-  nymDestinationHost,
   nymRequestLabel,
   planNymTunnelClient,
   type NymFetchRequest,
   type NymFetchResponse,
+  type NymRouteGroup,
   type NymTunnelCommand,
   type NymTunnelReply
 } from '@/core/nym/private-broadcast-protocol'
@@ -13,10 +13,12 @@ import { createNymPrewarmTrigger } from '@/core/nym/prewarm'
 import {
   decodeNymRelayBody,
   encodeNymRelayBody,
+  isNymRequestTag,
   type NymRelayRequest,
   type NymRelayResponse
 } from '@/core/nym/private-fetch-relay'
-import { classifyNymRequest, type NymRouteGroup } from '@/core/nym/route-policy'
+import { describeNymRequest, NYM_GROUP_LOG_NAMES } from '@/core/nym/route-log'
+import { classifyNymRequest, type NymRequestKind } from '@/core/nym/route-policy'
 import { NymTunnelSupervisor, type NymTunnelLink } from '@/core/nym/tunnel-supervisor'
 import { readNymPrewarmOriginsFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
 import { withTimeout } from '@/lib/async-utils'
@@ -30,28 +32,37 @@ function debug(message: string): void {
   if (__DEBUG_LOGS__) console.info(`[NymTunnel] ${message}`)
 }
 
-const GROUP_LOG_NAMES: Record<NymRouteGroup, string> = {
-  sendAndSwap: '发送与兑换',
-  balancesAndHistory: '余额与记录',
-  marketAndOther: '行情与其它'
-}
 // Enough for a JSON-RPC envelope; larger bodies are labelled by their destination alone.
 const MAX_LABELLED_BODY_BYTES = 64 * 1024
 
+/** How a request's caller named it: its log number, and the group it routed the request by. */
+export interface NymCallerLabel {
+  readonly tag?: string
+  readonly group?: NymRouteGroup
+}
+
+const callerLabels = new WeakMap<NymFetchRequest, NymCallerLabel>()
+
+function noteCallerLabel(request: NymFetchRequest, label: NymCallerLabel): void {
+  if (label.tag !== undefined || label.group !== undefined) callerLabels.set(request, label)
+}
+
 /**
- * Names a request in the debug log by its Zcash category, or else by its routing group and
- * kind. Like the category label, it carries no address, amount, or payload.
+ * Names a request in the debug log by its caller's tag and routing group, falling back to what
+ * the request itself says. Like the group label, it carries no address, amount, or payload.
  */
-function requestLabel(request: NymFetchRequest): string {
-  const zcashLabel = nymRequestLabel(request)
-  if (zcashLabel.startsWith('【')) return zcashLabel
-  const decision = classifyNymRequest({
+export function nymTunnelRequestLabel(request: NymFetchRequest, caller?: NymCallerLabel): string {
+  const tag = caller?.tag === undefined ? '' : `${caller.tag} `
+  const described = {
     url: request.url,
     method: request.method,
     bodyText: requestBodyText(request.body, MAX_LABELLED_BODY_BYTES)
-  })
-  if (decision.route !== 'nym') return zcashLabel
-  return `【nym-${GROUP_LOG_NAMES[decision.group]}】 ${decision.kind} @ ${nymDestinationHost(request.url)}`
+  }
+  const decision = classifyNymRequest(described)
+  // The caller's group wins: it knows which switch a method shared by two groups followed.
+  const group = caller?.group ?? (decision.route === 'nym' ? decision.group : null)
+  if (group === null) return `${tag}${nymRequestLabel(request)}`
+  return `${tag}【nym-${NYM_GROUP_LOG_NAMES[group]}】 ${describeNymRequest(described, decision)}`
 }
 
 /**
@@ -218,7 +229,7 @@ export const nymTunnelHost = new NymTunnelSupervisor({
   fetchTimeoutMs: NYM_PRIVATE_BROADCAST.fetchTimeoutMs,
   maxBuildAttempts: NYM_PRIVATE_BROADCAST.maxTunnelBuildAttempts,
   log: debug,
-  label: requestLabel
+  label: request => nymTunnelRequestLabel(request, callerLabels.get(request))
 })
 
 /** Readies the tunnel while a send is being prepared; a no-op while Nym routing is off. */
@@ -239,6 +250,15 @@ function requestBodyText(body: Uint8Array | null, maxBytes: number): string | nu
   }
 }
 
+/** Reads of the EVM and swap services, which are safe to repeat. */
+const REPEATABLE_KINDS: ReadonlySet<NymRequestKind> = new Set([
+  'evmEstimate',
+  'evmTransactionLookup',
+  'evmHistory',
+  'swapQuote',
+  'swapStatus'
+])
+
 /**
  * A request that must not be sent twice (a broadcast, a swap order) or that belongs to a Zcash
  * category is sent only after the tunnel proved it reaches the destination. Reads are safe to
@@ -250,12 +270,17 @@ function needsProvenDestination(request: NymFetchRequest): boolean {
     method: request.method,
     bodyText: requestBodyText(request.body, Number.POSITIVE_INFINITY)
   })
-  return (
-    decision.route !== 'nym' ||
-    decision.legacyCategory !== null ||
-    decision.kind === 'chainBroadcast' ||
-    decision.kind === 'swapOrder'
-  )
+  return decision.route !== 'nym' || !REPEATABLE_KINDS.has(decision.kind)
+}
+
+/** The Zcash Worker's own requests, named by the Worker's log number. */
+export function nymTunnelWorkerFetch(
+  request: NymFetchRequest,
+  withdrawn: AbortSignal,
+  tag?: string
+): Promise<NymFetchResponse> {
+  if (isNymRequestTag(tag)) noteCallerLabel(request, { tag })
+  return nymTunnelHost.fetch(request, withdrawn)
 }
 
 export async function nymTunnelRelayFetch(request: NymRelayRequest): Promise<NymRelayResponse> {
@@ -265,6 +290,7 @@ export async function nymTunnelRelayFetch(request: NymRelayRequest): Promise<Nym
     headers: request.headers,
     body: decodeNymRelayBody(request)
   }
+  noteCallerLabel(tunnelRequest, { tag: request.tag, group: request.group })
   const response = await nymTunnelHost.fetch(
     tunnelRequest,
     undefined,

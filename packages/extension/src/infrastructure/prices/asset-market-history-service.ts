@@ -3,7 +3,6 @@ import Big from 'big.js'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 import type { AssetMarketHistorySourceMapping } from '@/core/prices/asset-market-source-mappings'
 import { parseAssetId } from '@/core/chains/registry'
-import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import {
   ASSET_MARKET_HISTORY_RANGES,
   MAXIMUM_ASSET_PRICE_ITEMS,
@@ -664,10 +663,7 @@ export class AssetMarketHistoryService {
     unsupportedOn404 = false
   ): Promise<unknown> {
     const controller = new AbortController()
-    const timeout = setTimeout(
-      () => controller.abort(),
-      nymRequestTimeoutMs({ url: url.toString(), method: 'GET' }, this.options.timeoutMs)
-    )
+    const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs)
     try {
       const response = await this.options.fetch(url, {
         method: 'GET',

@@ -51,7 +51,8 @@ export function parseNymPrivateBroadcastEnabled(raw: unknown): boolean {
 
 /**
  * The groups the user sends directly; none until they turn one off. A malformed value throws
- * like the main switch does, so callers block the request instead of sending it directly.
+ * like the main switch does, so callers block the request instead of sending it directly. A
+ * name that is not a group releases nothing to the direct path, so it is dropped.
  */
 function parseNymDirectGroups(raw: unknown): NymRouteGroup[] {
   const state = decodePersistedWalletSettings(raw)
@@ -60,10 +61,10 @@ function parseNymDirectGroups(raw: unknown): NymRouteGroup[] {
   }
   const value = state?.[NYM_DIRECT_GROUPS_SETTING]
   if (value === undefined) return []
-  if (!Array.isArray(value) || !value.every(isNymRouteGroup)) {
+  if (!Array.isArray(value) || !value.every(name => typeof name === 'string')) {
     throw new Error('Persisted Nym route groups are invalid')
   }
-  return value
+  return value.filter(isNymRouteGroup)
 }
 
 /**

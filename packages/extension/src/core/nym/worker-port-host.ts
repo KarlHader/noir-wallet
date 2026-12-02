@@ -9,8 +9,11 @@ import type {
 export interface NymWorkerPortHandlers {
   /** The user's current routing choice; a rejection blocks the Worker's request. */
   readRouting(): Promise<NymRouting>
-  /** `signal` fires when the Worker withdraws the request; it must then not be sent. */
-  fetch(request: NymFetchRequest, signal: AbortSignal): Promise<NymFetchResponse>
+  /**
+   * `signal` fires when the Worker withdraws the request; it must then not be sent. `tag` is
+   * the Worker's own log number for the request, for the tunnel's log.
+   */
+  fetch(request: NymFetchRequest, signal: AbortSignal, tag?: string): Promise<NymFetchResponse>
 }
 
 function errorMessage(error: unknown): string {
@@ -40,7 +43,7 @@ export function serveNymWorkerPort(port: MessagePort, handlers: NymWorkerPortHan
     const withdrawal = new AbortController()
     withdrawals.set(message.id, withdrawal)
     void handlers
-      .fetch(message.request, withdrawal.signal)
+      .fetch(message.request, withdrawal.signal, message.tag)
       .then(response => {
         const reply: NymWorkerReply = { id: message.id, ok: true, kind: 'fetch', response }
         port.postMessage(reply, [response.body.buffer])

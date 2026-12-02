@@ -3,13 +3,10 @@ import {
   compareVersions,
   fetchShouldNotifyExtensionUpdate,
   isExtensionUpdateState,
-  PRODUCT_RELEASE_NOTES_URL,
   readExtensionUpdateState,
-  RELEASE_NOTES_TIMEOUT_MS,
   writeExtensionUpdateState,
   type ExtensionUpdateState
 } from '@/lib/extension-update'
-import { nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { DedupPromise, SerialTaskQueue } from '@/lib/async-utils'
 import { logger } from '@/lib/logger'
 
@@ -30,8 +27,7 @@ async function reconcileUpdateNotice(): Promise<void> {
 
   const shouldNotify = await fetchShouldNotifyExtensionUpdate(
     chrome.runtime.getManifest().version,
-    state.version,
-    nymRequestTimeoutMs({ url: PRODUCT_RELEASE_NOTES_URL }, RELEASE_NOTES_TIMEOUT_MS)
+    state.version
   )
   const status = shouldNotify ? 'available' : 'detected'
   if (state.status !== status) {

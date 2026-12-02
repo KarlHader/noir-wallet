@@ -30,11 +30,12 @@ export interface NymFetchResponse {
 /**
  * A Zcash Worker first asks whether the user routes this kind of request through Nym (`mode`),
  * then either sends the request directly or hands it to the tunnel (`fetch`). `cancel` withdraws
- * the `fetch` with the same id once the Worker stops waiting for it; it has no reply.
+ * the `fetch` with the same id once the Worker stops waiting for it; it has no reply. `tag` is
+ * the Worker's own log number for the request, which the tunnel's log repeats.
  */
 export type NymWorkerRequest =
   | { id: number; kind: 'mode' }
-  | { id: number; kind: 'fetch'; request: NymFetchRequest }
+  | { id: number; kind: 'fetch'; request: NymFetchRequest; tag?: string }
   | { id: number; kind: 'cancel' }
 
 export type NymWorkerReply =
@@ -122,7 +123,10 @@ export function nymDestinationHost(value: string): string {
   }
 }
 
-/** A category and method label without addresses, transaction IDs, or request payloads. */
+/**
+ * A group and method label without addresses, transaction IDs, or request payloads. The group
+ * is the one the user switches, so a log line names a request the same way the settings do.
+ */
 export function nymRequestLabel(request: NymFetchRequest): string {
   let method: string | null = null
   let category: keyof NymRouteSwitches | null = null
@@ -130,10 +134,6 @@ export function nymRequestLabel(request: NymFetchRequest): string {
     const url = new URL(request.url)
     method = lightwalletdMethod(url)
     category = lightwalletdRouteCategory(method)
-    if (!method) {
-      method = intentsSwapMethod(url)
-      if (method) category = 'zecSwap'
-    }
     if (!method && request.body) {
       const body: unknown = JSON.parse(new TextDecoder().decode(request.body))
       if (body && typeof body === 'object' && !Array.isArray(body)) {
@@ -148,15 +148,7 @@ export function nymRequestLabel(request: NymFetchRequest): string {
   } catch {
     // An unreadable request still gets the existing host-only label.
   }
-  const categories: Record<keyof NymRouteSwitches, string> = {
-    broadcast: '交易广播',
-    feeQuote: '手续费报价',
-    transactionLookup: '交易查询',
-    transparentHistory: '透明地址历史',
-    transparentUtxos: '透明地址UTXO',
-    zecSwap: 'ZEC兑换'
-  }
-  const prefix = category ? `【nym-${categories[category]}】 ` : ''
+  const prefix = category ? `【nym-${NYM_GROUP_LOG_NAMES[NYM_CATEGORY_GROUPS[category]]}】 ` : ''
   return `${prefix}${method || 'request'} @ ${nymDestinationHost(request.url)}`
 }
 
@@ -167,31 +159,29 @@ export interface NymRouteSwitches {
   readonly feeQuote: boolean
   readonly transactionLookup: boolean
   readonly transparentHistory: boolean
-  readonly transparentUtxos: boolean
-  /** Intents quote and status reads for swaps that spend ZEC; callers classify them. */
-  readonly zecSwap: boolean
 }
 
-/** Every request category, in the order the settings page lists them. */
+/** Every Zcash request category. */
 export const NYM_ROUTE_CATEGORIES = Object.freeze([
   'broadcast',
   'feeQuote',
   'transactionLookup',
-  'transparentHistory',
-  'transparentUtxos',
-  'zecSwap'
+  'transparentHistory'
 ] as const satisfies readonly (keyof NymRouteSwitches)[])
 
 export type NymRouteCategory = keyof NymRouteSwitches
 
 /**
- * The request groups the user switches. The Zcash categories and the router's request kinds
- * are the finer detail behind them and never appear in settings.
+ * The request groups the user switches: the estimate or quote before a transaction, its
+ * broadcast with the status lookups that follow, and each chain family's activity history.
+ * The Zcash categories and the router's request kinds are the finer detail behind them and
+ * never appear in settings.
  */
 export const NYM_ROUTE_GROUPS = Object.freeze([
-  'sendAndSwap',
-  'balancesAndHistory',
-  'marketAndOther'
+  'estimate',
+  'broadcast',
+  'zcashHistory',
+  'evmHistory'
 ] as const)
 
 export type NymRouteGroup = (typeof NYM_ROUTE_GROUPS)[number]
@@ -204,14 +194,24 @@ export function isNymRouteGroup(value: unknown): value is NymRouteGroup {
 /** The group whose switch each Zcash category follows. */
 export const NYM_CATEGORY_GROUPS: Readonly<Record<NymRouteCategory, NymRouteGroup>> = Object.freeze(
   {
-    broadcast: 'sendAndSwap',
-    feeQuote: 'sendAndSwap',
-    zecSwap: 'sendAndSwap',
-    transactionLookup: 'balancesAndHistory',
-    transparentHistory: 'balancesAndHistory',
-    transparentUtxos: 'balancesAndHistory'
+    broadcast: 'broadcast',
+    feeQuote: 'estimate',
+    // A lookup names the transaction, so it follows the broadcast it would otherwise expose.
+    transactionLookup: 'broadcast',
+    transparentHistory: 'zcashHistory'
   }
 )
+
+/**
+ * The name each group carries in the debug log, in the words of its setting. Every context
+ * names a request by its group, so one wallet action reads as one story across the consoles.
+ */
+export const NYM_GROUP_LOG_NAMES: Readonly<Record<NymRouteGroup, string>> = Object.freeze({
+  estimate: '交易前试算',
+  broadcast: '广播与状态',
+  zcashHistory: 'Zcash历史',
+  evmHistory: 'EVM历史'
+})
 
 /** Builds the switch for every group from one rule. */
 export function nymRouteGroupSwitches(
@@ -264,16 +264,6 @@ export function nymRoutedCategories(routing: NymRouting): NymRouteSwitches {
   return nymRouteSwitches(category => routing.enabled && routing.routes[category])
 }
 
-/**
- * Only ZEC swap requests reach the tunnel at a 1Click quote or order status path; status
- * covers the owner read and the sign-in before it.
- */
-function intentsSwapMethod(url: URL): string | null {
-  const segments = url.pathname.split('/').filter(Boolean)
-  if (segments.at(-1) === 'quote') return 'quote'
-  return segments.includes('status') ? 'status' : null
-}
-
 /** The node height read accompanies transaction monitoring. */
 export function zcashNodeRpcRouteCategory(method: string): keyof NymRouteSwitches | null {
   switch (method) {
@@ -298,27 +288,15 @@ export function lightwalletdRouteCategory(method: string | null): keyof NymRoute
     case 'GetTaddressTxids':
     case 'GetTaddressTransactions':
       return 'transparentHistory'
-    case 'GetAddressUtxos':
-    case 'GetAddressUtxosStream':
-    case 'GetTaddressBalance':
-    case 'GetTaddressBalanceStream':
-      return 'transparentUtxos'
     default:
       return null
   }
 }
 
-/** Node RPC helpers are Zcash-only. */
-export function requiresZcashNodeRpcNymRoute(method: string, routes: NymRouteSwitches): boolean {
-  const category = zcashNodeRpcRouteCategory(method)
-  return category !== null && routes[category]
-}
-
 /** The categories wallet sync itself requests; broadcasts and fee quotes belong to sends. */
 const WALLET_SYNC_CATEGORIES: ReadonlySet<keyof NymRouteSwitches> = new Set([
   'transactionLookup',
-  'transparentHistory',
-  'transparentUtxos'
+  'transparentHistory'
 ])
 
 /**

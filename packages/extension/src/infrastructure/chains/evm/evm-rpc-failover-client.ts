@@ -1,9 +1,9 @@
 import type { EvmDAppReadMethod } from '@/core/dapp/eip1193'
 import type { RpcEndpointOption } from '@/config/rpc-endpoints'
-import { isNymRoutedRequest } from '@/core/nym/routing-state'
 import {
   createEvmRpcClient,
   EvmRpcError,
+  isNymRoutedTimeout,
   type EvmBalanceRpc,
   type EvmBroadcastRpc,
   type EvmContractRpc,
@@ -26,11 +26,12 @@ export interface EvmRpcFailoverClientConfig {
   readonly endpoints: readonly RpcEndpointOption[] | (() => readonly RpcEndpointOption[])
   readonly timeoutMs?: number
   readonly maximumResponseBytes?: number
+  /** See `EvmRpcClientConfig.direct`. */
+  readonly direct?: boolean
 }
 
 interface EndpointState {
   readonly key: string
-  readonly rpcUrl: string
   readonly client: EvmRpc
   attested: boolean
 }
@@ -39,7 +40,7 @@ type FetchImplementation = (input: string, init: RequestInit) => Promise<Respons
 
 function parseEndpoints(
   config: EvmRpcFailoverClientConfig,
-  fetchImplementation: FetchImplementation,
+  fetchImplementation: FetchImplementation | undefined,
   previous: ReadonlyMap<string, EndpointState>
 ): EndpointState[] {
   const options = typeof config.endpoints === 'function' ? config.endpoints() : config.endpoints
@@ -70,7 +71,6 @@ function parseEndpoints(
     if (existing) return existing
     return {
       key,
-      rpcUrl: normalizedUrl,
       client: createEvmRpcClient(
         {
           chainId: config.chainId,
@@ -78,7 +78,8 @@ function parseEndpoints(
           ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
           ...(config.maximumResponseBytes === undefined
             ? {}
-            : { maximumResponseBytes: config.maximumResponseBytes })
+            : { maximumResponseBytes: config.maximumResponseBytes }),
+          ...(config.direct ? { direct: true } : {})
         },
         fetchImplementation
       ),
@@ -101,7 +102,8 @@ function isRetryableEndpointFailure(error: unknown): error is EvmRpcError {
 
 export function createEvmRpcFailoverClient(
   config: EvmRpcFailoverClientConfig,
-  fetchImplementation: FetchImplementation = fetch
+  // Each endpoint's client picks its own default.
+  fetchImplementation?: FetchImplementation
 ): EvmRpc & EvmNonceQueueEndpointSelector {
   let endpointStates = parseEndpoints(config, fetchImplementation, new Map())
   let activeKey = endpointStates[0].key
@@ -139,11 +141,8 @@ export function createEvmRpcFailoverClient(
         return result
       } catch (error) {
         if (!isRetryableEndpointFailure(error)) throw error
-        // A routed request that timed out waited on the mixnet, not on this endpoint, and the
-        // tunnel cannot withdraw it: the next endpoint would wait as long again.
-        if (error.code === 'timeout' && isNymRoutedRequest({ url: state.rpcUrl, method: 'POST' })) {
-          throw error
-        }
+        // The request waited on the mixnet, not on this endpoint.
+        if (isNymRoutedTimeout(error)) throw error
         state.attested = false
         lastRetryableError = error
       }

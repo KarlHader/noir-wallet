@@ -37,9 +37,11 @@ import {
 const evmHistoryApiOrigin =
   typeof __EVM_HISTORY_API_ORIGIN__ === 'string' ? __EVM_HISTORY_API_ORIGIN__ : ''
 
+/** `direct` keeps every request of the client outside the Nym router. */
 export function createConfiguredEvmRpcClient(
   network: Network,
-  configuredNetwork: EvmNetworkConfig = getEvmNetworkConfig(network)
+  configuredNetwork: EvmNetworkConfig = getEvmNetworkConfig(network),
+  options: { readonly direct?: boolean } = {}
 ): EvmBalanceRpc &
   EvmContractRpc &
   EvmTransactionRpc &
@@ -62,7 +64,11 @@ export function createConfiguredEvmRpcClient(
     : builtin
       ? () => getEvmRpcEndpointOptions(network, configuredNetwork.chainId)
       : [preferred]
-  return createEvmRpcFailoverClient({ chainId: configuredNetwork.chainId, endpoints })
+  return createEvmRpcFailoverClient({
+    chainId: configuredNetwork.chainId,
+    endpoints,
+    ...(options.direct ? { direct: true } : {})
+  })
 }
 
 export { attestEvmRpcEndpoint, type AttestEvmRpcEndpointInput } from './evm-network-attestation'

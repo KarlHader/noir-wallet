@@ -5,7 +5,6 @@ import {
   type OneClickAccount,
   type OneClickChallenge
 } from '@/core/services/near-intents/one-click-status-client'
-import { zecSwapJsonRequest } from '@/core/nym/zec-swap-route'
 import { hasOneClickWalletAccount, resolveOneClickSigner } from './one-click-status-signing'
 import { oneClickStatusTokens } from './one-click-status-tokens'
 
@@ -14,16 +13,6 @@ export { resolveZcashOneClickViewer } from './one-click-status-signing'
 const client = new OneClickStatusClient({
   tokens: oneClickStatusTokens,
   resolveSigner: resolveOneClickSigner
-})
-
-/**
- * Reads orders that spend ZEC outside Confidential. Its status reads and sign-ins follow the
- * user's Nym routing choice like the quote before them, and never fall back to a direct request.
- */
-const zecSwapClient = new OneClickStatusClient({
-  tokens: oneClickStatusTokens,
-  resolveSigner: resolveOneClickSigner,
-  request: zecSwapJsonRequest
 })
 
 export async function authorizeOneClickOrderOwner(
@@ -45,27 +34,15 @@ type OneClickStatusQuery = OneClickAccount & {
   readonly signal?: AbortSignal
 }
 
-async function queryOrderStatus(
-  statusClient: OneClickStatusClient,
+export async function queryOneClickOrderStatus(
   input: OneClickStatusQuery
 ): Promise<unknown | null> {
   const { network, walletId, accountId, order, signal } = input
   const config = getConfidentialFundingNetworkConfig(network)
   if (!config || !order.viewer || !(await hasOneClickWalletAccount(input))) return null
-  return statusClient.query(
+  return client.query(
     { network, walletId, accountId, endpoint: config.oneClickApiUrl, viewer: order.viewer },
     order,
     signal
   )
-}
-
-export async function queryOneClickOrderStatus(
-  input: OneClickStatusQuery
-): Promise<unknown | null> {
-  return queryOrderStatus(client, input)
-}
-
-/** Status of an order that spends ZEC outside Confidential; see `zecSwapClient`. */
-export async function queryZecSwapOrderStatus(input: OneClickStatusQuery): Promise<unknown | null> {
-  return queryOrderStatus(zecSwapClient, input)
 }

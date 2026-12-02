@@ -5,9 +5,10 @@ import {
   planNymTunnelClient,
   nymPrewarmOrigins,
   requiresNymRoute,
-  requiresZcashNodeRpcNymRoute
+  zcashNodeRpcRouteCategory
 } from '../../../../src/core/nym/private-broadcast-protocol.ts'
 import { createNymRoutedFetch } from '../../../../src/core/nym/fetch-router.ts'
+import { createNymRouteLog } from '../../../../src/core/nym/route-log.ts'
 import { installNymPrivateBroadcastFetch } from '../../../../src/core/nym/worker-private-broadcast-fetch.ts'
 import { serveNymWorkerPort } from '../../../../src/core/nym/worker-port-host.ts'
 import {
@@ -25,28 +26,23 @@ const ALL_ROUTES = {
   broadcast: true,
   feeQuote: true,
   transactionLookup: true,
-  transparentHistory: true,
-  transparentUtxos: true
+  transparentHistory: true
 }
-/** The user's choice as the tunnel host reports it: every category on. */
-const USER_ROUTES = { ...ALL_ROUTES, zecSwap: true }
 const ROUTED_METHODS = [
   ['SendTransaction', 'broadcast'],
   ['GetStandardFee', 'feeQuote'],
   ['GetTransaction', 'transactionLookup'],
   ['GetTaddressTxids', 'transparentHistory'],
-  ['GetTaddressTransactions', 'transparentHistory'],
-  ['GetAddressUtxos', 'transparentUtxos'],
-  ['GetAddressUtxosStream', 'transparentUtxos'],
-  ['GetTaddressBalance', 'transparentUtxos'],
-  ['GetTaddressBalanceStream', 'transparentUtxos']
+  ['GetTaddressTransactions', 'transparentHistory']
 ]
 
-function createScope(overrides = {}, { routeWalletSync = false } = {}) {
+function createScope(overrides = {}, { routeWalletSync = false, log = false } = {}) {
   const routes = { ...ALL_ROUTES, ...overrides }
   const listeners = []
   const directCalls = []
   const directBodies = []
+  const lines = []
+  let clock = 0
   const scope = {
     fetch: async (input, init) => {
       directCalls.push(String(input instanceof Request ? input.url : input))
@@ -62,7 +58,14 @@ function createScope(overrides = {}, { routeWalletSync = false } = {}) {
     modeTimeoutMs: 100,
     base: 'chrome-extension://test/worker.js',
     routes,
-    routeWalletSync
+    routeWalletSync,
+    trace: log
+      ? createNymRouteLog({
+          context: 'zec',
+          now: () => (clock += 25),
+          write: (level, line) => lines.push(`${level} ${line}`)
+        })
+      : undefined
   })
   const connect = handler => {
     const channel = new MessageChannel()
@@ -89,13 +92,13 @@ function createScope(overrides = {}, { routeWalletSync = false } = {}) {
           ok: true,
           kind: 'mode',
           enabled: true,
-          routes: USER_ROUTES
+          routes: ALL_ROUTES
         })
       } else {
         onFetch(message, port)
       }
     })
-  return { scope, controller, directCalls, directBodies, connect, connectEnabled }
+  return { scope, controller, directCalls, directBodies, connect, connectEnabled, lines }
 }
 
 const send = (scope, origin = LIGHTWALLETD, init = {}) =>
@@ -128,6 +131,10 @@ test('Zcash request categories route independently at every lightwalletd endpoin
     `${SERVICE}/GetTreeState`,
     `${SERVICE}/GetSubtreeRoots`,
     `${SERVICE}/GetLightdInfo`,
+    // Balance reads are not transaction requests.
+    `${SERVICE}/GetAddressUtxos`,
+    `${SERVICE}/GetAddressUtxosStream`,
+    `${SERVICE}/GetTaddressBalance`,
     'SendTransaction',
     'shielded-vote/v1/cast-vote',
     'eth_getBalance'
@@ -142,16 +149,10 @@ test('Zcash node JSON-RPC methods use the same categories without capturing unre
     ['getblockcount', 'transactionLookup'],
     ['getaddresstxids', 'transparentHistory']
   ]) {
-    assert.equal(requiresZcashNodeRpcNymRoute(method, ALL_ROUTES), true)
-    for (const disabled of Object.keys(ALL_ROUTES)) {
-      assert.equal(
-        requiresZcashNodeRpcNymRoute(method, { ...ALL_ROUTES, [disabled]: false }),
-        disabled !== category
-      )
-    }
+    assert.equal(zcashNodeRpcRouteCategory(method), category)
   }
-  assert.equal(requiresZcashNodeRpcNymRoute('getblockchaininfo', ALL_ROUTES), false)
-  assert.equal(requiresZcashNodeRpcNymRoute('eth_sendRawTransaction', ALL_ROUTES), false)
+  assert.equal(zcashNodeRpcRouteCategory('getblockchaininfo'), null)
+  assert.equal(zcashNodeRpcRouteCategory('eth_sendRawTransaction'), null)
 })
 
 test('a broadcast without a tunnel port fails closed and never uses the direct fetch', async () => {
@@ -255,7 +256,7 @@ test('with Nym routing turned off a broadcast uses the direct fetch with its bod
         ok: true,
         kind: 'mode',
         enabled: false,
-        routes: USER_ROUTES
+        routes: ALL_ROUTES
       })
     }
   })
@@ -276,7 +277,7 @@ test('the routing choice is asked again for every broadcast', async () => {
   let enabled = false
   const channel = connect((message, port) => {
     if (message.kind === 'mode') {
-      port.postMessage({ id: message.id, ok: true, kind: 'mode', enabled, routes: USER_ROUTES })
+      port.postMessage({ id: message.id, ok: true, kind: 'mode', enabled, routes: ALL_ROUTES })
     } else {
       port.postMessage({ id: message.id, ok: false, error: 'exit unreachable' })
     }
@@ -298,13 +299,13 @@ test('an unanswered, failed or malformed routing answer blocks the broadcast', a
   const answers = [
     null,
     { ok: false, error: 'Could not load privacy preference' },
-    { ok: true, kind: 'mode', enabled: 'false', routes: USER_ROUTES },
-    { ok: true, kind: 'mode', routes: USER_ROUTES },
-    { ok: true, kind: 'fetch', enabled: false, routes: USER_ROUTES },
+    { ok: true, kind: 'mode', enabled: 'false', routes: ALL_ROUTES },
+    { ok: true, kind: 'mode', routes: ALL_ROUTES },
+    { ok: true, kind: 'fetch', enabled: false, routes: ALL_ROUTES },
     // Without a complete set of category switches the answer is not a definite "off" either.
     { ok: true, kind: 'mode', enabled: false },
     { ok: true, kind: 'mode', enabled: true, routes: { broadcast: false } },
-    { ok: true, kind: 'mode', enabled: true, routes: { ...USER_ROUTES, broadcast: 'false' } }
+    { ok: true, kind: 'mode', enabled: true, routes: { ...ALL_ROUTES, broadcast: 'false' } }
   ]
   const channel = connect((message, port) => {
     const answer = answers.shift()
@@ -384,7 +385,7 @@ test('the tunnel host answers the routing question and forwards private requests
   serveNymWorkerPort(channel.port1, {
     readRouting: async () => {
       if (enabled === null) throw new Error('Could not load privacy preference')
-      return { enabled, routes: { ...USER_ROUTES, feeQuote: false } }
+      return { enabled, routes: { ...ALL_ROUTES, feeQuote: false } }
     },
     fetch: async (request, signal) => {
       fetched.push(request.url)
@@ -409,7 +410,7 @@ test('the tunnel host answers the routing question and forwards private requests
     ok: true,
     kind: 'mode',
     enabled: true,
-    routes: { ...USER_ROUTES, feeQuote: false }
+    routes: { ...ALL_ROUTES, feeQuote: false }
   })
   enabled = false
   assert.deepEqual(await ask({ id: 2, kind: 'mode' }), {
@@ -417,7 +418,7 @@ test('the tunnel host answers the routing question and forwards private requests
     ok: true,
     kind: 'mode',
     enabled: false,
-    routes: { ...USER_ROUTES, feeQuote: false }
+    routes: { ...ALL_ROUTES, feeQuote: false }
   })
   enabled = null
   assert.deepEqual(await ask({ id: 3, kind: 'mode' }), {
@@ -506,7 +507,7 @@ test('each enabled category uses the tunnel and fails closed; disabled categorie
           ok: true,
           kind: 'mode',
           enabled: false,
-          routes: USER_ROUTES
+          routes: ALL_ROUTES
         })
       })
       try {
@@ -560,14 +561,14 @@ test('wallet sync reads go direct only while a sync step runs and no send is und
   })
   assert.equal(directCalls.length, syncMethods.length + 1)
 
-  await assert.rejects(read(scope, 'GetAddressUtxosStream'), unavailable)
+  await assert.rejects(read(scope, 'GetTaddressTxids'), unavailable)
   await assert.rejects(
     controller.duringWalletSync(async () => {
       throw new Error('sync failed')
     }),
     /sync failed/
   )
-  await assert.rejects(read(scope, 'GetAddressUtxosStream'), unavailable)
+  await assert.rejects(read(scope, 'GetTaddressTxids'), unavailable)
 
   const endSend = controller.beginSend()
   await controller.duringWalletSync(async () => {
@@ -578,7 +579,7 @@ test('wallet sync reads go direct only while a sync step runs and no send is und
 
   const routedSync = createScope({}, { routeWalletSync: true })
   await routedSync.controller.duringWalletSync(async () => {
-    await assert.rejects(read(routedSync.scope, 'GetAddressUtxosStream'), unavailable)
+    await assert.rejects(read(routedSync.scope, 'GetTaddressTxids'), unavailable)
   })
   assert.deepEqual(routedSync.directCalls, [])
 })
@@ -594,7 +595,7 @@ test('a category the user turned off goes direct while the others stay on the tu
           ok: true,
           kind: 'mode',
           enabled: true,
-          routes: { ...USER_ROUTES, [category]: false }
+          routes: { ...ALL_ROUTES, [category]: false }
         })
         return
       }
@@ -639,7 +640,7 @@ test('the routing choice is reported as on, off, or unknown when it cannot be le
         ok: true,
         kind: 'mode',
         enabled: false,
-        routes: USER_ROUTES
+        routes: ALL_ROUTES
       })
     )
   )
@@ -658,7 +659,7 @@ test('the routing choice is reported as on, off, or unknown when it cannot be le
         ok: true,
         kind: 'mode',
         enabled: true,
-        routes: { ...USER_ROUTES, feeQuote: false }
+        routes: { ...ALL_ROUTES, feeQuote: false }
       })
     )
   )
@@ -721,6 +722,79 @@ test('tunnels keep their client until it is replaced, and only stale tunnel clie
   })
 })
 
+test('the Zcash Worker logs its Nym requests and names them to the tunnel', async () => {
+  const { scope, connectEnabled, lines } = createScope({}, { log: true })
+  const asked = []
+  const channel = connectEnabled((message, port) => {
+    asked.push(message)
+    port.postMessage({
+      id: message.id,
+      ok: true,
+      kind: 'fetch',
+      response: { status: 200, statusText: 'OK', headers: [], body: new Uint8Array([1]) }
+    })
+  })
+  try {
+    // Wallet sync is not about a transaction, so it is sent directly and never logged.
+    await scope.fetch(
+      new Request(`${LIGHTWALLETD}/${SERVICE}/GetBlockRange`, {
+        method: 'POST',
+        body: new Uint8Array([1])
+      })
+    )
+    assert.deepEqual(lines, [])
+
+    await send(scope)
+    const described = 'broadcast POST lightwalletd.example grpc SendTransaction'
+    assert.deepEqual(lines, [
+      `info zec#1 【nym-广播与状态】 ${described}: handed to the tunnel`,
+      `info zec#1 【nym-广播与状态】 ${described}: answered HTTP 200 after 25 ms`
+    ])
+    // The Worker's number travels with the request, so the tunnel's log repeats it.
+    assert.equal(asked[0].tag, 'zec#1')
+  } finally {
+    channel.port1.close()
+  }
+})
+
+test('the Worker names the switch that released one of its requests', async () => {
+  const { scope, connect, directCalls, lines } = createScope({}, { log: true })
+  const channel = connect((message, port) => {
+    port.postMessage({
+      id: message.id,
+      ok: true,
+      kind: 'mode',
+      enabled: true,
+      routes: { ...ALL_ROUTES, broadcast: false }
+    })
+  })
+  try {
+    await send(scope)
+    assert.deepEqual(directCalls, [`${LIGHTWALLETD}/${SERVICE}/SendTransaction`])
+    assert.deepEqual(lines, [
+      'info zec#1 【广播与状态】 broadcast POST lightwalletd.example grpc SendTransaction: direct (the 广播与状态 group is off)'
+    ])
+  } finally {
+    channel.port1.close()
+  }
+})
+
+test('a Worker request the setting could not answer is logged as not sent', async () => {
+  const { scope, connect, directCalls, lines } = createScope({}, { log: true })
+  const channel = connect((message, port) => {
+    port.postMessage({ id: message.id, ok: false, error: 'settings unreadable' })
+  })
+  try {
+    await assert.rejects(send(scope), /Private broadcast network unavailable/)
+    assert.deepEqual(directCalls, [])
+    assert.deepEqual(lines, [
+      'warn zec#1 【nym-广播与状态】 broadcast POST lightwalletd.example grpc SendTransaction: NOT SENT: the Nym setting could not be read'
+    ])
+  } finally {
+    channel.port1.close()
+  }
+})
+
 /** A router whose direct and tunnel paths record the URLs they were asked to fetch. */
 function routedFetchHarness({ routing, decision, tunnelFails = false }) {
   const calls = { direct: [], tunnel: [] }
@@ -745,11 +819,11 @@ function routedFetchHarness({ routing, decision, tunnelFails = false }) {
   return { calls, routed }
 }
 
-const USER_GROUPS = { sendAndSwap: true, balancesAndHistory: true, marketAndOther: true }
+const USER_GROUPS = { estimate: true, broadcast: true, zcashHistory: true, evmHistory: true }
 
 test('the fetch router sends a routed request through the tunnel and never falls back', async () => {
-  const on = { enabled: true, routes: USER_ROUTES, groups: USER_GROUPS }
-  const routedDecision = { route: 'nym', group: 'balancesAndHistory' }
+  const on = { enabled: true, routes: ALL_ROUTES, groups: USER_GROUPS }
+  const routedDecision = { route: 'nym', group: 'broadcast' }
   const url = 'https://rpc.example/'
 
   const sent = routedFetchHarness({ routing: on, decision: routedDecision })
@@ -765,19 +839,19 @@ test('the fetch router sends a routed request through the tunnel and never falls
   assert.deepEqual(unreadable.calls, { direct: [], tunnel: [] })
 })
 
-test('the fetch router releases a request only for a readable off or an exempt destination', async () => {
-  const on = { enabled: true, routes: USER_ROUTES, groups: USER_GROUPS }
-  const market = { route: 'nym', group: 'marketAndOther' }
+test('the fetch router releases a request only for a readable off or a request the policy leaves out', async () => {
+  const on = { enabled: true, routes: ALL_ROUTES, groups: USER_GROUPS }
+  const history = { route: 'nym', group: 'evmHistory' }
   const cases = [
     // Nym routing is off.
-    [{ ...on, enabled: false }, market, 'direct'],
-    // The policy exempts the destination, whatever the choice (even an unreadable one).
+    [{ ...on, enabled: false }, history, 'direct'],
+    // The policy leaves the request out, whatever the choice (even an unreadable one).
     [on, { route: 'direct' }, 'direct'],
     [null, { route: 'direct' }, 'direct'],
     // A request follows the switch of its own group only.
-    [on, market, 'tunnel'],
-    [{ ...on, groups: { ...USER_GROUPS, marketAndOther: false } }, market, 'direct'],
-    [{ ...on, groups: { ...USER_GROUPS, sendAndSwap: false } }, market, 'tunnel']
+    [on, history, 'tunnel'],
+    [{ ...on, groups: { ...USER_GROUPS, evmHistory: false } }, history, 'direct'],
+    [{ ...on, groups: { ...USER_GROUPS, broadcast: false } }, history, 'tunnel']
   ]
   for (const [routing, decision, expected] of cases) {
     const { calls, routed } = routedFetchHarness({ routing, decision })
