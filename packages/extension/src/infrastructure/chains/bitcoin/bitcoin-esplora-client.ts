@@ -1,4 +1,5 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
+import { isNymTunnelError } from '@/core/nym/private-fetch-relay'
 import { isNymRoutedRequest, nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { getBitcoinChainId, parseChainId } from '@/core/chains/registry'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
@@ -22,15 +23,16 @@ export {
   type BitcoinRpcErrorCode
 } from './bitcoin-esplora-error'
 
-/** Timeouts of requests that waited on the Nym tunnel rather than on their endpoint. */
-const nymRoutedTimeouts = new WeakSet<BitcoinRpcError>()
+/** Failures of requests that waited on the Nym tunnel rather than on their endpoint. */
+const nymRoutedFailures = new WeakSet<BitcoinRpcError>()
 
 /**
- * Whether `error` is the timeout of a request routed through Nym. The tunnel cannot withdraw
- * such a request, and another endpoint would wait as long again.
+ * Whether `error` is the timeout of a request routed through Nym, or the tunnel's own failure
+ * to carry one. The tunnel cannot withdraw a request, and another endpoint would wait on the
+ * same tunnel as long again.
  */
-export function isBitcoinNymRoutedTimeout(error: BitcoinRpcError): boolean {
-  return nymRoutedTimeouts.has(error)
+export function isBitcoinNymRoutedFailure(error: BitcoinRpcError): boolean {
+  return nymRoutedFailures.has(error)
 }
 
 export interface BitcoinEsploraClientConfig {
@@ -373,10 +375,12 @@ export function createBitcoinEsploraClient(
           timedOut ? 'timeout' : 'cancelled',
           timedOut ? 'Bitcoin RPC request timed out' : 'Bitcoin RPC request was cancelled'
         )
-        if (timedOut && isNymRoutedRequest(awaited)) nymRoutedTimeouts.add(failure)
+        if (timedOut && isNymRoutedRequest(awaited)) nymRoutedFailures.add(failure)
         throw failure
       }
-      throw new BitcoinRpcError('network-unavailable', 'Bitcoin RPC request failed')
+      const failure = new BitcoinRpcError('network-unavailable', 'Bitcoin RPC request failed')
+      if (isNymTunnelError(error)) nymRoutedFailures.add(failure)
+      throw failure
     } finally {
       clearTimeout(timeout)
       externalSignal?.removeEventListener('abort', onExternalAbort)

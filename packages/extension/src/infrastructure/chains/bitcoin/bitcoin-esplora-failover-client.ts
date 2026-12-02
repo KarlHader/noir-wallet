@@ -1,6 +1,6 @@
 import {
   createBitcoinEsploraClient,
-  isBitcoinNymRoutedTimeout,
+  isBitcoinNymRoutedFailure,
   type BitcoinActivityHistoryRpc,
   type BitcoinDiscoveryRpc,
   type BitcoinEsploraClientConfig,
@@ -290,7 +290,7 @@ export function createBitcoinEsploraFailoverClient(
         if (!isRetryableEndpointFailure(error)) throw error
         // The request waited on the mixnet, not on this endpoint: cooling the endpoint down or
         // asking the next one would only wait as long again.
-        if (isBitcoinNymRoutedTimeout(error)) throw error
+        if (isBitcoinNymRoutedFailure(error)) throw error
         if (isRateLimited(error)) markRateLimited(state, error)
         else markTransientFailure(state)
         lastRetryableError = error

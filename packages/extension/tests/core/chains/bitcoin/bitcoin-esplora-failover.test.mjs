@@ -9,6 +9,7 @@ import {
   createConfiguredBitcoinEsploraClient,
   resolveConfiguredBitcoinEsploraEndpoints
 } from '../../../../src/infrastructure/chains/bitcoin/index.ts'
+import { NymPrivateFetchError } from '../../../../src/core/nym/private-fetch-relay.ts'
 import { noteNymRouting, setNymRoutingPolicy } from '../../../../src/core/nym/routing-state.ts'
 import { classifyNymRequest } from '../../../../src/core/nym/route-policy.ts'
 
@@ -495,6 +496,31 @@ test.describe('Bitcoin Esplora failover', () => {
     expect(await failure).toMatchObject({ code: 'timeout' })
 
     primaryAnswers = true
+    await expect(client.getTransactionStatus(TXID)).resolves.toEqual({ confirmed: false })
+    expect(transport.requests.map(request => request.url)).toEqual([
+      'https://primary.example/api/block-height/0',
+      statusUrl,
+      statusUrl
+    ])
+  })
+
+  test('neither fails over nor cools the endpoint down when the Nym tunnel could not carry a request', async () => {
+    const statusUrl = `https://primary.example/api/tx/${TXID}/status`
+    let tunnelWorks = false
+    const transport = createTransport(url => {
+      if (url.endsWith('/block-height/0')) return new Response(MAINNET_GENESIS)
+      if (url === statusUrl && tunnelWorks) return Response.json({ confirmed: false })
+      if (url === statusUrl) {
+        throw new NymPrivateFetchError('Private broadcast network unavailable: exit unreachable')
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const client = createClient(transport, { dependencies: { delay: async () => {} } })
+
+    expect(await captureError(client.getTransactionStatus(TXID))).toMatchObject({
+      code: 'network-unavailable'
+    })
+    tunnelWorks = true
     await expect(client.getTransactionStatus(TXID)).resolves.toEqual({ confirmed: false })
     expect(transport.requests.map(request => request.url)).toEqual([
       'https://primary.example/api/block-height/0',

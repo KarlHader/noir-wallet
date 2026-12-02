@@ -3,7 +3,7 @@ import type { RpcEndpointOption } from '@/config/rpc-endpoints'
 import {
   createEvmRpcClient,
   EvmRpcError,
-  isNymRoutedTimeout,
+  isNymRoutedFailure,
   type EvmBalanceRpc,
   type EvmBroadcastRpc,
   type EvmContractRpc,
@@ -142,7 +142,7 @@ export function createEvmRpcFailoverClient(
       } catch (error) {
         if (!isRetryableEndpointFailure(error)) throw error
         // The request waited on the mixnet, not on this endpoint.
-        if (isNymRoutedTimeout(error)) throw error
+        if (isNymRoutedFailure(error)) throw error
         state.attested = false
         lastRetryableError = error
       }

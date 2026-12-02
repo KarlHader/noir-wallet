@@ -7,6 +7,7 @@ import { getEvmRpcEndpointOptions } from '../../../../src/infrastructure/chains/
 import { setActiveRpcRegistryDocument } from '../../../../src/infrastructure/chains/rpc-registry-client.ts'
 import { EvmRpcError } from '../../../../src/infrastructure/chains/evm/evm-rpc-client.ts'
 import { createEvmRpcFailoverClient } from '../../../../src/infrastructure/chains/evm/evm-rpc-failover-client.ts'
+import { NymPrivateFetchError } from '../../../../src/core/nym/private-fetch-relay.ts'
 import { noteNymRouting, setNymRoutingPolicy } from '../../../../src/core/nym/routing-state.ts'
 
 const ADDRESS = '0x1111111111111111111111111111111111111111'
@@ -187,6 +188,33 @@ test.describe('EVM RPC failover', () => {
     t.mock.timers.tick(240_000)
     await settle()
     expect(failure).toMatchObject({ code: 'timeout' })
+    expect(requests).toEqual([
+      ['https://primary.example/', 'eth_chainId'],
+      ['https://primary.example/', 'eth_getBalance']
+    ])
+  })
+
+  test('does not ask the next endpoint for a request the Nym tunnel could not carry', async () => {
+    const requests = []
+    const client = createEvmRpcFailoverClient(
+      {
+        chainId: 'eip155:1',
+        endpoints: [
+          { id: 'primary', label: 'Primary', url: 'https://primary.example' },
+          { id: 'fallback', label: 'Fallback', url: 'https://fallback.example' }
+        ]
+      },
+      async (url, init) => {
+        const request = JSON.parse(init.body)
+        requests.push([url, request.method])
+        if (request.method === 'eth_chainId') return rpcResponse(request.id, '0x1')
+        throw new NymPrivateFetchError('Private broadcast network unavailable: exit unreachable')
+      }
+    )
+
+    await expect(client.getNativeBalance(ADDRESS)).rejects.toMatchObject({
+      code: 'network-unavailable'
+    })
     expect(requests).toEqual([
       ['https://primary.example/', 'eth_chainId'],
       ['https://primary.example/', 'eth_getBalance']

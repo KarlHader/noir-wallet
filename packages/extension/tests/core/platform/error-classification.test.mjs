@@ -103,6 +103,24 @@ test.describe('Error classification', () => {
     })
   })
 
+  test('tells a Nym tunnel failure apart from a network failure, and unsent apart from unanswered', () => {
+    expect(
+      classifyError(
+        new Error('Private broadcast network unavailable: Nym tunnel timed out after 60000ms')
+      )
+    ).toMatchObject({
+      userMessage:
+        'Could not reach the Nym network. Try again, or turn off Broadcast over Nym in Settings.',
+      retryable: true
+    })
+    expect(
+      classifyError(new Error('Private broadcast did not complete: Nym tunnel fetch timed out'))
+    ).toMatchObject({
+      userMessage: 'Broadcast over Nym did not complete. Check Activity before trying again.',
+      retryable: false
+    })
+  })
+
   test('classifies upstream HTTP failures without exposing an HTML error page', async () => {
     const originalFetch = globalThis.fetch
     globalThis.fetch = async () =>

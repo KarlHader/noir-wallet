@@ -1,3 +1,4 @@
+import { isNymTunnelError } from '@/core/nym/private-fetch-relay'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
 
 type FetchImplementation = (input: string, init: RequestInit) => Promise<Response>
@@ -85,6 +86,8 @@ export function createJsonRpcFailoverFetch(
         return response
       } catch (error) {
         if (signal?.aborted) throw error
+        // The Nym tunnel failed, not this endpoint: the next one would wait on the same tunnel.
+        if (isNymTunnelError(error)) throw error
         verified.delete(url)
         lastError = error
         if (!mayRetry) throw error

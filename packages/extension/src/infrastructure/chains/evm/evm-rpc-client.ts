@@ -1,5 +1,6 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
 import { nymDirectFetch } from '@/core/nym/fetch-router'
+import { isNymTunnelError } from '@/core/nym/private-fetch-relay'
 import { isNymRoutedRequest, nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { parseChainId } from '@/core/chains/registry'
 import { readBoundedResponseText } from '@/lib/fetch-utils'
@@ -52,15 +53,16 @@ export interface EvmRpcClientConfig {
   readonly direct?: boolean
 }
 
-/** Timeouts of requests that waited on the Nym tunnel rather than on their endpoint. */
-const nymRoutedTimeouts = new WeakSet<EvmRpcError>()
+/** Failures of requests that waited on the Nym tunnel rather than on their endpoint. */
+const nymRoutedFailures = new WeakSet<EvmRpcError>()
 
 /**
- * Whether `error` is the timeout of a request routed through Nym. The tunnel cannot withdraw
- * such a request, and another endpoint would wait as long again.
+ * Whether `error` is the timeout of a request routed through Nym, or the tunnel's own failure
+ * to carry one. The tunnel cannot withdraw a request, and another endpoint would wait on the
+ * same tunnel as long again.
  */
-export function isNymRoutedTimeout(error: EvmRpcError): boolean {
-  return nymRoutedTimeouts.has(error)
+export function isNymRoutedFailure(error: EvmRpcError): boolean {
+  return nymRoutedFailures.has(error)
 }
 
 export interface EvmBalanceRpc {
@@ -431,10 +433,17 @@ export function createEvmRpcClient(
           undefined,
           method
         )
-        if (timedOut && routable && isNymRoutedRequest(routable)) nymRoutedTimeouts.add(failure)
+        if (timedOut && routable && isNymRoutedRequest(routable)) nymRoutedFailures.add(failure)
         throw failure
       }
-      throw new EvmRpcError('network-unavailable', 'EVM RPC request failed', undefined, method)
+      const failure = new EvmRpcError(
+        'network-unavailable',
+        'EVM RPC request failed',
+        undefined,
+        method
+      )
+      if (isNymTunnelError(error)) nymRoutedFailures.add(failure)
+      throw failure
     } finally {
       clearTimeout(timeout)
       externalSignal?.removeEventListener('abort', onExternalAbort)

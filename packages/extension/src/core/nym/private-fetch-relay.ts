@@ -6,6 +6,7 @@
 
 import { base64ToBytes, bytesToBase64 } from '@/lib/bytes'
 import type { NymRequestLabel } from './fetch-router'
+import { NYM_UNAVAILABLE_ERROR } from './private-broadcast-protocol'
 import { isNymRequestKind, type NymRequestKind } from './route-policy'
 
 export const NYM_PRIVATE_FETCH_MESSAGE = 'NYM_PRIVATE_FETCH'
@@ -202,6 +203,23 @@ export class NymPrivateFetchError extends TypeError {
     super(message)
     this.name = 'NymPrivateFetchError'
   }
+}
+
+/**
+ * Whether a routed request was rejected by the tunnel or on the way to it. A destination that
+ * answers, with any status, never rejects one, so another endpoint would fare no better.
+ */
+export function isNymTunnelError(error: unknown): boolean {
+  return (
+    error instanceof NymPrivateFetchError ||
+    // The router itself, when it could not read the user's Nym choice.
+    (error instanceof TypeError && error.message.startsWith(NYM_UNAVAILABLE_ERROR))
+  )
+}
+
+/** Whether a tunnel failure says the request never left, so sending it again is safe. */
+export function isNymUnsentError(error: unknown): boolean {
+  return isNymTunnelError(error) && (error as Error).message.startsWith(NYM_UNAVAILABLE_ERROR)
 }
 
 const NULL_BODY_STATUSES = new Set([204, 205, 304])
