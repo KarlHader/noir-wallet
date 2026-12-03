@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import { expect } from '@playwright/test'
 import {
+  commitAccountMetadataDeletion,
   commitWalletMetadataDeletion,
   completeWalletMetadataDeletion,
   getWalletDeletionRecord,
@@ -10,6 +11,7 @@ import {
   reconcileReimportedNativeWallets,
   renameRetainedAccountMetadata,
   renameRetainedWalletMetadata,
+  selectRetainedReimportAccount,
   setAccountNetworkSelection,
   withUndeletedWalletAccountMetadata,
   writeWalletMetadata
@@ -85,6 +87,66 @@ function mockStorage(initial = {}) {
 }
 
 test.describe('Wallet metadata persistence', () => {
+  test('reimport selects the stored derivation zero identity without replacing metadata', async () => {
+    const otherAccount = { id: 'account:1', derivationIndex: 1 }
+    const defaultAccount = { id: 'account:0', derivationIndex: 0, birthdayHeight: 3000000 }
+    const snapshot = {
+      state: {
+        wallets: [{ ...wallet, name: 'Latest name', accounts: [otherAccount, defaultAccount] }],
+        currentWalletId: wallet.id,
+        currentAccountId: otherAccount.id,
+        currentNetwork: 'mainnet'
+      }
+    }
+    const storage = mockStorage({ wallet_state: snapshot })
+    try {
+      expect(await selectRetainedReimportAccount(wallet, 'mainnet', () => true)).toBe(
+        defaultAccount.id
+      )
+      expect(storage.values.wallet_state).toEqual({
+        ...snapshot,
+        state: { ...snapshot.state, currentAccountId: defaultAccount.id }
+      })
+    } finally {
+      storage.restore()
+    }
+  })
+
+  test('reimport preserves an index zero deletion and rejects stale wallet identity or session', async () => {
+    const otherAccount = { id: 'account:1', derivationIndex: 1 }
+    const defaultAccount = { id: 'account:0', derivationIndex: 0 }
+    const snapshot = {
+      state: {
+        wallets: [{ ...wallet, accounts: [defaultAccount, otherAccount] }],
+        currentWalletId: wallet.id,
+        currentAccountId: defaultAccount.id,
+        currentNetwork: 'mainnet'
+      }
+    }
+    const storage = mockStorage({ wallet_state: snapshot })
+    try {
+      await expect(selectRetainedReimportAccount(wallet, 'mainnet', () => false)).rejects.toThrow()
+      await expect(
+        selectRetainedReimportAccount({ ...wallet, createdAt: 0 }, 'mainnet', () => true)
+      ).rejects.toThrow()
+      expect(storage.values.wallet_state).toEqual(snapshot)
+      await commitAccountMetadataDeletion(wallet.id, defaultAccount.id, 'testnet', 0)
+      const deleted = structuredClone(storage.values)
+      expect(await selectRetainedReimportAccount(wallet, 'mainnet', () => true)).toBe(
+        otherAccount.id
+      )
+      expect(storage.values).toEqual(deleted)
+      expect(storage.values.wallet_state.state.wallets[0].accounts).toEqual([otherAccount])
+      storage.values.wallet_state = snapshot
+      await expect(selectRetainedReimportAccount(wallet, 'mainnet', () => true)).rejects.toThrow(
+        'Wallet metadata is awaiting cleanup'
+      )
+      expect(storage.values).toEqual({ ...deleted, wallet_state: snapshot })
+    } finally {
+      storage.restore()
+    }
+  })
+
   test('enables only Zcash for retained V1 accounts while preserving explicit selections and V2 defaults', async () => {
     const retained = V1_MIGRATION_FIXTURES.find(fixture => fixture.id === 'software-single-account')
     const retainedState = JSON.parse(retained.local.wallet_state)

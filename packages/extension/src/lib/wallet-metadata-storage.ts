@@ -329,6 +329,71 @@ export function readWalletMetadata(): Promise<WalletSnapshot | null> {
   })
 }
 
+export function selectRetainedReimportAccount(
+  expectedWallet: Pick<WalletItem, 'id' | 'createdAt' | 'seedPhraseKey' | 'keySource'>,
+  network: Network,
+  isCurrent: () => boolean
+): Promise<string> {
+  return withMetadataLock(async () => {
+    const saved = await chrome.storage.local.get([
+      WALLET_STATE_KEY,
+      DELETED_WALLETS_KEY,
+      DELETED_ACCOUNTS_KEY,
+      PENDING_ACCOUNT_CLEANUP_KEY,
+      LEGACY_PENDING_CLEANUP_KEY
+    ])
+    const snapshot = parseSnapshot(saved[WALLET_STATE_KEY])
+    const deletedWallets = parseDeletedIds(saved[DELETED_WALLETS_KEY])
+    const pendingWallets = parseDeletedIds(saved[LEGACY_PENDING_CLEANUP_KEY])
+    const unavailableAccounts = parseDeletedIds(saved[DELETED_ACCOUNTS_KEY])
+    for (const key of Object.keys(parsePendingAccounts(saved[PENDING_ACCOUNT_CLEANUP_KEY]))) {
+      unavailableAccounts.add(key)
+    }
+    const wallets = snapshot?.state.wallets ?? []
+    const wallet = wallets.find(item => item.id === expectedWallet.id)
+    if (
+      !isCurrent() ||
+      !snapshot ||
+      (snapshot.state.currentNetwork ?? network) !== network ||
+      !wallet ||
+      pendingWallets.has(wallet.id) ||
+      wallet.createdAt !== expectedWallet.createdAt ||
+      wallet.seedPhraseKey !== expectedWallet.seedPhraseKey ||
+      wallet.keySource !== expectedWallet.keySource ||
+      (wallet.keySource !== undefined && wallet.keySource !== 'software')
+    ) {
+      throw new Error('Wallet changed or was removed. Please try again.')
+    }
+    if (
+      wallets.some(
+        item =>
+          deletedWallets.has(item.id) ||
+          item.accounts.some(
+            account =>
+              unavailableAccounts.has(`mainnet_${item.id}_${account.id}`) ||
+              unavailableAccounts.has(`testnet_${item.id}_${account.id}`)
+          )
+      )
+    ) {
+      throw new Error('Wallet metadata is awaiting cleanup. Please try again.')
+    }
+    const account = wallet.accounts.find(item => item.derivationIndex === 0) ?? wallet.accounts[0]
+    if (!account) throw new Error('Wallet has no retained account')
+    if (
+      snapshot.state.currentWalletId !== wallet.id ||
+      snapshot.state.currentAccountId !== account.id
+    ) {
+      await chrome.storage.local.set({
+        [WALLET_STATE_KEY]: {
+          ...snapshot,
+          state: { ...snapshot.state, currentWalletId: wallet.id, currentAccountId: account.id }
+        }
+      })
+    }
+    return account.id
+  })
+}
+
 export function migrateRetainedV1NetworkSelections(): Promise<boolean> {
   return withMetadataLock(async () => {
     const saved = await chrome.storage.local.get(WALLET_STATE_KEY)

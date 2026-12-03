@@ -55,6 +55,7 @@ export interface AddSoftwareWalletInput {
 export interface AddSoftwareWalletResult {
   readonly walletId: string
   readonly credentialStatus: string
+  readonly reimportedAccountId?: string
 }
 
 export interface ProvisionPrimarySoftwareWalletInput {
@@ -289,7 +290,7 @@ export async function provisionPrimarySoftwareWallet(
   try {
     await rehydrateWalletStore()
     await backgroundZcashWalletRuntime.initialize()
-    await backgroundZcashWalletRuntime.importWallet(
+    const reimportedAccountId = await backgroundZcashWalletRuntime.importWallet(
       mnemonic,
       input.password,
       accountName,
@@ -317,7 +318,11 @@ export async function provisionPrimarySoftwareWallet(
     await synchronizeNetworkMetadata?.()
 
     if (selectedNetworkFamilies?.includes('zcash') !== false) syncScheduler.onRequestSync()
-    return Object.freeze({ walletId: currentWalletId, credentialStatus: credentials.status })
+    return Object.freeze({
+      walletId: currentWalletId,
+      credentialStatus: credentials.status,
+      reimportedAccountId
+    })
   } catch (error) {
     await lockProvisioningSession()
     throw error
@@ -340,16 +345,14 @@ export async function addSoftwareWallet(
   syncScheduler.abortSync()
   try {
     await ensureBackgroundPassword(password)
-    const walletId =
+    const { walletId, reimportedAccountId }: { walletId: string; reimportedAccountId?: string } =
       input.mode === 'create'
-        ? (
-            await backgroundZcashWalletRuntime.addNewWallet(
-              mnemonic,
-              undefined,
-              accountName,
-              selectedNetworkFamilies
-            )
-          ).walletId
+        ? await backgroundZcashWalletRuntime.addNewWallet(
+            mnemonic,
+            undefined,
+            accountName,
+            selectedNetworkFamilies
+          )
         : await backgroundZcashWalletRuntime.addImportedWallet(
             mnemonic,
             undefined,
@@ -381,7 +384,11 @@ export async function addSoftwareWallet(
     await synchronizeNetworkMetadata?.()
 
     if (selectedNetworkFamilies?.includes('zcash') !== false) syncScheduler.onRequestSync()
-    return Object.freeze({ walletId, credentialStatus: credentials.status })
+    return Object.freeze({
+      walletId,
+      credentialStatus: credentials.status,
+      reimportedAccountId
+    })
   } catch (error) {
     await lockProvisioningSession()
     throw error

@@ -61,7 +61,8 @@ import {
   commitWalletMetadataDeletion,
   getDeletedAccountIndexes,
   markWalletBackupVerified,
-  readWalletMetadata
+  readWalletMetadata,
+  selectRetainedReimportAccount
 } from '@/lib/wallet-metadata-storage'
 import {
   getWalletsNeedingSecretPhraseBackup,
@@ -1582,6 +1583,39 @@ export class BackgroundZcashWalletRuntime {
     return seedString
   }
 
+  private async selectReimportedAccount(
+    seedPhrase: string,
+    password: string
+  ): Promise<{ walletId: string; accountId: string } | undefined> {
+    const passwordGeneration = this.passwordGeneration
+    const network = this.store.currentNetwork
+    const isSessionCurrent = () =>
+      this.passwordGeneration === passwordGeneration && this.store.currentNetwork === network
+    await rehydrateWalletStore()
+    if (!isSessionCurrent()) throw new Error('Wallet changed or locked. Please try again.')
+    for (const wallet of this.store.wallets) {
+      if (wallet.keySource !== undefined && wallet.keySource !== 'software') continue
+      const existingSeedPhrase = await SecureStorage.loadWalletSeedPhrase(wallet.id, password)
+      if (!isSessionCurrent()) throw new Error('Wallet changed or locked. Please try again.')
+      if (existingSeedPhrase !== seedPhrase) continue
+
+      const isCurrent = () => isSessionCurrent() && !this.purgingWalletIds.has(wallet.id)
+      await this.ensureSingleWalletSyncTarget(wallet.id)
+      const accountId = await selectRetainedReimportAccount(wallet, network, isCurrent)
+      await rehydrateWalletStore()
+      if (
+        !isCurrent() ||
+        this.store.currentWalletId !== wallet.id ||
+        this.store.currentAccountId !== accountId
+      ) {
+        throw new Error('Wallet changed or locked. Please try again.')
+      }
+      this.synchronizeActiveWalletFromStore()
+      logger.refreshCache(this.store.wallets)
+      return { walletId: wallet.id, accountId }
+    }
+  }
+
   async importWallet(
     seedPhrase: string,
     password: string,
@@ -1589,7 +1623,7 @@ export class BackgroundZcashWalletRuntime {
     birthdayHeight?: number,
     selectedNetworkFamilies?: readonly AccountNetworkFamily[],
     secretPhraseOrigin: 'created' | 'imported' = 'imported'
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     if (!this.isInitialized) {
       throw new Error('Zcash wallet runtime not initialized')
     }
@@ -1600,16 +1634,8 @@ export class BackgroundZcashWalletRuntime {
       throw new Error('Invalid seed phrase')
     }
 
-    for (const existingWallet of this.store.wallets) {
-      const existingSeedPhrase = await SecureStorage.loadWalletSeedPhrase(
-        existingWallet.id,
-        password
-      )
-      if (existingSeedPhrase === normalizedSeedPhrase) {
-        await this.switchWallet(existingWallet.id)
-        return
-      }
-    }
+    const reimported = await this.selectReimportedAccount(normalizedSeedPhrase, password)
+    if (reimported) return reimported.accountId
 
     const preImportWalletId = this.store.currentWalletId
     if (preImportWalletId) {
@@ -3816,8 +3842,10 @@ export class BackgroundZcashWalletRuntime {
     birthdayHeight?: number,
     accountName: string = 'Account 1',
     selectedNetworkFamilies?: readonly AccountNetworkFamily[]
-  ): Promise<string> {
-    if (!this.password) {
+  ): Promise<{ walletId: string; reimportedAccountId?: string }> {
+    const password = this.password
+    const passwordGeneration = this.passwordGeneration
+    if (!password) {
       throw new Error('Wallet is locked. Please unlock and try again.')
     }
 
@@ -3830,16 +3858,12 @@ export class BackgroundZcashWalletRuntime {
       throw new Error('Invalid seed phrase')
     }
 
-    for (const existingWallet of this.store.wallets) {
-      const existingSeedPhrase = await SecureStorage.loadWalletSeedPhrase(
-        existingWallet.id,
-        this.password
-      )
-      if (existingSeedPhrase === normalizedSeedPhrase) {
-        await this.switchWallet(existingWallet.id)
-        return existingWallet.id
-      }
+    if (passwordGeneration !== this.passwordGeneration) {
+      throw new Error('Wallet changed or locked. Please try again.')
     }
+    const reimported = await this.selectReimportedAccount(normalizedSeedPhrase, password)
+    if (reimported)
+      return { walletId: reimported.walletId, reimportedAccountId: reimported.accountId }
 
     const preImportWalletId = this.store.currentWalletId
     if (preImportWalletId) {
@@ -3850,7 +3874,7 @@ export class BackgroundZcashWalletRuntime {
 
     const wallet = await this.internalCreateWalletItem(
       normalizedSeedPhrase,
-      this.password,
+      password,
       'imported',
       accountName,
       walletName || `Wallet ${Date.now()}`,
@@ -3862,7 +3886,7 @@ export class BackgroundZcashWalletRuntime {
 
     await this.addWalletToList(wallet)
 
-    return wallet.id
+    return { walletId: wallet.id }
   }
 
   private async addWalletToList(wallet: WalletItem): Promise<void> {

@@ -152,7 +152,7 @@ test('additional software wallet provision succeeds after selecting a native acc
       createdFamilies = families
       return { walletId: 'created-wallet' }
     },
-    addImportedWallet: async () => 'imported-wallet',
+    addImportedWallet: async () => ({ walletId: 'imported-wallet' }),
     lock: async () => {}
   }
   const dependencies = {
