@@ -1,3 +1,4 @@
+import { useZcashUsdPrice } from '@/popup/hooks/useAssetPrices'
 import { useState, useEffect, useRef, type ReactNode } from 'react'
 import { Icon } from '@iconify/react'
 import { Button } from '../../components/ui/button'
@@ -19,6 +20,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useWalletStore } from '@/store/wallet-store'
 import { useAccountDataStore } from '@/store/account-data-store'
+import { useZcashBalances } from '@/popup/hooks/usePortfolioSnapshot'
 import { useSettingsStore } from '@/store/settings-store'
 import { getAccountDisplayName } from '@/lib/format'
 import { formatFiatAmount } from '@/lib/number-format'
@@ -126,9 +128,10 @@ function AccountChainIcons({ networks }: { networks: readonly AccountNetworkView
 export function AccountList() {
   const { navigate, replace } = useNavigate()
   const { alert, confirm } = useDialog()
-  const { wallets, accountDisplayNames, currentNetwork, zecPrice } = useWalletStore()
+  const { wallets, accountDisplayNames, currentNetwork } = useWalletStore()
+  const zecPrice = useZcashUsdPrice(currentNetwork)
   const portfolioValues = useAccountDataStore(state => state.portfolioValues)
-  const zcashBalances = useAccountDataStore(state => state.balances)
+  const zcashBalances = useZcashBalances()
   const balancesHidden = useSettingsStore(state => state.balancesHidden)
   const [loading, setLoading] = useState(true)
   const [networkCatalog, setNetworkCatalog] = useState<AccountNetworksCatalogView | null>(null)

@@ -25,7 +25,11 @@ import type {
   ActivityScope,
   ActivitySource
 } from './activity-types'
-import { ACTIVITY_CANCELLATION_STATUSES, ACTIVITY_SOURCES } from './activity-types'
+import {
+  ACTIVITY_CANCELLATION_STATUSES,
+  ACTIVITY_SOURCES,
+  MAX_ZCASH_ACTIVITY_DISCOVERIES
+} from './activity-types'
 
 export const ACTIVITY_READ_LIMITS = Object.freeze({
   sourceItems: 10_200,
@@ -500,7 +504,7 @@ function parseActivitySegment(value: unknown): ActivityItem['segments'][number] 
   })
 }
 
-function parseActivityItem(value: unknown, scope: ActivityScope): ActivityItem {
+export function parseActivityItem(value: unknown, scope: ActivityScope): ActivityItem {
   if (
     !isRecord(value) ||
     !hasExactKeys(
@@ -631,7 +635,11 @@ function isEvmOrigin(segment: ActivityItem['segments'][number]): boolean {
 export function parseActivityReadModel(value: unknown): ActivityReadModel {
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, ['scope', 'items', 'partialItemCount'], ['hasMore']) ||
+    !hasExactKeys(
+      value,
+      ['scope', 'items', 'partialItemCount'],
+      ['hasMore', 'zcashDiscoveryTxids']
+    ) ||
     !Array.isArray(value.items) ||
     value.items.length > ACTIVITY_READ_LIMITS.resultItems
   ) {
@@ -652,10 +660,21 @@ export function parseActivityReadModel(value: unknown): ActivityReadModel {
   if (value.hasMore !== undefined && typeof value.hasMore !== 'boolean') {
     throw new Error('Invalid Activity pagination state')
   }
+  const discovered = value.zcashDiscoveryTxids
+  if (
+    discovered !== undefined &&
+    (!Array.isArray(discovered) ||
+      discovered.length > MAX_ZCASH_ACTIVITY_DISCOVERIES ||
+      !discovered.every(txid => typeof txid === 'string' && /^[a-f0-9]{64}$/.test(txid)) ||
+      new Set(discovered).size !== discovered.length)
+  ) {
+    throw new Error('Invalid Zcash Activity discoveries')
+  }
   return Object.freeze({
     scope,
     items,
     partialItemCount,
+    ...(discovered === undefined ? {} : { zcashDiscoveryTxids: Object.freeze([...discovered]) }),
     ...(value.hasMore === undefined ? {} : { hasMore: value.hasMore })
   })
 }

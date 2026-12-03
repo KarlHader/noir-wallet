@@ -11,14 +11,16 @@ import { getAccountDisplayName } from '@/lib/format'
 
 export function useActiveAccountNetworks() {
   const sequence = useRef(0)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
   const [contextChanging, setContextChanging] = useState(false)
   const currentWalletId = useWalletStore(state => state.currentWalletId)
   const currentAccountId = useWalletStore(state => state.currentAccountId)
   const currentNetwork = useWalletStore(state => state.currentNetwork)
   const accountDisplayNames = useWalletStore(state => state.accountDisplayNames)
   const scope = `${currentNetwork}:${currentWalletId}:${currentAccountId}`
+  const [requestState, setRequestState] = useState<{
+    scope: string
+    status: 'loading' | 'ready' | 'error'
+  }>({ scope, status: 'loading' })
   const [catalog, setCatalog] = useState<AccountNetworksCatalogView | null>(() =>
     accountNetworksClient.readCachedCatalog(scope)
   )
@@ -26,27 +28,40 @@ export function useActiveAccountNetworks() {
 
   const refresh = useCallback(async () => {
     const request = ++sequence.current
-    setLoading(true)
-    setError(false)
+    setRequestState({ scope, status: 'loading' })
     try {
-      const result = await accountNetworksClient.getCatalog({ scope })
+      const matchesScope = (result: AccountNetworksCatalogView | null) => {
+        const active = result?.accounts.find(account => account.active)
+        return (
+          !active ||
+          !currentWalletId ||
+          !currentAccountId ||
+          (active.walletId === currentWalletId && active.accountId === currentAccountId)
+        )
+      }
+      let result = await accountNetworksClient.getCatalog({ scope })
       if (request !== sequence.current) return
-      const active = result?.accounts.find(account => account.active)
-      if (
-        active &&
-        currentWalletId &&
-        currentAccountId &&
-        (active.walletId !== currentWalletId || active.accountId !== currentAccountId)
-      )
-        return
+      if (!matchesScope(result)) {
+        await rehydrateWalletStore()
+        const state = useWalletStore.getState()
+        if (
+          request !== sequence.current ||
+          `${state.currentNetwork}:${state.currentWalletId}:${state.currentAccountId}` !== scope
+        )
+          return
+        result = await accountNetworksClient.getCatalog({ scope })
+        if (request !== sequence.current) return
+        if (!matchesScope(result))
+          throw new Error('Account addresses do not match the active account')
+      }
       setCatalog(result)
       setLoadedScope(scope)
-      if (active) setContextChanging(false)
+      setRequestState({ scope, status: 'ready' })
+      setContextChanging(false)
     } catch {
       if (request !== sequence.current) return
-      setError(true)
-    } finally {
-      if (request === sequence.current) setLoading(false)
+      setRequestState({ scope, status: 'error' })
+      setContextChanging(false)
     }
   }, [scope, currentWalletId, currentAccountId])
 
@@ -66,6 +81,7 @@ export function useActiveAccountNetworks() {
       const invalidation = ++sequence.current
       setContextChanging(true)
       setCatalog(null)
+      setRequestState({ scope, status: 'loading' })
       void rehydrateWalletStore()
         .then(() => {
           if (invalidation !== sequence.current) return
@@ -77,7 +93,9 @@ export function useActiveAccountNetworks() {
           }
         })
         .catch(() => {
-          if (invalidation === sequence.current) setError(true)
+          if (invalidation !== sequence.current) return
+          setRequestState({ scope, status: 'error' })
+          setContextChanging(false)
         })
     }
     chrome.runtime.onMessage.addListener(listener)
@@ -114,9 +132,9 @@ export function useActiveAccountNetworks() {
     catalog: visibleCatalog,
     publicCatalog: visibleCatalog ? null : accountNetworksClient.readCachedPublicCatalog(scope),
     activeAccount,
-    loading,
-    error,
+    loading: requestState.scope !== scope || requestState.status === 'loading',
+    error: requestState.scope === scope && requestState.status === 'error',
     refresh,
-    contextChanging
+    contextChanging: contextChanging || requestState.scope !== scope
   })
 }

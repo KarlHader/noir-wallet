@@ -195,6 +195,9 @@ importers:
       '@radix-ui/react-tooltip':
         specifier: 1.2.8
         version: 1.2.8(@types/react-dom@19.2.3(@types/react@19.2.9))(@types/react@19.2.9)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+      '@scure/base':
+        specifier: 1.2.6
+        version: 1.2.6
       '@scure/bip32':
         specifier: 1.7.0
         version: 1.7.0

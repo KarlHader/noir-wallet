@@ -27,9 +27,8 @@ import { createQuoteDepositTransferClient } from '../../../../src/popup/services
 import {
   MemoryRheaSwapQuoteSessionStore,
   RheaSwapService
-} from '../../../../src/core/services/rhea-swap/rhea-swap-service.ts'
-import { RheaSwapCatalogClient } from '../../../../src/core/services/rhea-swap/rhea-swap-catalog-client.ts'
-import { RHEA_SWAP_TOKEN_CATALOG_TTL_MS } from '../../../../src/core/services/rhea-swap/rhea-swap-model.ts'
+} from '../../../../src/background/rhea-swap-service.ts'
+import { RheaSwapCatalogClient } from '../../../../src/background/rhea-swap-catalog-client.ts'
 import { createEvmWalletClient } from '../../../../src/popup/services/evm-wallet-client.ts'
 
 const chain = { id: 'eip155:1', family: 'evm', network: { kind: 'mainnet' } }
@@ -308,25 +307,21 @@ it('accepts a same-address transfer review while rejecting a falsely marked self
   )
 })
 
-it('normalizes and shares cached Send catalogs while allowing a forced retry', async () => {
-  let now = 0
+it('normalizes and shares Send catalog snapshots while allowing an explicit refresh', async () => {
   let requests = 0
-  const client = createRheaSwapClient(
-    async message => {
-      requests++
-      const chainId = message.tokenListChainIds[0]
-      return {
-        result: catalog(
-          token({
-            rheaChainId: String(chainId),
-            tokenListChainId: chainId,
-            blockchain: chainId === 1 ? 'eth' : 'op'
-          })
-        )
-      }
-    },
-    { now: () => now }
-  )
+  const client = createRheaSwapClient(async message => {
+    requests++
+    const chainId = message.tokenListChainIds[0]
+    return {
+      result: catalog(
+        token({
+          rheaChainId: String(chainId),
+          tokenListChainId: chainId,
+          blockchain: chainId === 1 ? 'eth' : 'op'
+        })
+      )
+    }
+  })
   const request = { ...evmSendCatalogRequest(chain), tokenListChainIds: [10, 1] }
   const normalized = { ...request, tokenListChainIds: [1, 10] }
   const [first, second] = await Promise.all([
@@ -339,12 +334,8 @@ it('normalizes and shares cached Send catalogs while allowing a forced retry', a
   assert.equal(support(client.readCachedTokens(evmSendCatalogRequest(chain))), 'supported')
   await client.listTokens(normalized)
   assert.equal(requests, 2)
-  now = RHEA_SWAP_TOKEN_CATALOG_TTL_MS
-  assert.equal(client.readCachedTokens(request), null)
-  await client.listTokens(normalized)
+  await client.listTokens(request, { refresh: true })
   assert.equal(requests, 4)
-  await client.listTokens(request, { bypassCache: true })
-  assert.equal(requests, 6)
 })
 
 it('does not cache partial/empty catalogs and lets a retry recover', async () => {
@@ -359,9 +350,8 @@ it('does not cache partial/empty catalogs and lets a retry recover', async () =>
   assert.equal(support(client.readCachedTokens(request)), 'supported')
 })
 
-it('does not let SDK row filtering prove exclusion or cache an empty/metadata-incomplete response', async () => {
+it('does not let SDK row filtering or missing metadata prove exclusion', async () => {
   let calls = 0
-  let now = 0
   const row = {
     assetId: 'nep141:eth.omft.near',
     address: 'native',
@@ -379,7 +369,6 @@ it('does not let SDK row filtering prove exclusion or cache an empty/metadata-in
   ]
   const client = new RheaSwapCatalogClient({
     baseUrl: 'https://catalog.example',
-    now: () => now,
     retry: { maxRetries: 0 },
     fetch: async () => {
       calls++
@@ -396,11 +385,7 @@ it('does not let SDK row filtering prove exclusion or cache an empty/metadata-in
   assert.equal(support(await service.listTokens(request)), 'unknown')
   const supported = await service.listTokens(request)
   assert.equal(support(supported), 'supported')
-  await service.listTokens(request)
   assert.equal(calls, 4)
-  now = RHEA_SWAP_TOKEN_CATALOG_TTL_MS
-  await service.listTokens(request)
-  assert.equal(calls, 5)
 })
 
 it('ignores a previous context completion after switching account, network, or asset', async () => {

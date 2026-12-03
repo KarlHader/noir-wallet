@@ -12,6 +12,8 @@ import { getOwnExtensionSenderContext } from '@/lib/runtime-message-security'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import { rehydrateWalletStore, useWalletStore } from '@/store/wallet-store'
 import { accountContextTransition } from './account-context-transition'
+import type { BalanceStore } from '@/store/balance/background'
+import { notifyBalanceChanged } from '@/store/balance/updates'
 import { createBackgroundConfidentialFundingCoordinator } from './confidential-funding'
 import type {
   ConfidentialFundingCoordinator,
@@ -20,12 +22,9 @@ import type {
 import { getConfidentialFundingMessageHandler } from './confidential-funding-messages'
 import type { ChromeConfidentialFundingStore } from './confidential-funding-store'
 import { credentialSession } from './credential-session'
-import type { createBackgroundPortfolioCoordinator } from './portfolio'
 import { handleShieldDAppRequest, resolveShieldDappScope } from './shield-dapp-handler'
 import { broadcastShieldZcashDeposit } from './shield-zcash-deposit-broadcast'
 import type { transactionMonitor } from './transaction-monitor'
-
-type BackgroundPortfolioCoordinator = ReturnType<typeof createBackgroundPortfolioCoordinator>
 
 export function createBackgroundShieldFundingRuntime(deps: {
   readonly evmNetworks: readonly EvmNetworkConfig[]
@@ -35,7 +34,7 @@ export function createBackgroundShieldFundingRuntime(deps: {
   readonly protocolTokens: readonly SwapToken[]
   readonly endpointSettings: ChainEndpointSettings
   readonly store: ChromeConfidentialFundingStore
-  readonly getPortfolioCoordinator: () => BackgroundPortfolioCoordinator | null
+  readonly balanceStore: Pick<BalanceStore, 'invalidate' | 'isActiveAccount'>
 }): ConfidentialFundingCoordinator | null {
   return createBackgroundConfidentialFundingCoordinator(
     deps.evmNetworks,
@@ -45,21 +44,12 @@ export function createBackgroundShieldFundingRuntime(deps: {
     deps.protocolTokens,
     deps.endpointSettings,
     async target => {
-      const coordinator = deps.getPortfolioCoordinator()
-      if (!coordinator) return
       if (target.balanceUpdated) {
-        if (await coordinator.isActiveAccount(target)) {
-          await chrome.runtime
-            .sendMessage({
-              type: 'PORTFOLIO_UPDATED',
-              walletId: target.keyDomainId,
-              accountId: target.accountId
-            })
-            .catch(() => {})
-        }
+        if (await deps.balanceStore.isActiveAccount(target))
+          await notifyBalanceChanged(target, 'confidential')
         return
       }
-      await coordinator.invalidate(
+      await deps.balanceStore.invalidate(
         {
           network: DEFAULT_NETWORK,
           keyDomainId: target.keyDomainId,
@@ -251,7 +241,13 @@ export function routeConfidentialFundingMessage(
     }
     const currentCoordinator = deps.getCoordinator()
     if (!currentCoordinator) throw new Error('Confidential funding is unavailable in this network')
-    return handler({ coordinator: currentCoordinator, accountContextTransition }, message as never)
+    return handler(
+      {
+        coordinator: currentCoordinator,
+        accountContextTransition
+      },
+      message as never
+    )
   })
   void operation
     .then(result => sendResponse({ result }))
@@ -267,14 +263,6 @@ export function routeConfidentialFundingMessage(
       )
       sendResponse({
         error: error instanceof Error ? error.message : 'Confidential funding request failed',
-        ...(message.type === 'REFRESH_CONFIDENTIAL_BALANCES' &&
-        error instanceof Error &&
-        'balanceErrorCode' in error &&
-        ['authorization_required', 'account_unavailable', 'balance_unavailable'].includes(
-          String(error.balanceErrorCode)
-        )
-          ? { balanceErrorCode: error.balanceErrorCode }
-          : {}),
         ...(error instanceof ExternalShieldDepositError ? { depositStage: error.stage } : {})
       })
     })

@@ -19,7 +19,7 @@ export function resolveScopedZcashActivityTransaction(
   }
   return (
     transactions.find(
-      transaction => transaction.id === item.id && transaction.network === active.network
+      transaction => transaction?.id === item.id && transaction.network === active.network
     ) ?? null
   )
 }

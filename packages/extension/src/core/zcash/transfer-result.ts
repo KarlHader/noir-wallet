@@ -14,6 +14,39 @@ const SUBMISSION_STATUSES = new Set<TransferSubmissionStatus>([
   'not_attempted'
 ])
 
+export const ZCASH_SYNC_REQUIRED = 'ZCASH_SYNC_REQUIRED'
+export const ZCASH_FEE_QUOTE_EXPIRED = 'ZCASH_FEE_QUOTE_EXPIRED'
+export const TRANSFER_SYNC_REQUIRED_MESSAGE = 'Wait for Zcash sync to finish and try again.'
+
+export class ZcashSyncRequiredError extends Error {
+  readonly code = ZCASH_SYNC_REQUIRED
+
+  constructor() {
+    super(TRANSFER_SYNC_REQUIRED_MESSAGE)
+    this.name = 'ZcashSyncRequiredError'
+  }
+}
+
+export class ZcashFeeQuoteExpiredError extends Error {
+  readonly code = ZCASH_FEE_QUOTE_EXPIRED
+
+  constructor() {
+    super('Network fee expired or changed. Review the updated fee before confirming.')
+    this.name = 'ZcashFeeQuoteExpiredError'
+  }
+}
+
+export type ZcashPreBroadcastError = ZcashSyncRequiredError | ZcashFeeQuoteExpiredError
+
+export function isZcashPreBroadcastError(error: unknown): error is ZcashPreBroadcastError {
+  return error instanceof ZcashSyncRequiredError || error instanceof ZcashFeeQuoteExpiredError
+}
+
+export function decodeZcashPreBroadcastError(code: unknown): ZcashPreBroadcastError | undefined {
+  if (code === ZCASH_SYNC_REQUIRED) return new ZcashSyncRequiredError()
+  if (code === ZCASH_FEE_QUOTE_EXPIRED) return new ZcashFeeQuoteExpiredError()
+}
+
 export class TransactionSubmissionUnknownError extends Error {
   readonly txId: string
   readonly txIds: string[]

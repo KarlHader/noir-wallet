@@ -1,6 +1,6 @@
 import type { ChainDefinition } from '@/core/chains/registry'
 import { RHEA_SWAP_CHAIN_CATALOG, type RheaSwapToken } from './rhea-swap-model'
-import type { RheaSwapCatalogResult } from './rhea-swap-service'
+import type { RheaSwapCatalogResult } from './rhea-swap-model'
 
 export type ConfidentialAssetSupport = 'supported' | 'unsupported' | 'unknown'
 

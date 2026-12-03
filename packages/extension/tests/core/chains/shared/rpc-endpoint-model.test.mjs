@@ -14,10 +14,6 @@ import {
 import { NETWORKS } from '../../../../src/config/networks.ts'
 import { getNetworkConfig } from '../../../../src/lib/runtime-network.ts'
 import { getZcashChainId } from '../../../../src/core/chains/registry/index.ts'
-import {
-  recordRpcFailure,
-  recordRpcSuccess
-} from '../../../../src/infrastructure/chains/rpc-failover.ts'
 
 const arbitrum = {
   chainId: 'eip155:42161',
@@ -54,7 +50,7 @@ test('keeps saved custom endpoints when switching to a preset or default', () =>
   ).toThrow('already available as a preset')
 })
 
-test('resolves custom Zcash endpoints by network and keeps them fixed', async () => {
+test('resolves custom Zcash endpoints by network and keeps them fixed', () => {
   const option = {
     chainId: getZcashChainId('mainnet'),
     protocol: 'zcash-lightwalletd',
@@ -72,8 +68,8 @@ test('resolves custom Zcash endpoints by network and keeps them fixed', async ()
     expect(getNetworkConfig('mainnet').compactBlockCdn).toBeNull()
     expect(getNetworkConfig('testnet').rpcUrl).toBe(NETWORKS.testnet.rpcUrl)
     expect(getNetworkConfig('testnet').compactBlockCdn).toBeNull()
-    await expect(recordRpcFailure()).resolves.toBeNull()
-    await expect(recordRpcSuccess()).resolves.toBeNull()
+    expect(getNetworkConfig('mainnet').lightwalletdFallbackUrls).toEqual([])
+    expect(getNetworkConfig('testnet').lightwalletdFallbackUrls).toEqual([])
     expect(
       withoutSavedChainRpcEndpoint(custom, option.chainId, 'https://custom-zcash.example/')
     ).toMatchObject({ savedRpcEndpoints: [], overrides: [] })

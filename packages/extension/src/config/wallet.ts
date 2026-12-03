@@ -83,19 +83,11 @@ export const WALLET_CONFIG = {
   /**
    * Blockchain sync configuration.
    * WASM `sync_next_batch(batch_size)` syncs in incremental batches.
-   * Batch size is dynamically computed by getSyncBatchSize() based on remaining range.
+   * Each batch is a checkpoint where user operations can take priority.
    */
   SYNC: {
-    BATCH_SIZE: {
-      /** Upper bound for historical catch-up. ~5k is the measured sweet spot:
-       * fixed per-batch setup (~3.9s) is amortized, while per-block scan stays
-       * near-linear. Beyond ~5k, put_blocks scan cost grows super-linearly. */
-      MAX: 5_000,
-      /** Background / non-current wallet sync */
-      MID: 5_000,
-      /** Lower bound — used when near chain tip for responsiveness */
-      MIN: 1_000
-    },
+    BATCH_MAX_BLOCKS: 100,
+    HISTORICAL_BATCH_MAX_BLOCKS: 5000,
     /** Per catch-up session the subtree-root / chain-tip / transparent-UTXO setup
      *  runs once (sync_session_setup), saving ~3.9s of network round-trips per
      *  batch. We still re-run it every N batches so a long-running session keeps
@@ -104,8 +96,9 @@ export const WALLET_CONFIG = {
     /** Base interval for background chain-tip probes (minutes) */
     BACKGROUND_POLL_MINUTES: 2,
     BACKGROUND_POLL_MAX_BACKOFF_MINUTES: 120,
-    BACKGROUND_MIN_GAP_BLOCKS: 1,
-    BACKGROUND_MAX_STALE_MS: 60 * 60 * 1000,
+    BACKGROUND_MIN_GAP_BLOCKS: 3,
+    ROUTINE_MAX_LAG_MS: 5 * 60 * 1000,
+    ROUTINE_TIP_CACHE_MS: 15_000,
     BACKGROUND_SYNC_BUDGET_MS: 90 * 1000,
     BACKGROUND_SILENT_SYNC_MAX_BLOCKS: 10,
     /** Minimum age of cached wallet state before a dApp balance read requests a sync */

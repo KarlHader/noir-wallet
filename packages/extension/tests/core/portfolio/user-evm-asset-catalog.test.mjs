@@ -136,11 +136,7 @@ test('re-attests metadata on confirmation, persists the Token, and clears its Po
     bundledAssets,
     repository: catalog.repository,
     resolveRpc: () => metadataRpc.rpc,
-    poolCache: {
-      get: async () => null,
-      put: async () => {},
-      delete: async assetId => deletedPoolMappings.push(assetId)
-    },
+    clearPoolMapping: async assetId => deletedPoolMappings.push(assetId),
     now: () => NOW
   })
 
@@ -324,8 +320,10 @@ test('retains stored Tokens promoted to bundled assets without registering them 
     }
   })
 
-  await expect(coordinator.list()).resolves.toEqual([custom])
+  const records = await coordinator.list()
+  expect(records).toEqual([custom])
   const visible = await coordinator.backfillIcons(
+    records,
     new Map([
       [promoted.assetId, 'https://assets.example/usdc.png'],
       [custom.assetId, 'https://assets.example/test.png']
@@ -496,7 +494,9 @@ test('backfills a discovered icon into an existing manually added Token', async 
   const iconUrl =
     'https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/ethereum/assets/0x1111111111111111111111111111111111111111/logo.png'
 
-  await expect(coordinator.backfillIcons(new Map([[ASSET_ID, iconUrl]]))).resolves.toEqual([
+  const records = await coordinator.list()
+  const updated = await coordinator.backfillIcons(records, new Map([[ASSET_ID, iconUrl]]))
+  expect(updated).toEqual([
     expect.objectContaining({
       metadata: { name: 'Test Token', symbol: 'TEST', decimals: 18, iconUrl }
     })

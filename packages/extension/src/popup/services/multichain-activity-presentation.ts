@@ -38,7 +38,7 @@ import {
   type ActivityPerspective
 } from '@/popup/services/activity-action-label'
 import type { TransactionProgressStep } from '@/popup/services/transaction-progress'
-import { isInternalSwapProvider } from '@/popup/services/swap-provider-presentation'
+import { isInternalSwapProvider } from '@/popup/services/rhea-swap-client'
 import {
   getLifecycleStatusPresentation,
   type TransactionPresentationTone
@@ -717,7 +717,6 @@ export function getActivityDetailTitle(
   route?: ActivitySwapPresentation | null
 ): string {
   if (isPublicSendToShield(item, perspective, route)) return 'Send to shield'
-  if (item.incognitoDeposit) return 'Deposit'
   if (item.snapshot?.shield) {
     return getActivityAction(item, perspective, route).label
   }
@@ -1260,10 +1259,7 @@ export function getActivityRowTextPresentation(
   const defaultSubtitle = counterparty
     ? `${counterpartyLabel}: ${getActivityAddressAlias(counterpartyChainId, counterparty) ?? formatSortAddress(counterparty)}`
     : networkName
-  if (
-    item.incognitoDeposit ||
-    (perspective.viewedDomain === 'shield' && action.label === 'Receive')
-  ) {
+  if (perspective.viewedDomain === 'shield' && action.label === 'Receive') {
     return { title: action.label, subtitle: defaultSubtitle }
   }
   return {

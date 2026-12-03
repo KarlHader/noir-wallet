@@ -13,6 +13,7 @@ import { TimeoutError } from '@/lib/async-utils'
 import { TRANSACTION_PENDING_MESSAGE } from '@/lib/transaction-status-copy'
 import { isValidAddTransactionResponse } from '@/lib/transaction-record-response'
 import { useAccountDataStore } from '@/store/account-data-store'
+import { isZcashPreBroadcastError, type ZcashPreBroadcastError } from '@/core/zcash/transfer-result'
 
 export type TransactionStep = 'idle' | 'pending' | 'submitted' | 'confirming' | 'success' | 'failed'
 
@@ -56,6 +57,7 @@ export interface TransactionResult {
   transactionId?: string
   accountKey?: string
   error?: string
+  failureCode?: ZcashPreBroadcastError['code']
   timestamp?: number
 }
 
@@ -109,6 +111,9 @@ export function useTransaction(): UseTransactionReturn {
         analytics,
         onCreated
       } = params
+      const accountChangedMessage = replacesTransactionId
+        ? 'Account changed. Reopen Speed Up.'
+        : 'Account changed. Review again.'
       const fromType: AddressType = _fromType
       const memo = _memo ?? ''
       const onChainMemo = sanitizeMemoForRecipient(to, _memo)
@@ -120,10 +125,9 @@ export function useTransaction(): UseTransactionReturn {
 
       if (expectedAccountKey) {
         if (getActiveAccountKey() !== expectedAccountKey) {
-          const errorMessage = 'Account changed. Reopen Speed Up.'
-          setError(errorMessage)
+          setError(accountChangedMessage)
           setStep('failed')
-          return { step: 'failed', error: errorMessage }
+          return { step: 'failed', error: accountChangedMessage }
         }
         try {
           await rehydrateWalletStore()
@@ -147,10 +151,9 @@ export function useTransaction(): UseTransactionReturn {
 
       const accountKey = buildAccountKey(capturedNetwork, capturedWalletId, capturedAccountId)
       if (expectedAccountKey && accountKey !== expectedAccountKey) {
-        const errorMessage = 'Account changed. Reopen Speed Up.'
-        setError(errorMessage)
+        setError(accountChangedMessage)
         setStep('failed')
-        return { step: 'failed', error: errorMessage }
+        return { step: 'failed', error: accountChangedMessage }
       }
       let tx: Transaction | undefined
       let hash: string | undefined
@@ -187,11 +190,11 @@ export function useTransaction(): UseTransactionReturn {
         tx = recordedTx
         if (expectedAccountKey) {
           if (getActiveAccountKey() !== expectedAccountKey) {
-            throw new Error('Account changed. Reopen Speed Up.')
+            throw new Error(accountChangedMessage)
           }
           await rehydrateWalletStore()
           if (getActiveAccountKey() !== expectedAccountKey) {
-            throw new Error('Account changed. Reopen Speed Up.')
+            throw new Error(accountChangedMessage)
           }
         }
         currentTxRef.current = recordedTx
@@ -292,11 +295,15 @@ export function useTransaction(): UseTransactionReturn {
             timestamp: tx.timestamp
           }
         }
+        if (isZcashPreBroadcastError(err)) {
+          currentTxRef.current = null
+          setError(err.message)
+          setStep('failed')
+          return { step: 'failed', error: err.message, failureCode: err.code, accountKey }
+        }
         console.error('Transaction failed:', err)
         const errorMessage =
-          expectedAccountKey &&
-          err instanceof Error &&
-          err.message === 'Account changed. Reopen Speed Up.'
+          expectedAccountKey && err instanceof Error && err.message === accountChangedMessage
             ? err.message
             : classifyError(err).userMessage
 

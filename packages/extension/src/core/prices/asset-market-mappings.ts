@@ -1,5 +1,5 @@
 import type { Network } from '@/types'
-import type { AssetRegistry } from '@/core/chains/registry/asset-registry'
+import type { AssetRegistry, AssetRegistryEntry } from '@/core/chains/registry/asset-registry'
 import {
   getBitcoinChainId,
   getZcashChainId
@@ -150,10 +150,13 @@ export function getAssetPriceSourceMappings(
   )
   if (network !== 'mainnet') return Object.freeze(mappings)
   const mappedIds = new Set(mappings.map(mapping => mapping.assetId))
+  const registeredAssets = new Map<string, AssetRegistryEntry>(
+    assets.list().map(entry => [entry.asset.id, entry])
+  )
   const bundledTokens = getEvmNetworkConfigs(network).flatMap(evm =>
     (evm.bundledErc20Assets ?? []).flatMap(({ symbol, contract }) => {
       const assetId = `${evm.chainId}/erc20:${contract.toLowerCase()}`
-      const asset = assets.resolve(assetId)
+      const asset = registeredAssets.get(assetId)
       const price = BUNDLED_ERC20_PRICES[`${evm.chainId}:${symbol}`]
       if (!price || asset?.source !== 'bundled' || mappedIds.has(assetId)) return []
       return [

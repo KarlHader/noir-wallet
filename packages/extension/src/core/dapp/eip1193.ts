@@ -1,3 +1,4 @@
+import { hexToBytes } from 'viem'
 import type { EvmContractCallIntent, EvmTransferIntent } from '@/infrastructure/chains/evm'
 import type { ChainId } from '@/core/chains/domain'
 
@@ -518,37 +519,35 @@ export function parseEip1193Transfer(
 export interface ParsedPersonalSignRequest {
   readonly address: string
   readonly message: Uint8Array
-  readonly displayMessage: string
 }
 
 export function parsePersonalSignRequest(
   params: readonly unknown[] | undefined
 ): ParsedPersonalSignRequest {
   if (!Array.isArray(params) || params.length !== 2) {
-    invalidParams('personal_sign requires [hexMessage, address].')
+    invalidParams('personal_sign requires [message, address].')
   }
-  const messageHex = parseHexData(params[0], 'personal_sign message', 64 * 1024)
-  const address = parseEvmAddress(params[1], 'personal_sign account')
-  const bytes = Uint8Array.from(
-    messageHex
-      .slice(2)
-      .match(/.{2}/g)
-      ?.map(byte => Number.parseInt(byte, 16)) ?? []
-  )
-  let displayMessage = messageHex
-  try {
-    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    if (!/\p{C}/u.test(decoded)) displayMessage = decoded
-  } catch {
-    // Non-UTF-8 payloads remain visible as canonical hex.
-  }
-  return Object.freeze({ address, message: bytes, displayMessage })
+  const [message, signer] = params
+  if (typeof message !== 'string') invalidParams('personal_sign message must be a string.')
+
+  const maximumBytes = 64 * 1024
+  const sizeError = `personal_sign message must not exceed ${maximumBytes} bytes.`
+  if (message.length > maximumBytes * 2 + 2) invalidParams(sizeError)
+
+  const address = parseEvmAddress(signer, 'personal_sign account')
+  const hexDigits = message.replace(/^0x/i, '')
+  const bytes =
+    message === '0x' || /^[0-9a-f]+$/i.test(hexDigits)
+      ? hexToBytes(`0x${hexDigits}`)
+      : new TextEncoder().encode(message)
+  if (bytes.byteLength > maximumBytes) invalidParams(sizeError)
+
+  return Object.freeze({ address, message: bytes })
 }
 
 export interface ParsedTypedDataRequest {
   readonly address: string
   readonly typedDataJson: string
-  readonly primaryType: string
 }
 
 export function parseTypedDataV4Request(
@@ -586,7 +585,6 @@ export function parseTypedDataV4Request(
   }
   return Object.freeze({
     address,
-    typedDataJson: params[1],
-    primaryType: typedData.primaryType
+    typedDataJson: params[1]
   })
 }

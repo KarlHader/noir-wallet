@@ -47,6 +47,10 @@ function consumeToken(chainId: string, method: string): boolean {
 }
 
 const ALLOWED_METHODS = new Set<string>(DAPP_RUNTIME_METHODS)
+let pageGeneration = 0
+window.addEventListener('pagehide', () => {
+  pageGeneration++
+})
 const EVM_PROVIDER_ENABLED = __ENABLED_CHAIN_FEATURE_FLAGS__.includes('chain.evm')
 const BITCOIN_PROVIDER_ENABLED = __ENABLED_CHAIN_FEATURE_FLAGS__.includes('chain.bitcoin')
 const SOLANA_PROVIDER_ENABLED = __ENABLED_CHAIN_FEATURE_FLAGS__.includes('chain.solana')
@@ -292,8 +296,12 @@ function setupMessageBridge() {
       return
     }
 
+    const requestPageGeneration = pageGeneration
+    const requestOrigin = window.location.origin
     try {
       const response = await sendDAppRequestToBackground(requestMessage, requestId, payload.method)
+      if (payload.method === 'zcash_exportViewingKey' && requestPageGeneration !== pageGeneration)
+        return
 
       window.postMessage(
         response.error
@@ -307,7 +315,7 @@ function setupMessageBridge() {
               requestId,
               result: response.result
             },
-        window.location.origin
+        requestOrigin
       )
     } catch (error: unknown) {
       window.postMessage(

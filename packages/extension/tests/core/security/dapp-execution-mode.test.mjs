@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import { expect } from '@playwright/test'
 
 import {
+  DAPP_EXECUTION_MODE_STORAGE_KEY,
   DAppExecutionModeConfirmationRequiredError,
   DAppExecutionModeCoordinator,
   DAppExecutionModeRequestGate,
@@ -11,11 +12,113 @@ import {
   PrivateExecutionUnavailableError,
   decodePersistedDAppExecutionModes
 } from '../../../src/core/dapp/dapp-execution-mode.ts'
+import { readAccountIncognitoSetup } from '../../../src/background/dapp-execution-mode.ts'
+import { WALLET_STATE_KEY, writeWalletMetadata } from '../../../src/lib/wallet-metadata-storage.ts'
+import { SETTINGS_STORAGE_KEY } from '../../../src/lib/wallet-settings-storage.ts'
+import {
+  IndexedDbPortfolioCacheRepository,
+  IndexedDbStorageV2Repository
+} from '../../../src/infrastructure/persistence/repositories/index.ts'
 
 const mainnetAccount = Object.freeze({
   network: 'mainnet',
   keyDomainId: 'wallet-1',
   accountId: 'account-1'
+})
+
+test('new Add Account scopes require confirmation while legacy Incognito access survives', async context => {
+  const newAccount = { ...mainnetAccount, accountId: 'added-account' }
+  const rememberedAccount = { ...mainnetAccount, accountId: 'remembered-account' }
+  const network = { chainId: 'eip155:1' }
+  const chainAccounts = [mainnetAccount, newAccount, rememberedAccount].map(scope => ({
+    scope: { ...scope, chainId: network.chainId }
+  }))
+  const pointer = { generationId: 'generation:1', sourceFingerprint: 'fingerprint' }
+  const storage = {
+    [WALLET_STATE_KEY]: {
+      state: {
+        wallets: [
+          {
+            id: mainnetAccount.keyDomainId,
+            createdAt: 1_000,
+            seedPhraseKey: 'fixture-key',
+            accounts: [
+              { id: mainnetAccount.accountId },
+              { id: newAccount.accountId, requiresExplicitIncognitoSetup: true },
+              { id: rememberedAccount.accountId }
+            ]
+          }
+        ]
+      }
+    },
+    [SETTINGS_STORAGE_KEY]: JSON.stringify({
+      state: {
+        incognitoCardScopes: {
+          [JSON.stringify(['mainnet', rememberedAccount.keyDomainId, rememberedAccount.accountId])]:
+            true
+        }
+      }
+    })
+  }
+  const globals = {
+    chrome: {
+      storage: {
+        local: {
+          get: async keys => Object.fromEntries([keys].flat().map(key => [key, storage[key]])),
+          set: async next => Object.assign(storage, next)
+        }
+      }
+    },
+    navigator: { locks: { request: async (_name, operation) => operation() } }
+  }
+  for (const [key, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { configurable: true, value })
+    context.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous)
+      else Reflect.deleteProperty(globalThis, key)
+    })
+  }
+  context.mock.method(
+    IndexedDbStorageV2Repository.prototype,
+    'getActivePointer',
+    async () => pointer
+  )
+  context.mock.method(IndexedDbStorageV2Repository.prototype, 'getSnapshot', async () => ({
+    manifest: { status: 'verified', sourceFingerprint: pointer.sourceFingerprint },
+    keyDomains: [{ id: mainnetAccount.keyDomainId, source: { kind: 'software' } }],
+    chainAccounts
+  }))
+  context.mock.method(
+    IndexedDbPortfolioCacheRepository.prototype,
+    'getForActiveChainAccount',
+    async (_generation, account) => ({
+      source: {
+        balances: [
+          { privateRaw: account.scope.accountId === rememberedAccount.accountId ? '0' : '1' }
+        ]
+      }
+    })
+  )
+
+  await expect(readAccountIncognitoSetup(mainnetAccount, [network])).resolves.toBe(true)
+  await expect(readAccountIncognitoSetup(rememberedAccount, [network])).resolves.toBe(true)
+  await expect(readAccountIncognitoSetup(newAccount, [network])).resolves.toBe(false)
+  expect(storage[DAPP_EXECUTION_MODE_STORAGE_KEY]).toBeUndefined()
+
+  const staleSnapshot = structuredClone(storage[WALLET_STATE_KEY])
+  const staleAccounts = staleSnapshot.state.wallets[0].accounts
+  delete staleAccounts.find(account => account.id === newAccount.accountId)
+    .requiresExplicitIncognitoSetup
+  await writeWalletMetadata(staleSnapshot)
+  await expect(readAccountIncognitoSetup(newAccount, [network])).resolves.toBe(false)
+
+  storage[DAPP_EXECUTION_MODE_STORAGE_KEY] = {
+    schemaVersion: 1,
+    privateScopes: [],
+    privateSetupScopes: [newAccount]
+  }
+  await expect(readAccountIncognitoSetup(newAccount, [network])).resolves.toBe(true)
 })
 
 function repository(initial) {

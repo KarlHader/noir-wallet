@@ -160,13 +160,20 @@ export function SwapCatalogTokenPicker({
           searchRanks.set(token, rank)
           return rank < 99
         }),
-        balances,
-        previous,
-        !searching && defaultTokens
-          ? new Map(
-              defaultTokens.map((token, index) => [`${token.blockchain}:${token.assetId}`, index])
-            )
-          : undefined
+        {
+          balances,
+          priceForToken: token => pricesByTokenKey?.get(tokenKey(token)),
+          previousOrder: previous,
+          defaultOrder:
+            !searching && defaultTokens
+              ? new Map(
+                  defaultTokens.map((token, index) => [
+                    `${token.blockchain}:${token.assetId}`,
+                    index
+                  ])
+                )
+              : undefined
+        }
       )
     ]
     if (searching) ranked.sort((left, right) => searchRanks.get(left)! - searchRanks.get(right)!)
@@ -184,6 +191,7 @@ export function SwapCatalogTokenPicker({
     deferredSearch,
     availableTokenKeys,
     balances,
+    pricesByTokenKey,
     selectionTraceId,
     stableCatalogOrder,
     filterKey,
@@ -235,7 +243,7 @@ export function SwapCatalogTokenPicker({
           <TokenBalanceDisplay
             amount={balance}
             symbol={symbol}
-            priceUsd={pricesByTokenKey?.get(tokenKey(token)) ?? token.price}
+            priceUsd={pricesByTokenKey?.get(tokenKey(token))}
           />
         )
     }

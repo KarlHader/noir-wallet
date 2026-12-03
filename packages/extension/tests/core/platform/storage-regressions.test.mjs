@@ -13,10 +13,8 @@ import {
   resolvePersistedNetworkMode,
   updatePersistedWalletSettings
 } from '../../../src/lib/wallet-settings-storage.ts'
-import {
-  setActiveRpcEndpointPreferences,
-  syncActiveRpcEndpointPreferencesFromStorage
-} from '../../../src/infrastructure/chains/rpc-endpoints.ts'
+import { syncActiveRpcEndpointPreferencesFromStorage } from '../../../src/infrastructure/chains/rpc-endpoints.ts'
+import { RPC_DEFAULT_ENDPOINTS } from '../../../src/config/rpc-endpoints.ts'
 import { inspectWalletDbEntry } from '../../../src/lib/indexed-db.ts'
 import {
   createWalletPersistenceQuarantineRecord,
@@ -187,7 +185,7 @@ test.describe('Storage regressions', () => {
     })
   })
 
-  test('restores RPC preference from the persisted envelope on a cold context read', async () => {
+  test('ignores a legacy automatic RPC preference on a cold context read', async () => {
     const originalChrome = globalThis.chrome
     globalThis.chrome = {
       storage: {
@@ -203,9 +201,10 @@ test.describe('Storage regressions', () => {
     }
 
     try {
-      expect(await syncActiveRpcEndpointPreferencesFromStorage()).toEqual({ zcash: 'chainsafe' })
+      expect(await syncActiveRpcEndpointPreferencesFromStorage()).toEqual({
+        zcash: RPC_DEFAULT_ENDPOINTS.zcash.mainnet.id
+      })
     } finally {
-      setActiveRpcEndpointPreferences()
       if (originalChrome === undefined) {
         delete globalThis.chrome
       } else {

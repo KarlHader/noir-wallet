@@ -459,7 +459,7 @@ export async function prewarmInitialSwapCatalog(options: SwapInitialCatalogOptio
 export async function loadTokenCatalogByChain(
   direction: 'from' | 'cross-chain-to',
   chainIds: readonly number[],
-  bypassCache: boolean,
+  refresh: boolean,
   onTokens: (tokens: readonly RheaSwapToken[]) => void,
   isCancelled: () => boolean,
   client: Pick<typeof rheaSwapClient, 'listTokens'> &
@@ -471,9 +471,7 @@ export async function loadTokenCatalogByChain(
   const uniqueChainIds = [...new Set(chainIds)]
   const completed = new Map<number, readonly RheaSwapToken[]>()
   const pendingChainIds = uniqueChainIds.filter(chainId => {
-    const cached = bypassCache
-      ? null
-      : client.readCachedTokens?.({ direction, tokenListChainIds: [chainId] })
+    const cached = client.readCachedTokens?.({ direction, tokenListChainIds: [chainId] })
     if (!cached) return true
     const available = mergeTokenCatalogs(
       cached.tokens.filter(token => token.tokenListChainId === chainId)
@@ -481,7 +479,7 @@ export async function loadTokenCatalogByChain(
     if (cached.tokens.length > 0 && available.length === 0) return true
     completed.set(chainId, available)
     if (!isCancelled() && available.length > 0) onTokens(available)
-    return false
+    return refresh
   })
   let firstFailure: unknown = null
   let cursor = 0
@@ -490,7 +488,7 @@ export async function loadTokenCatalogByChain(
       const chainId = pendingChainIds[cursor++]
       try {
         const result = await traceDebugStage(requestId, `list-chain-${chainId}`, () =>
-          client.listTokens({ direction, tokenListChainIds: [chainId] }, { bypassCache })
+          client.listTokens({ direction, tokenListChainIds: [chainId] }, { refresh })
         )
         if (options.strict && result.failedChainIds.includes(chainId)) {
           throw new Error(`RHEA Swap token catalog is unavailable for chain ${chainId}`)

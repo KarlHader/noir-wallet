@@ -1,4 +1,9 @@
-import { getConfidentialFundingNetworkConfig } from '@/config/intents'
+import {
+  getConfidentialFundingNetworkConfig,
+  type ConfidentialFundingNetworkConfig,
+  type IntentsAppFee
+} from '@/config/intents'
+import { DedupPromise } from '@/lib/async-utils'
 import { getAssetProtocolSourceMappings } from '@/core/prices/asset-market-mappings'
 import type { ChainEndpointSettings } from '@/core/chains/chain-endpoint-settings'
 import type { EvmNetworkConfig } from '@/config/networks'
@@ -12,7 +17,8 @@ import {
   parseAssetDisplayMetadata,
   type AssetDefinitionInput
 } from '@/core/chains/registry'
-import { getCachedTokens, type SwapToken } from '@/core/services/intents-api'
+import type { SwapToken } from '@/core/services/intents-api'
+import { backgroundSwapTokenCatalog } from './swap-token-catalog'
 import { resolveIntentsEvmAssets } from '@/core/services/intents-evm-assets'
 import { loadActiveEvmPortfolioContext } from '@/infrastructure/chains/evm'
 import { EvmMultichainSigningClient } from '@/infrastructure/keyring/multichain/evm-signing-client'
@@ -24,7 +30,7 @@ import {
 } from '@/infrastructure/persistence/repositories'
 import { credentialSession } from './credential-session'
 import { accountContextTransition } from './account-context-transition'
-import { ConfidentialFundingApi } from './confidential-funding-api'
+import { ConfidentialFundingApi } from '@/services/confidential/confidential-funding-api'
 import {
   CONFIDENTIAL_FUNDING_MONITOR_ALARM,
   ConfidentialFundingCoordinator,
@@ -38,6 +44,17 @@ import {
   requestKeystoneEvmTransactionSignature
 } from './keystone-evm-message-signing'
 import { queryOneClickOrderStatus } from './one-click-status'
+
+export function createBackgroundConfidentialFundingApi(
+  config: ConfidentialFundingNetworkConfig,
+  nearRpcUrl: string,
+  rheaAccessToken: string
+) {
+  const clusterAppFeeLookup = new DedupPromise<readonly IntentsAppFee[]>()
+  return new ConfidentialFundingApi(config, nearRpcUrl, rheaAccessToken, undefined, read =>
+    clusterAppFeeLookup.run(read)
+  )
+}
 
 export function createBackgroundConfidentialFundingCoordinator(
   evmNetworks: readonly EvmNetworkConfig[],
@@ -125,7 +142,7 @@ export function createBackgroundConfidentialFundingCoordinator(
   )
   return new ConfidentialFundingCoordinator({
     network: DEFAULT_NETWORK,
-    api: new ConfidentialFundingApi(config, near.rpcUrl, __RHEA_SWAP_ACCESS_TOKEN__),
+    api: createBackgroundConfidentialFundingApi(config, near.rpcUrl, __RHEA_SWAP_ACCESS_TOKEN__),
     queryOneClickOrderStatus,
     store,
     getActiveGenerationId: async () => (await storage.getActivePointer())?.generationId ?? null,
@@ -158,7 +175,7 @@ export function createBackgroundConfidentialFundingCoordinator(
     evmNetworks,
     protocolTokens,
     getProtocolTokens: () => {
-      const cached = getCachedTokens()
+      const cached = backgroundSwapTokenCatalog.getCachedTokens()
       return cached.length > 0 ? cached : protocolTokens
     },
     ...nativeZecFunding,

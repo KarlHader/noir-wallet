@@ -10,6 +10,7 @@ import {
   parseStoredDAppConnection
 } from '../../../src/core/dapp/dapp-manager.ts'
 import { initializeEvmSiteNetworks } from '../../../src/background/wallet-dapp-evm-networks.ts'
+import { AccountContextTransitionCoordinator } from '../../../src/background/account-context-transition.ts'
 import { shouldAutoConnectDApp } from '../../../src/core/dapp/first-party-policy.ts'
 
 const require = createRequire(import.meta.url)
@@ -269,16 +270,12 @@ function balanceHandlerFixture(manager) {
     './sync-scheduler': {
       syncScheduler: {
         requestPassiveSync() {},
-        onRequestSync() {},
-        pauseForTx() {},
-        resumeAfterTx() {},
-        async waitForActiveSyncIdle() {
-          return true
-        }
-      }
+        onRequestSync() {}
+      },
+      withTxSyncPause: (_walletId, operation) => operation()
     },
     './account-context-transition': {
-      accountContextTransition: { runActiveOperation: operation => operation() }
+      accountContextTransition: new AccountContextTransitionCoordinator()
     },
     '@/store/wallet-store': {
       useWalletStore: { getState: () => state },

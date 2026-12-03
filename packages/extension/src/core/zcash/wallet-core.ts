@@ -16,6 +16,7 @@ import type {
   HardwarePcztPair,
   JournalReplayOptions,
   LedgerPcztSignatures,
+  RPCSchema,
   VotingActionResult,
   VotingDiscovery,
   VotingEligibility,
@@ -107,7 +108,9 @@ export class ZcashWalletCore {
     dbKey?: string,
     recreateWorker?: boolean,
     resetWallet?: boolean,
-    lightwalletdUrl?: string
+    lightwalletdUrl?: string,
+    syncRecovery?: boolean,
+    requireSnapshot?: boolean
   ): Promise<void> {
     this.seedPhrase = null
     this.sessionCredentialBound = false
@@ -123,6 +126,8 @@ export class ZcashWalletCore {
       dbKey,
       recreateWorker,
       resetWallet,
+      syncRecovery,
+      requireSnapshot,
       network: this.network,
       lightwalletdUrl: this.lightwalletdUrl
     })
@@ -540,7 +545,8 @@ export class ZcashWalletCore {
     params: SendTransactionParams,
     submissionDeadline?: number,
     approvedAccountIndex?: number,
-    transactionContext?: ZcashTransactionContext
+    transactionContext?: ZcashTransactionContext,
+    transparentSpend?: RPCSchema['transaction.send']['request']['transparentSpend']
   ): Promise<TransferResult> {
     if (this.watchOnly) {
       throw new Error('Watch-only wallet: use the hardware signing flow (pcztCreate)')
@@ -562,6 +568,7 @@ export class ZcashWalletCore {
         fundingSource: params.fundingSource,
         marginalFeeZats: params.marginalFeeZats,
         feeQuoteId: params.feeQuoteId,
+        ...(transparentSpend === undefined ? {} : { transparentSpend }),
         ...(submissionDeadline === undefined ? {} : { submissionDeadline })
       },
       transactionContext
@@ -705,9 +712,16 @@ export class ZcashWalletCore {
     batchSize?: number,
     network?: string,
     journalWalletId?: string,
-    refresh?: boolean
-  ): Promise<{ rangeStart: number; rangeEnd: number; journalSize: number } | null> {
-    return this.client.prepareSyncBatchWithJournal(batchSize, network, journalWalletId, refresh)
+    refresh?: boolean,
+    signal?: AbortSignal
+  ) {
+    return this.client.prepareSyncBatchWithJournal(
+      batchSize,
+      network,
+      journalWalletId,
+      refresh,
+      signal
+    )
   }
 
   async replayJournalEntries(
@@ -726,7 +740,10 @@ export class ZcashWalletCore {
     return this.client.getLatestBlock()
   }
 
-  async persistDb(key: string, options?: { allowDuringSyncSession?: boolean }): Promise<void> {
+  async persistDb(
+    key: string,
+    options?: { allowDuringSyncSession?: boolean; requireWrite?: boolean }
+  ): Promise<void> {
     return this.client.persistDb(key, options)
   }
 

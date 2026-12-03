@@ -383,6 +383,7 @@ const ERROR_MAPPINGS: ErrorMapping[] = [
 ]
 
 export interface ClassifiedError {
+  balanceAsset?: ErrorMapping['balanceAsset']
   userMessage: string
   technicalMessage: string
   retryable: boolean
@@ -443,7 +444,7 @@ export function classifyError(
   const raw = rawErrorMessage(error)
 
   if (error instanceof InsufficientBalanceError) {
-    return { userMessage: raw, technicalMessage: raw, retryable: false }
+    return { userMessage: raw, technicalMessage: raw, retryable: false, balanceAsset: 'source' }
   }
 
   if (isWalletSnapshotRecoveryError(error)) {
@@ -460,6 +461,7 @@ export function classifyError(
       return {
         userMessage: symbol ? formatInsufficientBalance(symbol) : mapping.message,
         technicalMessage: raw,
+        ...(mapping.balanceAsset ? { balanceAsset: mapping.balanceAsset } : {}),
         retryable: mapping.retryable
       }
     }

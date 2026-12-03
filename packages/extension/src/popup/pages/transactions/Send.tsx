@@ -20,7 +20,6 @@ import { ZcashFundingBadge } from '@/popup/components/zcash/ZcashFundingBadge'
 import type { EvmTransferSubmission } from '@/popup/services/evm-wallet-client'
 import { useNavigate } from '@/popup/provider/Router'
 import { useWalletStore } from '@/store/wallet-store'
-import { useAccountDataStore } from '@/store/account-data-store'
 import {
   getFundingSourceOptions,
   getFundingSourceUnavailableReason,
@@ -36,7 +35,6 @@ import {
   ZcashTransferRoute,
   ZcashTransferSyncStatus
 } from '@/popup/components/zcash/ZcashTransferDetails'
-import { ShieldFundsBanner } from '@/popup/components/zcash/ShieldFundsBanner'
 import { RecipientSelector } from '@/popup/components/transaction/RecipientSelector'
 import { ShieldTokenPicker } from '@/popup/components/tokens/ShieldTokenPicker'
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
@@ -52,16 +50,15 @@ import {
 } from '@/popup/components/transaction/NetworkSendForm'
 import { SendFormLayout, SendFormSlot } from '@/popup/components/transaction/SendFormLayout'
 import { SendFormActions } from '@/popup/components/transaction/SendInputCards'
-import { PAGE_IDS } from '@/lib/analytics'
 import { openModal } from '@/popup/provider/ModalManager'
-import { useShieldFunds } from '@/popup/hooks/useShieldFunds'
 import { useZcashTransfer } from '@/popup/hooks/useZcashTransfer'
 import { useActiveAccountNetworks } from '@/popup/hooks/useActiveAccountNetworks'
 import { useSettingsStore } from '@/store/settings-store'
 import { getChainEndpointRuntimeKey } from '@/core/chains/chain-endpoint-settings'
 import { getZcashChainId } from '@/core/chains/registry'
-import { usePortfolioSnapshot } from '@/popup/hooks/usePortfolioSnapshot'
-import { assetPriceClient } from '@/popup/services/asset-price-client'
+import { useWalletAssets } from '@/popup/hooks/useWalletAssets'
+import { useZcashBalance } from '@/popup/hooks/usePortfolioSnapshot'
+import { selectZcashUsdPrice } from '@/popup/hooks/useAssetPrices'
 import { offerSaveRecipient } from '@/popup/services/save-recipient-prompt'
 import {
   buildSendAssetSelectionModel,
@@ -70,7 +67,7 @@ import {
   type SendAsset
 } from '@/popup/services/send-asset-order'
 import { isSelectableChainFamily } from '@/popup/services/chain-selection-availability'
-import { isPortfolioModelForScope } from '@/popup/services/portfolio-cache'
+import { isPortfolioModelForScope } from '@/core/portfolio/recovery'
 import { parsePublicPrivateEvmSendDraft } from '@/popup/services/evm-send-validation'
 import { resolveEffectiveActiveAccountIdentity } from '@/popup/lib/effective-active-account'
 import {
@@ -82,7 +79,7 @@ import {
 import { CrossChainSendAdapter } from '../swap/Swap'
 import { SwapSettingsButton } from '@/popup/components/swap/SwapSettings'
 import {
-  hydrateEvmSendDestinationCatalogs,
+  loadEvmSendDestinationCatalogs,
   readEvmSendDestinationSupport
 } from '@/popup/services/evm-send-catalog'
 import { getEnabledSwapChains } from '@/popup/services/swap-catalog-loading'
@@ -306,7 +303,8 @@ function AssetSelection({
           if (row.kind === 'zcash') onSelectZcash(row.source)
           else onSelect(row.entry)
         }}
-        emptyMessage={loadingAdditional ? 'Loading tokens' : 'No assets found'}
+        emptyMessage="No assets found"
+        loading={loadingAdditional}
         afterRows={
           <>
             {loadingAdditional && (
@@ -359,19 +357,28 @@ function ZcashSendForm({
 }) {
   const transfer = useZcashTransfer({ ...options, active })
   const { funding, recipient, memoField, route, action } = transfer
-  const { isShielding, handleShieldFunds, shieldSheet } = useShieldFunds(PAGE_IDS.SEND)
   const [destinationPickerOpen, setDestinationPickerOpen] = useState(false)
   const canSelectDestination =
-    funding.source === 'transparent' && destinationNetworks.length > 1 && onSelectDestinationNetwork
+    !recipient.transparentOnly &&
+    funding.source === 'transparent' &&
+    destinationNetworks.length > 1 &&
+    onSelectDestinationNetwork
   const recipientError = (recipient.znsInput && recipient.zns.error) || recipient.formatError
   const memoError = !transfer.privacy?.checked && memoField.invalid
-  const showAmountError = !recipientError && Boolean(transfer.amountError)
-  const showMemoError = !recipientError && !showAmountError && memoError
-  const showRouteNotices = !recipientError && !showAmountError && !memoError
-  const balanceOrSyncNotice = showRouteNotices
-    ? (transfer.balanceError ??
-      (!route.maximumError && !route.error && !transfer.sync.progress ? transfer.sync.error : null))
-    : null
+  const showRouteNotices =
+    !recipientError &&
+    !recipient.fundingError &&
+    !transfer.amountError &&
+    !memoError &&
+    !transfer.balanceError
+  const globalNotice =
+    transfer.balanceError ??
+    (showRouteNotices
+      ? (route.error ??
+        (!route.maximumError && !route.feeError && !transfer.sync.progress
+          ? transfer.sync.error
+          : null))
+      : null)
   if (!active) return null
 
   const selectRecipient = async () => {
@@ -432,7 +439,7 @@ function ZcashSendForm({
               value: recipient.address,
               onChange: recipient.setRecipient,
               placeholder: 'Recipient address',
-              invalid: Boolean(recipientError),
+              invalid: Boolean(recipient.fundingError || recipientError),
               onSelectRecipient: selectRecipient,
               network: {
                 name: transfer.networkName,
@@ -440,30 +447,36 @@ function ZcashSendForm({
                 onSelect: canSelectDestination ? () => setDestinationPickerOpen(true) : undefined,
                 disabled: funding.disabled
               },
-              notice: recipientError && (
-                <TransactionNotice
-                  id="zcash-send-recipient-error"
-                  message={recipientError}
-                  onRetry={
-                    recipient.znsInput && recipient.zns.retryable ? recipient.zns.retry : undefined
-                  }
-                  retrying={recipient.zns.loading}
-                />
-              ),
+              notice: recipient.fundingError
+                ? { message: recipient.fundingError, tone: 'warning' }
+                : recipientError
+                  ? {
+                      message: recipientError,
+                      onRetry:
+                        recipient.znsInput && recipient.zns.retryable
+                          ? recipient.zns.retry
+                          : undefined,
+                      retrying: recipient.zns.loading
+                    }
+                  : null,
               feedback: (
                 <>
-                  {recipient.zns.loading && (
-                    <p className="text-muted text-xs mt-1.5 px-1 flex items-center gap-1.5">
+                  {recipient.znsInput && recipient.zns.loading && (
+                    <div
+                      role="status"
+                      aria-label="Resolving name"
+                      className="mt-1.5 px-1 text-muted"
+                    >
                       <Icon
                         icon="lucide:loader-2"
                         width={12}
                         height={12}
                         className="animate-spin"
+                        aria-hidden
                       />
-                      Resolving name...
-                    </p>
+                    </div>
                   )}
-                  {recipient.zns.address && (
+                  {recipient.znsInput && recipient.zns.address && (
                     <p className="text-primary text-xs mt-1.5 px-1 flex items-center gap-1.5">
                       <Icon icon="lucide:check-circle" width={12} height={12} />
                       {formatSortAddress(recipient.zns.address)}
@@ -476,8 +489,22 @@ function ZcashSendForm({
               testId: 'zcash-amount-card',
               ariaLabel: 'ZEC amount',
               ...transfer.amountField,
-              describedBy: showAmountError ? 'zcash-amount-card-error' : undefined
+              notice: transfer.amountError
+                ? { message: transfer.amountError, tone: 'warning' }
+                : showRouteNotices
+                  ? route.maximumError
+                  : null
             },
+            memo:
+              !recipient.transparentOnly && !transfer.privacy?.checked
+                ? {
+                    id: 'zcash-send-memo',
+                    ...memoField,
+                    notice: memoError
+                      ? { message: 'This recipient cannot receive a memo.', tone: 'warning' }
+                      : null
+                  }
+                : undefined,
             asset: {
               symbol: 'ZEC',
               networkName: transfer.networkName,
@@ -488,80 +515,18 @@ function ZcashSendForm({
             balance: { value: transfer.balance },
             maximum: transfer.maximum
           }}
+          globalNotice={globalNotice}
           footer={
             <>
-              <ZcashTransferSyncStatus sync={transfer.sync} />
+              <ZcashTransferSyncStatus progress={transfer.sync.progress} />
               <SendFormActions {...action} privacy={transfer.privacy} />
             </>
           }
         >
-          <div className="flex flex-col gap-4">
-            {!transfer.privacy?.checked && (
-              <div className="order-4">
-                <div className="mb-1.5 flex items-center justify-between px-1">
-                  <label htmlFor="zcash-send-memo" className="text-xs text-muted">
-                    Memo (optional)
-                  </label>
-                  {memoField.invalid && (
-                    <button
-                      type="button"
-                      onClick={() => memoField.onChange('')}
-                      className="text-xs text-primary"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-                <textarea
-                  id="zcash-send-memo"
-                  value={memoField.value}
-                  disabled={!memoField.supported}
-                  aria-invalid={memoField.invalid || undefined}
-                  aria-describedby={showMemoError ? 'zcash-send-memo-error' : undefined}
-                  onChange={event => memoField.onChange(event.target.value)}
-                  placeholder="Add a private memo"
-                  rows={2}
-                  className="w-full resize-none rounded-xl border border-border/60 bg-card/50 px-4 py-3 text-sm placeholder:text-muted/50 focus:border-primary/50 focus:outline-none disabled:opacity-40"
-                />
-                {memoField.value && (
-                  <p className="mt-1 px-1 text-right text-xs text-muted">
-                    {memoField.byteLength}/512 bytes
-                  </p>
-                )}
-              </div>
-            )}
-            {funding.migrationBalance !== null && (
-              <div className="order-4">
-                <ShieldFundsBanner
-                  transparentBalance={funding.migrationBalance}
-                  action="send"
-                  isShielding={isShielding}
-                  onShield={handleShieldFunds}
-                />
-              </div>
-            )}
-            <ZcashTransferRoute
-              route={route}
-              showNotice={showRouteNotices && !transfer.balanceError}
-            />
-            {showAmountError ? (
-              <TransactionNotice
-                id="zcash-amount-card-error"
-                className="order-6"
-                tone="warning"
-                message={transfer.amountError}
-              />
-            ) : showMemoError ? (
-              <TransactionNotice
-                id="zcash-send-memo-error"
-                className="order-6"
-                tone="warning"
-                message="This recipient cannot receive a memo."
-              />
-            ) : balanceOrSyncNotice ? (
-              <TransactionNotice className="order-6" {...balanceOrSyncNotice} />
-            ) : null}
-          </div>
+          <ZcashTransferRoute
+            route={route}
+            networkFeeNotice={showRouteNotices ? route.feeError : null}
+          />
         </SendFormSlot>
       ) : (
         <div className="flex-1 flex items-center justify-center px-5">
@@ -578,7 +543,6 @@ function ZcashSendForm({
           onSelect={onSelectDestinationNetwork}
         />
       )}
-      {shieldSheet}
     </>
   )
 }
@@ -593,18 +557,12 @@ function SendAssetFlow() {
   const currentNetwork = useWalletStore(state => state.currentNetwork)
   const currentWalletId = useWalletStore(state => state.currentWalletId)
   const currentAccountId = useWalletStore(state => state.currentAccountId)
-  const zecPrice = useWalletStore(state => state.zecPrice)
   const chainEndpointRuntimeKey = useSettingsStore(state =>
     getChainEndpointRuntimeKey(state.chainEndpointSettings)
   )
-  const zcashBalance = useAccountDataStore(state => state.getCurrentBalance())
   const currentWallet = useWalletStore(state => state.getCurrentWallet())
   const currentAccount = useWalletStore(state => state.getCurrentAccount())
   const appliedRequestedAssetRef = useRef<string | null>(null)
-  const [assetPriceSnapshot, setAssetPriceSnapshot] = useState<{
-    scopeKey: string
-    value: AssetPriceReadModel | null
-  } | null>(null)
   const [selectionSnapshot, setSelectionSnapshot] = useState<{
     scopeKey: string
     entryKey: string
@@ -665,14 +623,6 @@ function SendAssetFlow() {
         : undefined
       : storageV2Account.walletSource.kind
     : currentWallet?.keySource
-  const zcashSources = useMemo(
-    () => getFundingSourceOptions(zcashBalance, currentAccount?.addresses ?? {}, zcashKeySource),
-    [zcashBalance, currentAccount?.addresses, zcashKeySource]
-  )
-  const defaultZcashFundingSource: FundingSource =
-    zcashSources.find(source => source.type === 'transparent' && !source.disabledReason)?.type ??
-    zcashSources.find(source => !source.disabledReason)?.type ??
-    (getFundingSourceUnavailableReason(zcashKeySource, 'transparent') ? 'shielded' : 'transparent')
   const zcashEnabled =
     !contextChanging &&
     (storageV2Account?.networks.some(network => network.chain.family === 'zcash') ??
@@ -692,8 +642,19 @@ function SendAssetFlow() {
     model,
     status: loadStatus,
     refresh,
-    readLatest
-  } = usePortfolioSnapshot(effectiveWalletId, effectiveAccountId)
+    readLatest,
+    prices: assetPrices
+  } = useWalletAssets(effectiveWalletId, effectiveAccountId)
+  const zcashBalance = useZcashBalance(currentNetwork, effectiveWalletId, effectiveAccountId)
+  const zecPrice = selectZcashUsdPrice(assetPrices, currentNetwork)
+  const zcashSources = useMemo(
+    () => getFundingSourceOptions(zcashBalance, currentAccount?.addresses ?? {}, zcashKeySource),
+    [zcashBalance, currentAccount?.addresses, zcashKeySource]
+  )
+  const defaultZcashFundingSource: FundingSource =
+    zcashSources.find(source => source.type === 'transparent' && !source.disabledReason)?.type ??
+    zcashSources.find(source => !source.disabledReason)?.type ??
+    (getFundingSourceUnavailableReason(zcashKeySource, 'transparent') ? 'shielded' : 'transparent')
   const accountLoading =
     !storageV2Account && !accountCatalogError && (accountCatalogLoading || contextChanging)
   const entryScope = location.state as {
@@ -747,15 +708,6 @@ function SendAssetFlow() {
   ])
   const sendEntryKey = `${location.key}:${scopeKey}`
   const activeCrossChainSend = crossChainSession?.key === sendEntryKey ? crossChainSession : null
-  const navigationSnapshot = location.state as {
-    initialPortfolio?: PortfolioReadModel | null
-    initialPrices?: AssetPriceReadModel | null
-    walletId?: string | null
-    accountId?: string | null
-    network?: string
-    endpointRuntimeKey?: string
-    preparedSendSelection?: { scopeKey: string; value: SendAsset }
-  } | null
   const currentAssetPicker = assetPickerState?.key === sendEntryKey ? assetPickerState : null
   const assetPickerOpen = currentAssetPicker?.open ?? false
   const setAssetPickerOpen = (open: boolean) => setAssetPickerState({ key: sendEntryKey, open })
@@ -925,34 +877,10 @@ function SendAssetFlow() {
     : !entryScopeValid
       ? () => navigate(shieldActive ? '/?domain=shield' : '/', { replace: true })
       : goBack
-  const initialPortfolio =
-    navigationSnapshot?.walletId === effectiveWalletId &&
-    navigationSnapshot?.accountId === effectiveAccountId &&
-    navigationSnapshot?.network === currentNetwork &&
-    navigationSnapshot?.endpointRuntimeKey === chainEndpointRuntimeKey &&
-    isPortfolioModelForScope(
-      navigationSnapshot?.initialPortfolio ?? null,
-      effectiveWalletId,
-      effectiveAccountId
-    )
-      ? navigationSnapshot.initialPortfolio
-      : null
   const visibleModel = model
   const loadingSendAssets = accountLoading || loadStatus === 'loading'
   const sendAssetsError =
     !loadingSendAssets && !visibleModel && (loadStatus === 'error' || !effectiveAccount)
-  const initialPrices =
-    initialPortfolio && navigationSnapshot?.initialPrices?.status !== 'error'
-      ? (navigationSnapshot?.initialPrices ?? null)
-      : null
-  const cachedPrices = assetPriceSnapshot?.scopeKey === scopeKey ? assetPriceSnapshot.value : null
-  const assetPrices =
-    cachedPrices &&
-    (!initialPrices ||
-      (cachedPrices.fetchedAt >= initialPrices.fetchedAt &&
-        cachedPrices.quotes.length >= initialPrices.quotes.length))
-      ? cachedPrices
-      : initialPrices
   const availableShieldProviders: ShieldProvider[] = [
     ...(confidentialEnabled ? (['near-confidential'] as const) : []),
     ...(shieldedZcashAvailable ? (['zcash-shield'] as const) : [])
@@ -976,20 +904,6 @@ function SendAssetFlow() {
     setSubmission(null)
     setAssetPickerState(null)
   }, [effectiveWalletId, effectiveAccountId, chainEndpointRuntimeKey])
-
-  useEffect(() => {
-    let cancelled = false
-    void assetPriceClient
-      .getPrices('read')
-      .then(prices => {
-        if (!cancelled && prices && prices.status !== 'error' && prices.quotes.length > 0)
-          setAssetPriceSnapshot({ scopeKey, value: prices })
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [scopeKey])
 
   const assets = useMemo<readonly SendAsset[]>(() => {
     if (!visibleModel) return []
@@ -1016,17 +930,10 @@ function SendAssetFlow() {
   const selectedAssetId = selectedSnapshot
     ? (selectedSnapshot.value?.asset.asset.id ?? null)
     : requestedAssetId
-  const preparedSelection =
-    !selectedSnapshot &&
-    entryScopeValid &&
-    navigationSnapshot?.preparedSendSelection?.scopeKey === scopeKey &&
-    navigationSnapshot.preparedSendSelection.value.asset.asset.id === requestedAssetId
-      ? navigationSnapshot.preparedSendSelection.value
-      : null
   const selection = resolveSendAssetSelection(
     assets,
     selectedAssetId,
-    selectedSnapshot ? selectedSnapshot.value : preparedSelection
+    selectedSnapshot?.value ?? null
   )
   const zcashNetworkOption =
     zcashEnabled &&
@@ -1085,7 +992,7 @@ function SendAssetFlow() {
     )
       return
     let cancelled = false
-    void hydrateEvmSendDestinationCatalogs({
+    void loadEvmSendDestinationCatalogs({
       sourceChain: selection.chain.chain,
       destinationChains: destinationCandidates.map(item => item.chain.chain)
     }).then(() => {
@@ -1624,7 +1531,8 @@ function SendAssetFlow() {
                   }
                   setSourcePicker(null)
                 }}
-                emptyMessage={loadingSendAssets ? 'Loading tokens' : 'No tokens found'}
+                emptyMessage="No tokens found"
+                loading={loadingSendAssets}
               />
             </div>
           )}
@@ -1779,9 +1687,7 @@ function SendAssetFlow() {
             ) : (
               <div className="px-4 py-6">
                 {accountCatalogLoading ? (
-                  <p role="status" className="text-sm text-muted">
-                    Loading account…
-                  </p>
+                  <ListSkeleton rows={1} label="Loading account" />
                 ) : (
                   <TransactionNotice
                     message="Unable to load account."

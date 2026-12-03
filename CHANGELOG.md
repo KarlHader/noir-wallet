@@ -2,6 +2,17 @@
 
 All notable user-facing changes to Noir Wallet are documented in this file.
 
+## [2.1.4]
+
+- Zcash sync gives priority to account switching and sending, then resumes from saved progress.
+- In Auto mode, Zcash sync switches to another server if the current one fails.
+- Send transparent ZEC to TEX addresses. On mainnet, Send privately also supports TEX recipients.
+- Use Max when shielding or unshielding ZEC to send the amount available after network fees.
+- See incoming shielded ZEC in Activity as soon as the wallet scans it, while confirmations are still pending.
+- Open Account Details to export your Zcash viewing key or find your account's birthday date and block height.
+- See NEAR Confidential Shield balances on Home automatically after importing a software wallet.
+- Read plain-text EVM messages before approving a signature request.
+
 ## [2.1.3] - 2026-11-27
 
 - Resume eligible EVM swaps after token approval for imported private-key and recovery-phrase accounts while honoring the reviewed network fee limits.

@@ -251,11 +251,40 @@ test.describe('EIP-1193 request policy', () => {
     ).toThrow(/non-zero/)
   })
 
-  test('decodes personal_sign display text while preserving the signed bytes', () => {
+  test('decodes personal_sign hex to the signed bytes', () => {
     const parsed = parsePersonalSignRequest(['0x48656c6c6f', sender])
     expect(parsed.address).toBe(sender)
     expect([...parsed.message]).toEqual([72, 101, 108, 108, 111])
-    expect(parsed.displayMessage).toBe('Hello')
+  })
+
+  test('accepts a plain JSON login payload without changing the bytes approved for signing', () => {
+    const message = '{"type":"ACTIVITY_TYPE_STAMP_LOGIN", "name":"登录"}'
+    const parsed = parsePersonalSignRequest([message, sender])
+    const encoded = parsePersonalSignRequest([`0x${Buffer.from(message).toString('hex')}`, sender])
+
+    expect(parsed).toEqual(encoded)
+    expect(parsed.message).toEqual(new TextEncoder().encode(message))
+  })
+
+  test('interprets personal_sign hex with optional prefix and pads odd digits on the left', () => {
+    for (const message of ['abc', '0Xabc', '0xabc']) {
+      const parsed = parsePersonalSignRequest([message, sender])
+      expect([...parsed.message]).toEqual([0x0a, 0xbc])
+    }
+    expect(parsePersonalSignRequest(['0x login', sender]).message).toEqual(
+      new TextEncoder().encode('0x login')
+    )
+    expect([...parsePersonalSignRequest(['0x', sender]).message]).toEqual([])
+  })
+
+  test('enforces the personal_sign byte limit on both encodings', () => {
+    const maximumBytes = 64 * 1024
+    const maximumText = 'é'.repeat(maximumBytes / 2)
+    expect(parsePersonalSignRequest([maximumText, sender]).message.byteLength).toBe(maximumBytes)
+    expect(() => parsePersonalSignRequest([`${maximumText}x`, sender])).toThrow(/65536 bytes/)
+    expect(() => parsePersonalSignRequest([`0x${'ab'.repeat(maximumBytes)}c`, sender])).toThrow(
+      /65536 bytes/
+    )
   })
 
   test('requires an EIP-712 domain bound to the active chain', () => {
@@ -270,7 +299,7 @@ test.describe('EIP-1193 request policy', () => {
     })
     expect(parseTypedDataV4Request([sender, typedData], 1)).toMatchObject({
       address: sender,
-      primaryType: 'Message'
+      typedDataJson: typedData
     })
     expect(() =>
       parseTypedDataV4Request([sender, typedData.replace('"chainId":1', '"chainId":2')], 1)

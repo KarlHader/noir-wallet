@@ -43,8 +43,13 @@ export function useEvmSendSupport(
       (result?.key !== key || result.loading),
     retry: () => {
       if (!enabled) return
-      // Missing capability metadata may have been cached by another consumer.
-      if (request) void rheaSwapClient.listTokens(request, { bypassCache: true }).catch(() => {})
+      if (request && cached) {
+        void rheaSwapClient
+          .listTokens(request, { refresh: true })
+          .catch(() => {})
+          .finally(() => setAttempt(value => value + 1))
+        return
+      }
       setAttempt(value => value + 1)
     }
   }

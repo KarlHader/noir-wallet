@@ -7,12 +7,10 @@ import { parseSolanaPublicKey } from '@/core/chains/solana'
 import { NOIR_RECEIVE_REFERRAL, NOIR_SWAP_REFERRAL, ZEC_ZCASH_ASSET } from '@/config/intents'
 import type { EvmNetworkConfig } from '@/config/networks'
 import { getNearNetworkConfig, getSolanaNetworkConfig } from '@/config/networks'
-import {
-  fetchQuote,
-  parseSwapStatusResponse,
-  refreshSwapTokenCatalog,
-  type SwapStatus
-} from '@/core/services/intents-api'
+import type { SwapStatus } from '@/core/services/intents-api'
+import { fetchQuote } from '@/services/swap/one-click-swap-quote'
+import { parseSwapStatusResponse } from '@/services/swap/one-click-swap-response'
+import { backgroundSwapTokenCatalog } from './swap-token-catalog'
 import {
   assertConfidentialQuoteBinding,
   type ConfidentialQuote
@@ -37,7 +35,7 @@ import {
 import { SerialTaskQueue } from '@/lib/async-utils'
 import { withUndeletedWalletAccountMetadata } from '@/lib/wallet-metadata-storage'
 import { withMetadataLock } from '@/lib/wallet-metadata-storage'
-import { readConfidentialQuoteAppFees } from './confidential-funding-api'
+import { readConfidentialQuoteAppFees } from '@/services/confidential/confidential-funding-api'
 import { credentialSession } from './credential-session'
 import { queryOneClickOrderStatus, resolveZcashOneClickViewer } from './one-click-status'
 import type { FundingSource, Network, QuoteBinding } from '@/types/wallet'
@@ -537,7 +535,10 @@ export class NativeZecIntentsSwapCoordinator {
       if (storedQuoteCount >= MAX_STORED_QUOTES) {
         throw new Error('Too many recent Intents Swap quotes')
       }
-      const tokens = await refreshSwapTokenCatalog()
+      const tokens =
+        confidentialZecDestination && input.userAction !== 'swap'
+          ? await backgroundSwapTokenCatalog.read()
+          : await backgroundSwapTokenCatalog.refresh(true)
       const sourceToken = tokens.find(candidate => candidate.assetId === ZEC_ZCASH_ASSET)
       if (
         !sourceToken ||

@@ -2,20 +2,24 @@ import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 const styles = {
-  error: 'bg-danger/10 text-danger',
-  warning: 'bg-warning-surface text-warning',
-  muted: 'bg-wallet-surface text-wallet-secondary'
+  error: { text: 'text-danger', background: 'bg-danger/10' },
+  warning: { text: 'text-warning', background: 'bg-warning-surface' },
+  muted: { text: 'text-wallet-secondary', background: 'bg-wallet-surface' }
 } as const
 
-interface TransactionNoticeProps {
+export interface TransactionNoticeContent {
   readonly message: ReactNode
   readonly tone?: keyof typeof styles
   readonly onRetry?: () => void
   readonly retryLabel?: string
   readonly retrying?: boolean
   readonly role?: 'alert' | 'status'
+}
+
+interface TransactionNoticeProps extends TransactionNoticeContent {
   readonly id?: string
   readonly className?: string
+  readonly presentation?: 'banner' | 'field'
 }
 
 export function TransactionNotice({
@@ -26,7 +30,8 @@ export function TransactionNotice({
   retrying = false,
   role = tone === 'error' ? 'alert' : 'status',
   id,
-  className
+  className,
+  presentation = 'banner'
 }: TransactionNoticeProps) {
   if (!message) return null
 
@@ -36,9 +41,12 @@ export function TransactionNotice({
       role={role}
       data-transaction-notice={tone}
       className={cn(
-        'min-h-8 min-w-0 rounded-lg px-3 py-2 text-left text-xs leading-4 [overflow-wrap:anywhere]',
+        'min-w-0 text-left text-xs leading-4 [overflow-wrap:anywhere]',
+        presentation === 'field'
+          ? 'px-1'
+          : cn('min-h-8 rounded-lg px-3 py-2', styles[tone].background),
         className,
-        styles[tone]
+        styles[tone].text
       )}
     >
       {message}

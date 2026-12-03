@@ -11,7 +11,6 @@ import {
   parseRheaSwapSignedOrderResult,
   parseRheaSwapSolanaTransactionReview,
   parseRheaSwapNearTransactionBatchReview,
-  RHEA_SWAP_TOKEN_CATALOG_TTL_MS,
   RHEA_SWAP_CHAIN_CATALOG,
   type RheaSwapCatalogResult,
   type RheaSwapEvmSignatureReview,
@@ -27,10 +26,6 @@ import {
   type RheaSwapSubmissionView
 } from '@/core/services/rhea-swap'
 import type { RheaSwapTransactionBinding } from '@/core/transactions/domain'
-import {
-  PersistentRheaSwapCatalogCache,
-  type FreshRheaSwapCatalog
-} from '@/infrastructure/persistence/rhea-swap-catalog-cache'
 import { classifyError, isRpcEndpointError } from '@/lib/errors'
 import { EvmWalletClientError } from './evm-wallet-client'
 import {
@@ -40,6 +35,23 @@ import {
   readSwapErrorReason,
   SWAP_QUOTE_DISPLAY_ERROR
 } from './swap-quote-error-message'
+
+export function isInternalSwapProvider(router: string): boolean {
+  return /\brhea(?:\b|_|swap|finance)/i.test(router)
+}
+
+export function getRheaSwapProviderPresentation(router: string, routerName?: string) {
+  const id = router.trim()
+  if (isInternalSwapProvider(id)) return { name: 'Swap provider', iconUrls: [] }
+  const slug = id.toLowerCase()
+  const iconBase = `https://img.rhea.finance/images/dex/logo-${slug}`
+  return {
+    name: slug === 'near-confidential' ? 'NEAR Confidential Intents' : routerName || id,
+    iconUrls: /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(slug)
+      ? [`${iconBase}-simple.svg`, `${iconBase}.svg`]
+      : []
+  }
+}
 
 export class RheaSwapClientError extends Error {
   constructor(message: string) {
@@ -119,32 +131,9 @@ function unwrap<T>(value: unknown, parse: (input: unknown) => T): T {
   }
 }
 
-export function createRheaSwapClient(
-  send: RuntimeMessenger,
-  options: {
-    readonly now?: () => number
-    readonly readPersistentCatalog?: (input: {
-      direction: 'from' | 'cross-chain-to'
-      tokenListChainIds: readonly number[]
-    }) => Promise<FreshRheaSwapCatalog | null>
-  } = {}
-) {
-  const now = options.now ?? Date.now
-  const publicCatalogReader = new PersistentRheaSwapCatalogCache(
-    async () => {
-      throw new Error('Popup catalog access is read-only')
-    },
-    undefined,
-    now
-  )
-  const readPersistentCatalog =
-    options.readPersistentCatalog ?? (input => publicCatalogReader.readFresh(input))
-  const tokenCatalog = new Map<
-    string,
-    Readonly<{ value: RheaSwapCatalogResult; expiresAt: number }>
-  >()
+export function createRheaSwapClient(send: RuntimeMessenger) {
+  const tokenCatalog = new Map<string, RheaSwapCatalogResult>()
   const tokenCatalogRequests = new Map<string, Promise<RheaSwapCatalogResult>>()
-  const hydrationRequests = new Map<string, Promise<RheaSwapCatalogResult | null>>()
   const readCachedTokens = (input: {
     readonly direction: 'from' | 'cross-chain-to'
     readonly tokenListChainIds: readonly number[]
@@ -161,71 +150,28 @@ export function createRheaSwapClient(
         failedChainIds: Object.freeze([])
       })
     }
-    const key = tokenCatalogKey(input)
-    const cached = tokenCatalog.get(key)
-    if (!cached || cached.expiresAt <= now()) {
-      tokenCatalog.delete(key)
-      return null
-    }
-    return cached.value
-  }
-  const hydrateCachedTokens = (input: {
-    readonly direction: 'from' | 'cross-chain-to'
-    readonly tokenListChainIds: readonly number[]
-  }): Promise<RheaSwapCatalogResult | null> => {
-    const cached = readCachedTokens(input)
-    if (cached) return Promise.resolve(cached)
-    const key = tokenCatalogKey(input)
-    const pending = hydrationRequests.get(key)
-    if (pending) return pending
-    const hydrate = (async () => {
-      const snapshot = await readPersistentCatalog(input)
-      if (!snapshot || snapshot.expiresAt <= now()) return null
-      for (const chainId of input.tokenListChainIds) {
-        const chainInput = { direction: input.direction, tokenListChainIds: [chainId] }
-        const chainKey = tokenCatalogKey(chainInput)
-        const existing = tokenCatalog.get(chainKey)
-        if (existing && existing.expiresAt >= snapshot.expiresAt) continue
-        tokenCatalog.set(chainKey, {
-          value: Object.freeze({
-            tokens: Object.freeze(
-              snapshot.result.tokens.filter(token => token.tokenListChainId === chainId)
-            ),
-            failedChainIds: Object.freeze([])
-          }),
-          expiresAt: snapshot.expiresAt
-        })
-      }
-      return readCachedTokens(input)
-    })().finally(() => hydrationRequests.delete(key))
-    hydrationRequests.set(key, hydrate)
-    return hydrate
+    return tokenCatalog.get(tokenCatalogKey(input)) ?? null
   }
   const listTokens = async (
     input: {
       readonly direction: 'from' | 'cross-chain-to'
       readonly tokenListChainIds: readonly number[]
     },
-    options: { readonly bypassCache?: boolean } = {}
+    refresh?: boolean
   ): Promise<RheaSwapCatalogResult> => {
     const key = tokenCatalogKey(input)
-    const cached = options.bypassCache ? null : await hydrateCachedTokens(input)
-    if (cached) return cached
-    tokenCatalog.delete(key)
     const request = unwrap(
       await send({
         type: 'GET_RHEA_SWAP_TOKENS',
         direction: input.direction,
-        tokenListChainIds: [...input.tokenListChainIds]
+        tokenListChainIds: [...input.tokenListChainIds],
+        ...(refresh ? { refresh: true } : {})
       }),
       parseRheaSwapCatalogResult
     )
     if (request.tokens.length > 0 && request.failedChainIds.length === 0) {
       tokenCatalog.delete(key)
-      tokenCatalog.set(
-        key,
-        Object.freeze({ value: request, expiresAt: now() + RHEA_SWAP_TOKEN_CATALOG_TTL_MS })
-      )
+      tokenCatalog.set(key, request)
       while (tokenCatalog.size > MAXIMUM_TOKEN_CATALOG_ENTRIES) {
         const oldest = tokenCatalog.keys().next().value
         if (oldest === undefined) break
@@ -240,7 +186,7 @@ export function createRheaSwapClient(
       readonly direction: 'from' | 'cross-chain-to'
       readonly tokenListChainIds: readonly number[]
     },
-    options: { readonly bypassCache?: boolean } = {}
+    options: { readonly refresh?: boolean } = {}
   ): Promise<RheaSwapCatalogResult> => {
     if (input.tokenListChainIds.length > 1) {
       const chainIds = [...input.tokenListChainIds].sort((left, right) => left - right)
@@ -275,20 +221,23 @@ export function createRheaSwapClient(
     const key = tokenCatalogKey(input)
     const existing = tokenCatalogRequests.get(key)
     if (existing) return existing
-    const request = listTokens(input, options).finally(() => tokenCatalogRequests.delete(key))
+    const cached = options.refresh ? null : tokenCatalog.get(key)
+    if (cached) return Promise.resolve(cached)
+    const request = listTokens(input, options.refresh).finally(() =>
+      tokenCatalogRequests.delete(key)
+    )
     tokenCatalogRequests.set(key, request)
     return request
   }
 
   return Object.freeze({
     readCachedTokens,
-    hydrateCachedTokens,
     listTokens: (
       input: {
         readonly direction: 'from' | 'cross-chain-to'
         readonly tokenListChainIds: readonly number[]
       },
-      options?: { readonly bypassCache?: boolean }
+      options?: { readonly refresh?: boolean }
     ): Promise<RheaSwapCatalogResult> => getTokens(input, options),
     quote: async (
       requestValue: RheaSwapQuoteRequest,

@@ -1,6 +1,8 @@
 import { TimeoutError } from '@/lib/async-utils'
 import { getResponseErrorMessage } from '@/lib/errors'
 import { getOwnExtensionSenderContext } from '@/lib/runtime-message-security'
+import { decodeZcashPreBroadcastError } from '@/core/zcash/transfer-result'
+import type { ZcashTxCompletedMessage } from '@/types/transaction-messages'
 
 export function waitForZcashTxCompleted(
   accountKey: string,
@@ -19,14 +21,7 @@ export function waitForZcashTxCompleted(
       else resolve(result)
     }
     const listener = (
-      message: {
-        type?: string
-        accountKey?: string
-        transactionId?: string
-        txHash?: string
-        error?: string
-        completionPending?: boolean
-      },
+      message: Partial<ZcashTxCompletedMessage>,
       sender: chrome.runtime.MessageSender
     ) => {
       if (
@@ -37,12 +32,12 @@ export function waitForZcashTxCompleted(
       )
         return
 
-      if (message.error) {
-        finish(
-          message.completionPending ? new TimeoutError(message.error) : new Error(message.error)
-        )
+      if (message.error && message.completionPending) {
+        finish(new TimeoutError(message.error))
       } else if (message.txHash) {
         finish({ txHash: message.txHash })
+      } else if (message.error) {
+        finish(decodeZcashPreBroadcastError(message.errorCode) ?? new Error(message.error))
       } else {
         finish(new Error('Transaction completed without tx hash'))
       }

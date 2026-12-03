@@ -1,4 +1,5 @@
 import type { SwapStatus } from '@/core/services/intents-api'
+import type { Transaction } from '@/types'
 import type {
   TransactionLifecycleStatus,
   TransactionSegmentEvidence,
@@ -11,6 +12,36 @@ type ProgressSegment = Readonly<{
   evidence?: TransactionSegmentEvidence
 }>
 type TransactionHashes = NonNullable<SwapStatus['swapDetails']>['originChainTxHashes']
+
+export function getZcashRheaSwapProgress(
+  transaction: Transaction | undefined,
+  quoteHandle: string | undefined,
+  current: SwapStatus | null
+): SwapStatus | null {
+  const binding = transaction?.quoteBinding
+  if (
+    !quoteHandle ||
+    transaction?.type !== 'swap' ||
+    binding?.provider !== 'rhea-cross-chain-dex' ||
+    binding.quoteHandle !== quoteHandle
+  )
+    return null
+
+  const status =
+    transaction.status === 'success'
+      ? 'SUCCESS'
+      : transaction.status === 'failed'
+        ? transaction.memo === 'Refunded'
+          ? 'REFUNDED'
+          : 'FAILED'
+        : (current?.status ?? 'PENDING_DEPOSIT')
+  return mergeSwapProgressStatus(current, {
+    status,
+    ...(transaction.destinationTxHash && {
+      swapDetails: { destinationChainTxHashes: [{ hash: transaction.destinationTxHash }] }
+    })
+  })
+}
 
 function mergeHashes(current: TransactionHashes, incoming: TransactionHashes): TransactionHashes {
   if (!current && !incoming) return undefined

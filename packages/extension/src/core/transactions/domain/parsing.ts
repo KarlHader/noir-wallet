@@ -1,5 +1,6 @@
 import { parseAccountId, parseChainAccountId } from '@/core/accounts/domain'
 import { parseAssetDisplayMetadata, parseAssetId, parseChainId } from '@/core/chains/registry'
+import { ZCASH_CHAIN_IDS } from '@/core/chains/registry/chain-ids'
 import { parseKeyDomainId } from '@/core/keyring/domain'
 import { parseTransactionEventId, parseTransactionId, parseTransactionSegmentId } from './identity'
 import { validateTransactionGraph } from './lifecycle'
@@ -678,18 +679,24 @@ export function parseTransactionGraph(value: unknown): TransactionGraph {
     root: parseTransactionRoot(value.root),
     segments: Object.freeze(value.segments.map(parseTransactionSegment))
   })
+  const intent = graph.root.intent
   for (const segment of graph.segments) {
-    if (
-      segment.evidence?.settledAmount &&
-      segment.target.kind === 'onchain' &&
-      graph.root.intent?.shield?.operation !== 'withdraw'
-    ) {
-      throw new Error('Onchain settled amount requires a reviewed Confidential withdrawal')
+    const settledAmount = segment.evidence?.settledAmount
+    if (!settledAmount) continue
+    if (segment.target.kind === 'onchain' && intent?.shield?.operation !== 'withdraw') {
+      const chainId = segment.target.chainId
+      const isReviewedNativeZecSwap =
+        graph.root.kind === 'swap' &&
+        intent?.shield?.operation === 'swap' &&
+        intent.shield.destinationDomain === 'public' &&
+        intent.recipient?.chainId === chainId &&
+        (chainId === ZCASH_CHAIN_IDS.mainnet || chainId === ZCASH_CHAIN_IDS.testnet) &&
+        settledAmount.assetId === `${chainId}/slip44:133`
+      if (!isReviewedNativeZecSwap) {
+        throw new Error('Onchain settled amount requires a reviewed Confidential exit')
+      }
     }
-    if (
-      segment.evidence?.settledAmount &&
-      segment.evidence.settledAmount.assetId !== graph.root.intent?.counterAmount?.assetId
-    ) {
+    if (settledAmount.assetId !== intent?.counterAmount?.assetId) {
       throw new Error('Settled amount asset does not match reviewed destination')
     }
   }

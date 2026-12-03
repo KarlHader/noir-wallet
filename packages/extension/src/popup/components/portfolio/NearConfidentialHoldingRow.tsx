@@ -3,18 +3,19 @@ import { formatSymbol } from '@/lib/format'
 import {
   getNearConfidentialIconChain,
   type NearConfidentialHolding
-} from '@/popup/services/near-confidential-holdings'
+} from '@/core/portfolio/near-confidential-holdings'
 import type { PortfolioChainView } from '@/core/portfolio'
 import { resolveChainIconAlias } from '@/lib/chain-icon'
 import { TokenIcon } from '@/popup/components/tokens/TokenIcon'
 import { Skeleton } from '@/popup/components/ui/skeleton'
+import { PortfolioUnitPrice } from './PortfolioUnitPrice'
 
 export function NearConfidentialHoldingRow({
   entry,
   balancesHidden,
   chain,
   iconChain,
-  showProvider = false,
+  showMarketPrice = false,
   showQuantitySymbol = true,
   pricesLoading = false,
   onClick
@@ -23,7 +24,7 @@ export function NearConfidentialHoldingRow({
   readonly balancesHidden: boolean
   readonly chain?: PortfolioChainView['chain']
   readonly iconChain?: string
-  readonly showProvider?: boolean
+  readonly showMarketPrice?: boolean
   readonly showQuantitySymbol?: boolean
   readonly pricesLoading?: boolean
   readonly onClick?: () => void
@@ -45,23 +46,28 @@ export function NearConfidentialHoldingRow({
         size={36}
         className="shrink-0"
       />
-      <span className="min-w-0 flex-1 text-left">
+      <div className="min-w-0 flex-1 text-left">
         <span className="block truncate text-base font-medium" title={symbol}>
           {symbol}
         </span>
-        <span
-          className="block truncate text-xs text-muted"
-          title={
-            entry.identityLabel ? asset.protocolAssetId : asset.symbol ? undefined : asset.tokenId
-          }
-        >
-          {asset.symbol
-            ? showProvider
-              ? `${price} · NEAR Confidential`
-              : (entry.identityLabel ?? price)
-            : asset.tokenId}
-        </span>
-      </span>
+        <div title={entry.identityLabel ? asset.protocolAssetId : undefined}>
+          {showMarketPrice && asset.symbol ? (
+            <PortfolioUnitPrice
+              price={entry.priceUsd}
+              percent24h={entry.marketChange?.percent24h}
+              changeFreshness={entry.marketChange?.freshness}
+              loading={pricesLoading}
+            />
+          ) : (
+            <span
+              className="block truncate text-xs text-muted"
+              title={asset.symbol ? undefined : asset.tokenId}
+            >
+              {asset.symbol ? (entry.identityLabel ?? price) : asset.tokenId}
+            </span>
+          )}
+        </div>
+      </div>
       <span className="min-w-0 max-w-[45%] text-right">
         {!balancesHidden && entry.amount !== null && entry.fiat === null && pricesLoading ? (
           <Skeleton className="ml-auto h-4 w-16" />

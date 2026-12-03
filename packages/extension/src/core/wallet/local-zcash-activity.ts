@@ -20,6 +20,8 @@ type TerminalStatus = 'success' | 'failed'
 
 export type LocalZcashActivityWrite =
   | { kind: 'add'; transaction: Transaction }
+  | { kind: 'begin-background-send'; id: string }
+  | { kind: 'discard-unsubmitted-send'; id: string }
   | {
       kind: 'update'
       id: string
@@ -61,6 +63,15 @@ function updateRows(
   return next.every((transaction, index) => transaction === current[index]) ? current : next
 }
 
+function isUnsubmittedSendPlaceholder(transaction: Transaction): boolean {
+  return (
+    transaction.status === 'pending' &&
+    !transaction.txHash &&
+    !transaction.chainHashes?.length &&
+    !transaction.destinationTxHash
+  )
+}
+
 export function applyLocalZcashActivityWrite(
   current: Transaction[],
   write: LocalZcashActivityWrite
@@ -83,11 +94,34 @@ export function applyLocalZcashActivityWrite(
       }
       next = [...current, write.transaction]
       break
+    case 'begin-background-send':
+      return {
+        transactions: updateRows(current, transaction =>
+          transaction.id === write.id &&
+          isUnsubmittedSendPlaceholder(transaction) &&
+          !transaction.backgroundSendStarted
+            ? { ...transaction, backgroundSendStarted: true }
+            : transaction
+        )
+      }
+    case 'discard-unsubmitted-send': {
+      const placeholder = current.find(transaction => transaction.id === write.id)
+      return {
+        transactions:
+          placeholder?.backgroundSendStarted && isUnsubmittedSendPlaceholder(placeholder)
+            ? current.filter(transaction => transaction !== placeholder)
+            : current
+      }
+    }
     case 'update':
     case 'terminal':
       next = updateRows(current, transaction => {
         if (transaction.id !== write.id) return transaction
-        if (write.kind === 'update' && write.onlyIfUnsubmitted && transaction.txHash) {
+        if (
+          write.kind === 'update' &&
+          write.onlyIfUnsubmitted &&
+          (transaction.txHash || transaction.backgroundSendStarted)
+        ) {
           return transaction
         }
         const { id: _id, network: _network, txHash, ...updates } = write.updates

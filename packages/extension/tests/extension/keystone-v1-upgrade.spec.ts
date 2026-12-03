@@ -354,6 +354,20 @@ for (const vendor of ['keystone', 'ledger'] as const) {
       )
       expect(unlock).toMatchObject({ success: true, credentialStatus: 'migrated' })
 
+      const retainedViewingKeyMatches = await popup.evaluate(
+        async ({ walletId, accountId, password, ufvk }) => {
+          const response = await chrome.runtime.sendMessage({
+            type: 'EXPORT_ZCASH_VIEWING_KEY',
+            walletId,
+            accountId,
+            password
+          })
+          return response?.result === ufvk
+        },
+        { walletId: WALLET_ID, accountId: ACCOUNT_ID, password: PASSWORD, ufvk: UFVK }
+      )
+      expect(retainedViewingKeyMatches).toBe(true)
+
       const migrated = await popup.evaluate(
         async ({ walletId, accountId }) => {
           const readAll = (name: string, stores: readonly string[]) =>

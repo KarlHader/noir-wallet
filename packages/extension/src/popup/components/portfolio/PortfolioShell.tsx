@@ -63,26 +63,13 @@ interface PortfolioShellProps {
   ) => ((trigger: HTMLButtonElement) => void) | undefined
 }
 
-function StatePanel({
-  icon,
-  title,
-  description,
-  tone = 'empty'
-}: {
-  readonly icon: string
-  readonly title: string
-  readonly description?: string
-  readonly tone?: 'empty' | 'error'
-}) {
+function StatePanel({ icon, title }: { readonly icon: string; readonly title: string }) {
   return (
     <div className="flex min-h-40 flex-1 flex-col items-center justify-center px-6 py-8 text-center">
       <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-foreground/5">
         <Icon icon={icon} width={24} height={24} className="text-muted" />
       </div>
-      <p className={cn('text-sm font-medium', tone === 'empty' && 'text-muted')}>{title}</p>
-      {description && (
-        <p className="mt-1 max-w-[260px] text-xs leading-5 text-muted">{description}</p>
-      )}
+      <p className="text-sm font-medium text-muted">{title}</p>
     </div>
   )
 }
@@ -410,17 +397,11 @@ export function PortfolioShell({
 
       <div className="min-h-0 flex-1 pb-4">
         {listHeader}
-        {model.status === 'loading' && visibleConfidential.length === 0 ? (
+        {(model.status === 'loading' || model.status === 'error') &&
+        primaryAssetGroups.length === 0 &&
+        lowValueAssetGroups.length === 0 &&
+        visibleConfidential.length === 0 ? (
           <LoadingPanel />
-        ) : model.status === 'error' &&
-          unavailableChains.length === 0 &&
-          visibleConfidential.length === 0 ? (
-          <StatePanel
-            icon="lucide:wifi-off"
-            title="Unable to load portfolio"
-            description="Noir Wallet is reconnecting automatically."
-            tone="error"
-          />
         ) : model.status === 'empty' && visibleConfidential.length === 0 ? (
           <StatePanel
             icon="lucide:layers"
@@ -469,7 +450,7 @@ export function PortfolioShell({
                 key={entry.asset.tokenId}
                 entry={entry}
                 chain={chain?.chain}
-                showProvider={domain !== 'all'}
+                showMarketPrice
                 balancesHidden={balancesHidden}
                 pricesLoading={pricesLoading}
                 onClick={() => onSelectConfidentialAsset?.(entry.asset.tokenId)}
@@ -625,7 +606,7 @@ export function PortfolioShell({
                           key={entry.asset.tokenId}
                           entry={entry}
                           chain={chain.chain}
-                          showProvider={domain !== 'all'}
+                          showMarketPrice
                           balancesHidden={balancesHidden}
                           pricesLoading={pricesLoading}
                           onClick={() => onSelectConfidentialAsset?.(entry.asset.tokenId)}
@@ -642,7 +623,7 @@ export function PortfolioShell({
                 <NearConfidentialHoldingRow
                   key={entry.asset.tokenId}
                   entry={entry}
-                  showProvider={domain !== 'all'}
+                  showMarketPrice
                   balancesHidden={balancesHidden}
                   pricesLoading={pricesLoading}
                   onClick={() => onSelectConfidentialAsset?.(entry.asset.tokenId)}

@@ -1,4 +1,5 @@
 import { parseZcashAddress } from '@/core/address-book/address-book'
+import { normalizeZcashTransparentRecipient } from '@/core/zcash/address'
 import type {
   AssetRef,
   ChainRef,
@@ -26,7 +27,6 @@ import {
 const RAW_AMOUNT_PATTERN = /^(0|[1-9][0-9]{0,77})$/
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/
 const MAXIMUM_STRING_LENGTH = 512
-export const RHEA_SWAP_TOKEN_CATALOG_TTL_MS = 60 * 60 * 1_000
 
 export interface PrivateSwapAccountRoute {
   readonly walletId: string
@@ -123,22 +123,12 @@ export function assertPrivateQuoteRoute(
       request.fromChain === 'zcash'
         ? account.networks.find(network => network.chainId === getZcashChainId('mainnet'))
         : null
-    let validZcashRecipient = false
-    if (zcashSource) {
-      try {
-        validZcashRecipient = parseZcashAddress(
-          request.recipient ?? '',
-          'mainnet'
-        ).scheme.startsWith('zcash-transparent-')
-      } catch {
-        /* Reject malformed recipients. */
-      }
-    }
     if (
       request.fromChain !== request.toChain ||
       request.tokenIn.address.toLowerCase() !== request.tokenOut.address.toLowerCase() ||
       (request.fromChain === 'zcash'
-        ? !validZcashRecipient ||
+        ? !request.recipient ||
+          normalizeZcashTransparentRecipient(request.recipient, 'mainnet') !== request.recipient ||
           !zcashSource?.addresses?.some(
             address => address.value === request.sender && /^t[13]/.test(address.value)
           )
@@ -521,6 +511,11 @@ export interface RheaSwapToken extends SwapToken {
   readonly isDisplaySeed?: true
 }
 
+export interface RheaSwapCatalogResult {
+  readonly tokens: readonly RheaSwapToken[]
+  readonly failedChainIds: readonly number[]
+}
+
 export function normalizeRheaSwapEvmTokenAssetId(
   assetId: string,
   chain: ChainRef,
@@ -557,6 +552,7 @@ export interface RheaSwapQuoteView {
   readonly estimatedOut: string
   readonly minAmountOut: string
   readonly router: string
+  readonly routerName?: string
   readonly alternatives?: readonly RheaSwapRouteView[]
   readonly receivedAt: number
   readonly expiresAt: number | null
@@ -565,8 +561,14 @@ export interface RheaSwapQuoteView {
 export interface RheaSwapRouteView {
   readonly index: number
   readonly router: string
+  readonly routerName?: string
   readonly estimatedOut: string
   readonly minAmountOut: string
+}
+
+export function readRheaSwapRouterName(value: unknown): string | undefined {
+  const name = typeof value === 'string' ? value.trim() : ''
+  return name && name.length <= 128 && !CONTROL_CHARACTERS.test(name) ? name : undefined
 }
 
 export interface RheaSwapExecutionView {

@@ -20,38 +20,6 @@ import {
 const extensionId = 'abcdefghijklmnopabcdefghijklmnop'
 
 test.describe('Runtime message security', () => {
-  test('accepts scoped read-only EVM token balance requests only from extension pages', () => {
-    const message = {
-      type: 'GET_EVM_TOKEN_BALANCE',
-      chainId: 'eip155:42161',
-      token: '0x2222222222222222222222222222222222222222',
-      walletId: 'wallet-1',
-      accountId: 'account-1',
-      executionMode: 'main'
-    }
-    expect(parseTrustedExtensionRuntimeMessage(message)).toEqual(message)
-    expect(
-      isTrustedRuntimeMessageSender(
-        message.type,
-        { id: extensionId, url: `chrome-extension://${extensionId}/index.html` },
-        extensionId
-      )
-    ).toBe(true)
-    expect(() => parseTrustedExtensionRuntimeMessage({ ...message, token: 'invalid' })).toThrow()
-    expect(() =>
-      parseTrustedExtensionRuntimeMessage({ ...message, chainId: 'eip155:01' })
-    ).toThrow()
-    expect(() =>
-      parseTrustedExtensionRuntimeMessage({ ...message, walletId: 'x'.repeat(257) })
-    ).toThrow()
-    expect(() =>
-      parseTrustedExtensionRuntimeMessage({ ...message, executionMode: 'all' })
-    ).toThrow()
-    expect(() =>
-      parseTrustedExtensionRuntimeMessage({ ...message, address: message.token })
-    ).toThrow()
-  })
-
   test('limits account network changes to extension pages and valid family selections', () => {
     const message = {
       type: 'SET_ACCOUNT_NETWORK_SELECTION',
@@ -482,19 +450,19 @@ test.describe('Runtime message security', () => {
     expect(isTrustedRuntimeMessageSender('GET_PORTFOLIO', popupSender, extensionId)).toBe(true)
     expect(isTrustedRuntimeMessageSender('GET_ACTIVITY', popupSender, extensionId)).toBe(true)
     const shieldRefresh = {
-      type: 'REFRESH_CONFIDENTIAL_BALANCES',
-      scope: { network: 'mainnet', keyDomainId: 'wallet:1', accountId: 'account:1' },
+      type: 'GET_PORTFOLIO',
+      action: 'refresh',
+      channel: 'confidential',
+      expectedWalletId: 'wallet:1',
+      expectedAccountId: 'account:1',
       authorize: true
     }
     expect(parseTrustedExtensionRuntimeMessage(shieldRefresh)).toEqual(shieldRefresh)
-    expect(
-      parseTrustedExtensionRuntimeMessage({ ...shieldRefresh, notifyPortfolio: false })
-    ).toEqual({ ...shieldRefresh, notifyPortfolio: false })
     expect(() =>
-      parseTrustedExtensionRuntimeMessage({ ...shieldRefresh, authorize: 'true' })
+      parseTrustedExtensionRuntimeMessage({ ...shieldRefresh, notifyPortfolio: false })
     ).toThrow()
     expect(() =>
-      parseTrustedExtensionRuntimeMessage({ ...shieldRefresh, notifyPortfolio: 'false' })
+      parseTrustedExtensionRuntimeMessage({ ...shieldRefresh, authorize: 'true' })
     ).toThrow()
     expect(isTrustedRuntimeMessageSender(shieldRefresh.type, popupSender, extensionId)).toBe(true)
     expect(
@@ -1508,13 +1476,16 @@ test.describe('Runtime message security', () => {
         chainIds: ['eip155:1', 'eip155:1']
       })
     ).toThrow(/schema/i)
-    expect(
-      parseTrustedExtensionRuntimeMessage({
-        type: 'PORTFOLIO_UPDATED',
-        walletId: 'wallet-1',
-        accountId: 'account-1'
-      })
-    ).toEqual({ type: 'PORTFOLIO_UPDATED', walletId: 'wallet-1', accountId: 'account-1' })
+    const portfolioUpdate = {
+      type: 'PORTFOLIO_UPDATED',
+      walletId: 'wallet-1',
+      accountId: 'account-1',
+      network: 'mainnet',
+      channel: 'bitcoin',
+      epoch: 1000,
+      revision: 1
+    }
+    expect(parseTrustedExtensionRuntimeMessage(portfolioUpdate)).toEqual(portfolioUpdate)
     expect(() =>
       parseTrustedExtensionRuntimeMessage({
         type: 'PORTFOLIO_UPDATED',

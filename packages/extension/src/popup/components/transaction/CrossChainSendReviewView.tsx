@@ -52,7 +52,7 @@ export function CrossChainSendReviewView({
   readonly sourceDomain?: 'public' | 'private'
   readonly review: Pick<
     RheaSwapReviewView,
-    'amountIn' | 'estimatedOut' | 'recipient' | 'router' | 'appFeeBps'
+    'amountIn' | 'estimatedOut' | 'recipient' | 'router' | 'routerName' | 'appFeeBps'
   >
   readonly routeCost: string | null
   readonly sourceNetworkFee: { readonly amount: string; readonly symbol: string } | null
@@ -219,7 +219,10 @@ export function CrossChainSendReviewView({
               }
             ]
           : []),
-        { label: 'Provider', content: <RouteProviderLabel router={review.router} /> }
+        {
+          label: 'Provider',
+          content: <RouteProviderLabel router={review.router} routerName={review.routerName} />
+        }
       ]}
       quoteChanges={reviewedQuoteReady ? quoteChanges : undefined}
       error={

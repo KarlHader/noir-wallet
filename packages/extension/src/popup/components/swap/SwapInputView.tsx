@@ -34,6 +34,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 export function SwapProviderCard({
   slippage,
   providerName,
+  routerName,
   outputAmount,
   outputSymbol,
   isBestPrice = false,
@@ -42,6 +43,7 @@ export function SwapProviderCard({
 }: {
   readonly slippage: number
   readonly providerName: string
+  readonly routerName?: string
   readonly outputAmount: string
   readonly outputSymbol: string
   readonly isBestPrice?: boolean
@@ -60,7 +62,12 @@ export function SwapProviderCard({
       </div>
       <div className="mt-1.5 rounded-md bg-white/5 px-2.5 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <RouteProviderLabel router={providerName} size={24} className="font-medium" />
+          <RouteProviderLabel
+            router={providerName}
+            routerName={routerName}
+            size={24}
+            className="font-medium"
+          />
           {isBestPrice && (
             <span className="shrink-0 rounded bg-success/15 px-1.5 py-0.5 text-[10px] text-success">
               Best price
@@ -99,6 +106,7 @@ interface SwapInputViewProps {
   toFiat: string
   rate: string
   providerName?: string
+  routerName?: string
   providerAlternatives?: readonly RheaSwapRouteView[]
   providerSelectedAmountRaw?: string
   showProviderCard?: boolean
@@ -589,6 +597,7 @@ export function SwapInputView({
   toFiat,
   rate,
   providerName,
+  routerName,
   providerAlternatives = [],
   providerSelectedAmountRaw,
   showProviderCard = false,
@@ -800,6 +809,7 @@ export function SwapInputView({
           <SwapProviderCard
             slippage={slippage}
             providerName={providerName}
+            routerName={routerName}
             outputAmount={estimatedOut}
             outputSymbol={tokenOut.symbol}
             isBestPrice={providerIsBestPrice}
@@ -871,7 +881,7 @@ export function SwapInputView({
             {providerName && !showProviderCard && (
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <span className="text-muted">Provider</span>
-                <RouteProviderLabel router={providerName} />
+                <RouteProviderLabel router={providerName} routerName={routerName} />
               </div>
             )}
             <div className="flex min-w-0 items-center justify-between gap-2">
@@ -1040,6 +1050,7 @@ export function SwapInputView({
                 <div className="flex min-w-0 items-center gap-2">
                   <RouteProviderLabel
                     router={providerName}
+                    routerName={routerName}
                     size={28}
                     className="text-sm font-medium"
                   />
@@ -1071,6 +1082,7 @@ export function SwapInputView({
                 <span className="flex min-w-0 items-center gap-2">
                   <RouteProviderLabel
                     router={route.router}
+                    routerName={route.routerName}
                     size={28}
                     className="text-sm font-medium"
                   />

@@ -1,9 +1,5 @@
 import type { EvmNetworkConfig } from '@/config/networks'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
-import {
-  resolveNearRuntimeNetworkConfig,
-  resolveSolanaRuntimeNetworkConfig
-} from '@/core/chains/solana-near-runtime-config'
 import type { ChainEndpointSettings } from '@/core/chains/chain-endpoint-settings'
 import {
   createAssetRegistry,
@@ -15,17 +11,7 @@ import {
   parseChainId,
   type AssetDefinitionInput
 } from '@/core/chains/registry'
-import { createConfiguredEvmRpcClient, EvmPortfolioCoordinator } from '@/infrastructure/chains/evm'
-import { resolvePreferredEvmPortfolioRpc } from '@/infrastructure/chains/evm/evm-portfolio-batch'
-import {
-  createFastNearAccountTokenClient,
-  createConfiguredNearRpcClient,
-  readNearPortfolioSource
-} from '@/infrastructure/chains/near'
-import {
-  createConfiguredSolanaRpcClient,
-  readSolanaPortfolioSource
-} from '@/infrastructure/chains/solana'
+import { EvmPortfolioCoordinator } from '@/infrastructure/chains/evm'
 import { EvmMultichainSigningClient } from '@/infrastructure/keyring/multichain/evm-signing-client'
 import { parseEvmAccountBinding } from '@/infrastructure/chains/evm/evm-account'
 import {
@@ -46,8 +32,14 @@ import {
 } from '@/infrastructure/persistence/repositories'
 import { formatLogError } from '@/lib/log-format'
 import { logger } from '@/lib/logger'
+import {
+  createEvmBalanceRpc,
+  createNearBalanceSource,
+  createSolanaBalanceSource
+} from '@/services/balance/rpc-sources'
 import { useAccountDataStore } from '@/store/account-data-store'
 import { useWalletStore } from '@/store/wallet-store'
+import { notifyBalanceChanged } from '@/store/balance/updates'
 import { createBackgroundBitcoinPortfolioCoordinator } from './bitcoin-transfer'
 import { credentialSession } from './credential-session'
 import { markWalletNeedsCatchUp } from './tx-sync'
@@ -111,9 +103,7 @@ export function createBackgroundPortfolioCoordinator(
           chainId,
           chains,
           assets,
-          rpc: createConfiguredEvmRpcClient(DEFAULT_NETWORK, evmNetwork),
-          resolvePreferredBalanceRpc: () =>
-            resolvePreferredEvmPortfolioRpc(DEFAULT_NETWORK, chainId),
+          ...createEvmBalanceRpc(DEFAULT_NETWORK, evmNetwork, chainId),
           resolvePrivateExecutionAddress: async context => {
             if (!credentialSession.hasUnlockSession()) return null
             const binding = parseEvmAccountBinding(context.chainAccount, chainId)
@@ -131,42 +121,30 @@ export function createBackgroundPortfolioCoordinator(
   const bitcoinPortfolio = chains.list().some(chain => chain.family === 'bitcoin')
     ? createBackgroundBitcoinPortfolioCoordinator()
     : undefined
-  const solanaNetwork = resolveSolanaRuntimeNetworkConfig(DEFAULT_NETWORK, endpointSettings)
-  const solanaRpc = createConfiguredSolanaRpcClient({
-    chainId: solanaNetwork.chainId,
-    rpcUrl: solanaNetwork.rpcUrl
-  })
-  const solanaPortfolio = chains.get(parseChainId(solanaNetwork.chainId).id)
+  const solanaSource = createSolanaBalanceSource(DEFAULT_NETWORK, endpointSettings)
+  const solanaPortfolio = chains.get(parseChainId(solanaSource.chainId).id)
     ? new SingleChainPortfolioCoordinator({
         canCommit: () => runtimeActive,
         storageRepository,
         cacheRepository,
         chains,
         assets,
-        chainId: solanaNetwork.chainId,
+        ...solanaSource,
         family: 'solana',
-        isNetworkEnabled,
-        readSource: input => readSolanaPortfolioSource({ ...input, rpc: solanaRpc })
+        isNetworkEnabled
       })
     : undefined
-  const nearNetwork = resolveNearRuntimeNetworkConfig(DEFAULT_NETWORK, endpointSettings)
-  const nearRpc = createConfiguredNearRpcClient({
-    chainId: nearNetwork.chainId,
-    rpcUrl: nearNetwork.rpcUrl
-  })
-  const nearTokenInventory = createFastNearAccountTokenClient({ chainId: nearNetwork.chainId })
-  const nearPortfolio = chains.get(parseChainId(nearNetwork.chainId).id)
+  const nearSource = createNearBalanceSource(DEFAULT_NETWORK, endpointSettings)
+  const nearPortfolio = chains.get(parseChainId(nearSource.chainId).id)
     ? new SingleChainPortfolioCoordinator({
         canCommit: () => runtimeActive,
         storageRepository,
         cacheRepository,
         chains,
         assets,
-        chainId: nearNetwork.chainId,
+        ...nearSource,
         family: 'near',
-        isNetworkEnabled,
-        readSource: input =>
-          readNearPortfolioSource({ ...input, rpc: nearRpc, tokenInventory: nearTokenInventory })
+        isNetworkEnabled
       })
     : undefined
 
@@ -189,13 +167,7 @@ export function createBackgroundPortfolioCoordinator(
     },
     onBackgroundBitcoinRefreshSettled: source => {
       if (!source) return
-      void chrome.runtime
-        .sendMessage({
-          type: 'PORTFOLIO_UPDATED',
-          walletId: source.chainAccount.scope.keyDomainId,
-          accountId: source.chainAccount.scope.accountId
-        })
-        .catch(() => {})
+      void notifyBalanceChanged(source.chainAccount.scope, 'bitcoin')
     },
     readZcashState: scope => {
       const wallet = useWalletStore.getState()
@@ -314,13 +286,7 @@ export function createBackgroundPortfolioCoordinator(
       )
     },
     onUpdated: model => {
-      void chrome.runtime
-        .sendMessage({
-          type: 'PORTFOLIO_UPDATED',
-          walletId: model.scope.keyDomainId,
-          accountId: model.scope.accountId
-        })
-        .catch(() => {})
+      void notifyBalanceChanged(model.scope)
     },
     onDispose: () => {
       runtimeActive = false

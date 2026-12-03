@@ -74,6 +74,7 @@ test.describe('Error classification', () => {
       )
     ).toEqual({
       userMessage: 'Insufficient balance for this transaction.',
+      balanceAsset: 'source',
       technicalMessage:
         'Failed to propose transfer. Possibly insufficient permitted funds: InsufficientFunds { available: Zatoshis(0), required: Zatoshis(110000) }',
       retryable: false

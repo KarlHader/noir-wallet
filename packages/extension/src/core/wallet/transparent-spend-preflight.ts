@@ -17,6 +17,12 @@ export function usesPendingTransparentFunds(amount: string, balance: ZcashBalanc
   )
 }
 
+export function assertTransparentFundsSpendable(amount: string, balance: ZcashBalance): void {
+  if (usesPendingTransparentFunds(amount, balance)) {
+    throw new Error(TRANSPARENT_FUNDS_NOT_READY_MESSAGE)
+  }
+}
+
 /** Refresh transparent UTXOs at the current chain tip before selecting inputs. */
 export async function prepareTransparentSpend(
   core: TransparentSpendCore,
@@ -26,9 +32,7 @@ export async function prepareTransparentSpend(
   await core.syncSessionSetup()
   const balance = await core.getBalance(accountIndex)
 
-  if (amount && usesPendingTransparentFunds(amount, balance)) {
-    throw new Error(TRANSPARENT_FUNDS_NOT_READY_MESSAGE)
-  }
+  if (amount) assertTransparentFundsSpendable(amount, balance)
 
   return balance
 }

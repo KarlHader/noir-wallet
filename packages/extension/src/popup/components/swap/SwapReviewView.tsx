@@ -56,6 +56,7 @@ interface SwapReviewViewProps {
   quoteExpired?: boolean
   quoteRefreshing?: boolean
   provider?: string
+  routerName?: string
   sendMethod?: string
   sourceAccount?: SwapReviewAccount
   destinationAccount?: SwapReviewAccount
@@ -63,7 +64,7 @@ interface SwapReviewViewProps {
   onCancel?: () => void
   onConfirm: () => void
   minAmountOut: string
-  priceImpact: number
+  priceImpact: number | undefined
   arrivalEstimate?: string
   isLoading?: boolean
   submitting?: boolean
@@ -129,6 +130,7 @@ export function SwapReviewView({
   quoteExpired,
   quoteRefreshing,
   provider,
+  routerName,
   sendMethod,
   sourceAccount,
   destinationAccount,
@@ -319,7 +321,7 @@ export function SwapReviewView({
           )}
           {provider && (
             <DetailItem label="Provider">
-              <RouteProviderLabel router={provider} />
+              <RouteProviderLabel router={provider} routerName={routerName} />
             </DetailItem>
           )}
           {onRefreshQuote && (
@@ -386,8 +388,8 @@ export function SwapReviewView({
                 />
               </DetailItem>
               <DetailItem label="Price impact">
-                <span className={priceImpact > 5 ? 'text-danger' : undefined}>
-                  {formatPercentage(priceImpact)}
+                <span className={(priceImpact ?? 0) > 5 ? 'text-danger' : undefined}>
+                  {priceImpact === undefined ? '—' : formatPercentage(priceImpact)}
                 </span>
               </DetailItem>
               <DetailItem label="Slippage tolerance">

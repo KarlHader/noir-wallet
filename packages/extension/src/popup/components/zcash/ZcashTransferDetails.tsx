@@ -1,5 +1,8 @@
 import { QuoteReviewChanges } from '@/popup/components/transaction/QuoteReviewChanges'
-import { TransactionNotice } from '@/popup/components/transaction/TransactionNotice'
+import {
+  TransactionNotice,
+  type TransactionNoticeContent
+} from '@/popup/components/transaction/TransactionNotice'
 import { ZcashSyncProgress } from '@/popup/components/zcash/ZcashSyncProgress'
 import { SendRouteInfoCard } from '@/popup/components/transaction/SendInputCards'
 import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
@@ -20,71 +23,58 @@ import type { ZcashTransferState } from '@/popup/hooks/useZcashTransfer'
 
 export function ZcashTransferRoute({
   route,
-  showNotice = true
+  networkFeeNotice
 }: {
   readonly route: ZcashTransferState['route']
-  readonly showNotice?: boolean
+  readonly networkFeeNotice?: TransactionNoticeContent | null
 }) {
-  const notice = showNotice ? (route.maximumError ?? route.error) : null
   return (
-    <>
-      <div className="order-5">
-        <SendRouteInfoCard
-          provider={
-            <span className="inline-flex items-center gap-1.5">
-              <img
-                src={route.confidential ? nearLogo : zcashShieldLogo}
-                alt=""
-                className="size-5 rounded"
-              />
-              {route.confidential ? 'NEAR Confidential Intents' : 'Zcash'}
-            </span>
-          }
-          networkFee={
-            route.feeControl ? (
-              <NetworkFeeTierPicker
-                chainFamily="zcash"
-                {...route.feeControl}
-                allowFallback={route.allowFeeFallback}
-                hideLabel
-              />
-            ) : undefined
-          }
-          fee={
-            route.appFee ? (
-              <QuoteFeeAmount
-                {...route.appFee}
-                decimals={ZEC_DECIMALS}
-                symbol="ZEC"
-                fallbackAmount={route.routeCost}
-              />
-            ) : route.confidential && !route.feeControl ? (
-              <AmountDisplay value={route.routeCost} symbol="ZEC" profile="fee" />
-            ) : undefined
-          }
-          time={route.time}
-          estimatedReceive={route.estimatedReceive}
-        />
-      </div>
-      {notice && <TransactionNotice className="order-6" {...notice} />}
-    </>
+    <SendRouteInfoCard
+      provider={
+        <span className="inline-flex items-center gap-1.5">
+          <img
+            src={route.confidential ? nearLogo : zcashShieldLogo}
+            alt=""
+            className="size-5 rounded"
+          />
+          {route.confidential ? 'NEAR Confidential Intents' : 'Zcash'}
+        </span>
+      }
+      networkFee={
+        route.feeControl ? (
+          <NetworkFeeTierPicker
+            chainFamily="zcash"
+            {...route.feeControl}
+            allowFallback={route.allowFeeFallback}
+            hideLabel
+          />
+        ) : undefined
+      }
+      networkFeeNotice={networkFeeNotice}
+      fee={
+        route.appFee ? (
+          <QuoteFeeAmount
+            {...route.appFee}
+            decimals={ZEC_DECIMALS}
+            symbol="ZEC"
+            fallbackAmount={route.routeCost}
+          />
+        ) : route.confidential && !route.feeControl ? (
+          <AmountDisplay value={route.routeCost} symbol="ZEC" profile="fee" />
+        ) : undefined
+      }
+      time={route.time}
+      estimatedReceive={route.estimatedReceive}
+    />
   )
 }
 
 export function ZcashTransferSyncStatus({
-  sync
+  progress
 }: {
-  readonly sync: Pick<ZcashTransferState['sync'], 'progress' | 'loading'>
+  readonly progress: ZcashTransferState['sync']['progress']
 }) {
-  if (sync.progress)
-    return <ZcashSyncProgress className="mb-2 w-fit" showLabel {...sync.progress} />
-  if (sync.loading)
-    return (
-      <p role="status" className="mb-2 text-xs text-muted">
-        Checking sync status
-      </p>
-    )
-  return null
+  return progress ? <ZcashSyncProgress className="mb-2 w-fit" showLabel {...progress} /> : null
 }
 
 export function ZcashTransferReview({ transfer }: { readonly transfer: ZcashTransferState }) {
@@ -97,7 +87,6 @@ export function ZcashTransferReview({ transfer }: { readonly transfer: ZcashTran
       open={review.open}
       title={title}
       description="Review the amount, destination, and fee."
-      fullHeight={review.submitting}
       onOpenChange={review.onOpenChange}
     >
       <TransactionReviewView
@@ -195,12 +184,11 @@ export function ZcashTransferReview({ transfer }: { readonly transfer: ZcashTran
             />
           )
         }
-        error={review.error && <TransactionNotice className="mt-3" {...review.error} />}
+        actionNotice={review.error && <TransactionNotice className="mb-2" {...review.error} />}
         confirmLabel={review.confirmLabel}
         confirmTone={review.confirmTone}
         preparing={review.preparing}
         confirming={review.confirming}
-        submitting={review.submitting}
         confirmDisabled={review.confirmDisabled}
         cancelDisabled={review.cancelDisabled}
         onCancel={review.onCancel}

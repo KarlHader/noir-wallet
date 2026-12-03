@@ -88,7 +88,12 @@ async function restartAssetRuntime(settings) {
   const previousOrigin = globalThis.__EVM_HISTORY_API_ORIGIN__
   globalThis.__EVM_HISTORY_API_ORIGIN__ = ''
   try {
-    return await createBackgroundUserEvmAssetRuntime(resolveEvmNetworkCatalog('mainnet', settings))
+    const networks = resolveEvmNetworkCatalog('mainnet', settings)
+    return await createBackgroundUserEvmAssetRuntime(
+      networks,
+      networks.filter(network => network.source === 'custom'),
+      { clearUserAssetPool: async () => {}, getTokenIcon: async () => undefined }
+    )
   } finally {
     if (previousOrigin === undefined) delete globalThis.__EVM_HISTORY_API_ORIGIN__
     else globalThis.__EVM_HISTORY_API_ORIGIN__ = previousOrigin

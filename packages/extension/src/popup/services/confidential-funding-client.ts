@@ -22,11 +22,6 @@ import { evmWalletClient } from './evm-wallet-client'
 import { getEvmFeeTierPreviews, type NetworkFeePreviews } from './network-fee-presentation'
 
 type RuntimeMessenger = (message: Readonly<Record<string, unknown>>) => Promise<unknown>
-export type ConfidentialBalance = Readonly<{ tokenId: string; available: string; source: string }>
-export type ConfidentialBalanceErrorCode =
-  | 'authorization_required'
-  | 'account_unavailable'
-  | 'balance_unavailable'
 export type ExternalShieldDeposit = Omit<StoredExternalShieldDeposit, 'quote'> &
   Readonly<{ minimumInputRaw?: string; quoteAppFeeBps?: number }>
 export type { CreateExternalShieldDepositInput, ExternalShieldDepositScope }
@@ -123,12 +118,6 @@ function unwrap(value: unknown): unknown {
   if (!isRecord(value)) throw new Error('Confidential funding returned an invalid response')
   if (typeof value.error === 'string') {
     const error = new Error(value.error)
-    if (
-      value.balanceErrorCode === 'authorization_required' ||
-      value.balanceErrorCode === 'account_unavailable' ||
-      value.balanceErrorCode === 'balance_unavailable'
-    )
-      Object.assign(error, { balanceErrorCode: value.balanceErrorCode })
     if (
       ['request', 'account', 'quote', 'authorization', 'storage'].includes(
         String(value.depositStage)
@@ -446,28 +435,6 @@ export function createConfidentialFundingClient(
       parsePlan(unwrap(await send({ type: 'CHECK_CONFIDENTIAL_FUNDING_SUBMISSION', planId }))),
     cancel: async (planId: string): Promise<void> => {
       unwrap(await send({ type: 'CANCEL_CONFIDENTIAL_FUNDING', planId }))
-    },
-    refreshBalances: async (
-      scope: Readonly<{ network: Network; keyDomainId: string; accountId: string }>,
-      authorize: boolean,
-      notifyPortfolio = true
-    ): Promise<readonly ConfidentialBalance[]> => {
-      const result = unwrap(
-        await send({ type: 'REFRESH_CONFIDENTIAL_BALANCES', scope, authorize, notifyPortfolio })
-      )
-      if (
-        !Array.isArray(result) ||
-        result.some(
-          row =>
-            !isRecord(row) ||
-            typeof row.tokenId !== 'string' ||
-            typeof row.available !== 'string' ||
-            !/^\d+$/.test(row.available) ||
-            typeof row.source !== 'string'
-        )
-      )
-        throw new Error('Shield balances are unavailable')
-      return Object.freeze(result as ConfidentialBalance[])
     }
   })
 }

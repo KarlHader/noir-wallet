@@ -34,7 +34,10 @@ import {
 import { parseEvmAccountBinding } from '@/infrastructure/chains/evm'
 import { listEvmHistoryCacheByScope } from '@/infrastructure/chains/evm/evm-activity-history-cache'
 import { BASE_ACROSS_CHAIN_ID } from '@/infrastructure/chains/evm/evm-base-across-receipts'
-import { filterTrackedEvmTokenActivity } from '@/infrastructure/chains/evm/evm-indexed-activity'
+import {
+  filterTrackedEvmTokenActivity,
+  hasObservedEvmReceipt
+} from '@/infrastructure/chains/evm/evm-indexed-activity'
 import { EvmMultichainSigningClient } from '@/infrastructure/keyring/multichain/evm-signing-client'
 import type { StorageV2ReadRepository } from '@/ports/repositories'
 import {
@@ -42,6 +45,7 @@ import {
   IndexedDbTransactionRepository
 } from '@/infrastructure/persistence/repositories'
 import { loadTransactions } from '@/lib/indexed-db'
+import { waitForDelayOrAbort } from '@/lib/async-utils'
 import { formatLogError } from '@/lib/log-format'
 import { logger } from '@/lib/logger'
 import { ACTIVITY_HISTORY_CACHE_ITEM_LIMIT, ActivityHistoryCache } from './activity-history-cache'
@@ -139,12 +143,12 @@ async function resolveEvmExecutionAddresses(
   storageRepository: ActivityStorageRepository,
   signer: EvmMultichainSigningClient,
   scope: ActivityScope,
-  includePrivate = true
+  needsPrivate: (main: string) => boolean
 ): Promise<EvmExecutionAddresses | null> {
   const account = await resolveEvmMainAddress(storageRepository, scope)
   if (!account) return null
   const privateAddress = await resolveOptionalEvmPrivateHistoryAddress({
-    includePrivate,
+    includePrivate: needsPrivate(account.main),
     privateAvailable: account.privateAvailable,
     hasUnlockSession: () => credentialSession.hasUnlockSession(),
     deriveAddress: async () =>
@@ -235,8 +239,10 @@ function solanaSignature(item: ActivityItem): string | null {
 export function createBackgroundActivityCoordinator(
   bitcoinCustomRpcUrl?: string,
   endpointSettings?: ChainEndpointSettings,
-  onHistoryRead?: (scope: ActivityScope, chainId: string, mode?: 'main' | 'private') => void
-): ActivityCoordinator {
+  onHistoryRead?: (scope: ActivityScope, chainId: string, mode?: 'main' | 'private') => void,
+  discoverZcashReceipts?: (scope: ActivityScope) => Promise<void>,
+  onSwapReceiptObserved?: () => void
+) {
   const storageRepository = new IndexedDbStorageV2Repository()
   const peaSigner = new EvmMultichainSigningClient({ credentials: credentialSession })
   const historyCache = new ActivityHistoryCache(DEFAULT_NETWORK)
@@ -261,6 +267,53 @@ export function createBackgroundActivityCoordinator(
     evmHistorySources.flatMap(source => source.trackedErc20AssetIds)
   )
   const bitcoinDiscovery = bitcoinHistory ? new IndexedDbBitcoinDiscoveryRepository() : undefined
+
+  const receiptRefreshes = new Map<string, Promise<void>>()
+  function refreshSwapReceipt(
+    scope: ActivityScope,
+    chainId: string,
+    recipient: string,
+    hash: string
+  ) {
+    const entry = evmHistorySources.find(candidate => candidate.chainId === chainId)
+    if (!entry || !/^0x[0-9a-f]{40}$/i.test(recipient) || !/^0x[0-9a-f]{64}$/i.test(hash)) {
+      return Promise.resolve()
+    }
+    const address = recipient.toLowerCase()
+    const receiptTransactionHash = hash.toLowerCase()
+    const key = JSON.stringify([
+      scope.keyDomainId,
+      scope.accountId,
+      chainId,
+      address,
+      receiptTransactionHash
+    ])
+    const pending = receiptRefreshes.get(key)
+    if (pending) return pending
+
+    const refresh = (async () => {
+      for (const delay of [0, 5_000, 15_000, 30_000]) {
+        if (delay) await waitForDelayOrAbort(delay)
+        const owned = await resolveEvmExecutionAddresses(
+          storageRepository,
+          peaSigner,
+          scope,
+          main => address !== main
+        )
+        if (!owned || (address !== owned.main && address !== owned.privateAddress)) return
+        const items = await entry.source
+          .readAddressActivity({ scope, address, receiptTransactionHash })
+          .catch(() => [])
+        if (hasObservedEvmReceipt(items, receiptTransactionHash)) {
+          onHistoryRead?.(scope, chainId, address === owned.main ? 'main' : 'private')
+          onSwapReceiptObserved?.()
+          return
+        }
+      }
+    })().finally(() => receiptRefreshes.delete(key))
+    receiptRefreshes.set(key, refresh)
+    return refresh
+  }
 
   const loadBitcoinItems = async (
     scope: ActivityScope,
@@ -327,7 +380,7 @@ export function createBackgroundActivityCoordinator(
       storageRepository,
       peaSigner,
       scope,
-      accountMode !== 'main'
+      () => accountMode !== 'main'
     )
     if (!addresses) {
       if (historyPageCount > 1) throw new Error('EVM history address is unavailable')
@@ -880,22 +933,21 @@ export function createBackgroundActivityCoordinator(
     )
   }
 
-  return new ActivityCoordinator({
+  const coordinator = new ActivityCoordinator({
     storageRepository,
     transactionRepository: new IndexedDbTransactionRepository(),
-    loadZcashTransactions: (scope, options) => {
+    loadZcashTransactions: async (scope, options) => {
       const network = DEFAULT_NETWORK
-      const readCached = () =>
-        loadTransactions(buildAccountKey(network, scope.keyDomainId, scope.accountId))
       if (
         options.includeSupplemental !== false &&
         (!options.chainIds || options.chainIds.includes(getZcashChainId(network)))
       ) {
-        return refreshZcashReceiveConfirmations(network, scope.keyDomainId, scope.accountId).catch(
-          readCached
-        )
+        await Promise.allSettled([
+          discoverZcashReceipts?.(scope),
+          refreshZcashReceiveConfirmations(network, scope.keyDomainId, scope.accountId)
+        ])
       }
-      return readCached()
+      return loadTransactions(buildAccountKey(network, scope.keyDomainId, scope.accountId))
     },
     loadSupplementalItems,
     loadCachedSupplementalItems,
@@ -934,4 +986,5 @@ export function createBackgroundActivityCoordinator(
       : {}),
     filterLocalGraphs
   })
+  return Object.assign(coordinator, { refreshSwapReceipt })
 }

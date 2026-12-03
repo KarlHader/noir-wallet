@@ -1,28 +1,17 @@
-import { useEffect, useState } from 'react'
-import { Icon } from '@iconify/react'
+import { useEffect, type ComponentProps } from 'react'
 import type { PortfolioReadModel } from '@/core/portfolio'
 import { supportsEvmPrivateExecution } from '@/core/chains/evm'
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
 import type { AccountNetworksView } from '@/popup/services/account-networks-client'
 import { PortfolioShell } from './PortfolioShell'
 import { resolvePortfolioChainSelection } from '@/popup/services/portfolio-presentation'
-import { withNearConfidentialZecChain } from '@/popup/services/near-confidential-holdings'
+import { isPortfolioModelForScope, needsPortfolioBalanceRecovery } from '@/core/portfolio/recovery'
+import { withNearConfidentialZecChain } from '@/core/portfolio/near-confidential-holdings'
 import type { AssetPriceReadModel } from '@/core/prices'
 import { ListSkeleton } from '../ui/skeleton'
 import { useSettingsStore } from '@/store/settings-store'
 import { useWalletStore } from '@/store/wallet-store'
-import {
-  getPortfolioRecoveryDelayMs,
-  hasPortfolioBalanceRefreshIssue
-} from '@/popup/services/portfolio-recovery'
-import {
-  hasRetryablePortfolioPriceGap,
-  summarizePortfolioFiat
-} from '@/popup/services/portfolio-prices'
-import {
-  isPortfolioModelForScope,
-  shouldRefreshPortfolioFromNetwork
-} from '@/popup/services/portfolio-cache'
+import { needsPortfolioPriceRecovery } from '@/core/portfolio/portfolio-fiat'
 import { projectPortfolioForDomain, type AssetDomain } from '@/popup/services/asset-domains'
 
 const FAST_TRANSACTION_RECHECK_INTERVAL_MS = 5_000
@@ -35,36 +24,14 @@ export interface MultichainPortfolioPanelProps {
   model: PortfolioReadModel | null
   activeAccount?: AccountNetworksView | null
   status: 'loading' | 'ready' | 'error'
-  accountLoading: boolean
   prices: AssetPriceReadModel | null
   priceStatus?: 'loading' | 'ready' | 'error'
   balancesHidden?: boolean
   onRefresh: (forceDiscovery?: boolean) => Promise<void>
-  onRetryPrices?: () => Promise<void>
   onSelectAsset?: (assetId: string) => void
   onSelectConfidentialAsset?: (tokenId: string) => void
   onManageTokens?: () => void
   onShieldForAsset?: ComponentProps<typeof PortfolioShell>['onShieldForAsset']
-}
-
-function PortfolioState({
-  icon,
-  title,
-  description
-}: {
-  icon: string
-  title: string
-  description: string
-}) {
-  return (
-    <div className="flex min-h-48 flex-col items-center justify-center px-6 py-8 text-center">
-      <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-foreground/5">
-        <Icon icon={icon} width={24} height={24} className="text-muted" />
-      </div>
-      <p className="text-sm font-medium">{title}</p>
-      <p className="mt-1 max-w-[260px] text-xs leading-5 text-muted">{description}</p>
-    </div>
-  )
 }
 
 export function MultichainPortfolioPanel({
@@ -75,12 +42,10 @@ export function MultichainPortfolioPanel({
   model,
   activeAccount,
   status,
-  accountLoading,
   prices,
   priceStatus,
   balancesHidden,
   onRefresh: load,
-  onRetryPrices,
   onSelectAsset,
   onSelectConfidentialAsset,
   onManageTokens,
@@ -101,7 +66,6 @@ export function MultichainPortfolioPanel({
   const setPortfolioChainListExpanded = useSettingsStore(
     state => state.setPortfolioChainListExpanded
   )
-  const [recoveryAttempt, setRecoveryAttempt] = useState(0)
 
   useEffect(() => {
     if (!walletId || !accountId) return
@@ -151,78 +115,17 @@ export function MultichainPortfolioPanel({
     persistedChainSelection,
     __ENABLED_CHAIN_FEATURE_FLAGS__
   )
-  const balanceRecoveryNeeded =
-    status === 'error' ||
-    (visibleModel !== null &&
-      hasPortfolioBalanceRefreshIssue(visibleModel.chains) &&
-      shouldRefreshPortfolioFromNetwork(visibleModel))
-  const priceRecoveryNeeded =
-    visibleModel !== null &&
-    (priceStatus === 'error' ||
-      prices?.status === 'error' ||
-      hasRetryablePortfolioPriceGap(visibleModel, prices) ||
-      summarizePortfolioFiat(visibleModel, prices).staleAssetCount > 0)
-  const recoveryNeeded = balanceRecoveryNeeded || priceRecoveryNeeded
+  const balanceRecoveryNeeded = needsPortfolioBalanceRecovery(visibleModel, status)
+  const recoveryNeeded = balanceRecoveryNeeded || needsPortfolioPriceRecovery(visibleModel, prices)
 
-  useEffect(() => {
-    if (!recoveryNeeded) {
-      setRecoveryAttempt(0)
-      return
-    }
-    if (!walletId || !accountId || status === 'loading' || priceStatus === 'loading') return
-    if (!balanceRecoveryNeeded && !onRetryPrices) return
-
-    let active = true
-    const timer = window.setTimeout(() => {
-      if (!active) return
-      setRecoveryAttempt(current => current + 1)
-      const operation = balanceRecoveryNeeded ? load() : onRetryPrices?.()
-      void Promise.resolve(operation).catch(() => {})
-    }, getPortfolioRecoveryDelayMs(recoveryAttempt))
-    return () => {
-      active = false
-      window.clearTimeout(timer)
-    }
-  }, [
-    accountId,
-    balanceRecoveryNeeded,
-    load,
-    onRetryPrices,
-    priceStatus,
-    recoveryAttempt,
-    recoveryNeeded,
-    status,
-    walletId
-  ])
-
-  if (!visibleModel && (accountLoading || status === 'loading')) {
+  if (!visibleModel || !domainModel) {
     return <ListSkeleton rows={3} label="Loading portfolio" className="px-5 py-3" />
-  }
-
-  if (status === 'error' && !visibleModel) {
-    return (
-      <PortfolioState
-        icon="lucide:wifi-off"
-        title="Unable to load portfolio"
-        description="Your wallet data is safe. Noir Wallet is reconnecting automatically."
-      />
-    )
-  }
-
-  if (!visibleModel) {
-    return (
-      <PortfolioState
-        icon="lucide:layers"
-        title="No active account"
-        description="Select an account to view its assets."
-      />
-    )
   }
 
   return (
     <PortfolioShell
       listHeader={listHeader}
-      model={domainModel!}
+      model={domainModel}
       sourceModel={visibleModel}
       network={network}
       domain={domain}
@@ -252,4 +155,3 @@ export function MultichainPortfolioPanel({
     />
   )
 }
-import type { ComponentProps } from 'react'

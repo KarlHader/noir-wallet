@@ -1,6 +1,7 @@
 import type { PortfolioReadModel } from '@/core/portfolio'
 import { decodeFunctionData, parseAbi } from 'viem'
 import { parseZcashAddress } from '@/core/address-book/address-book'
+import { normalizeZcashTransparentRecipient } from '@/core/zcash/address'
 import { isZecToken, type SwapToken } from '@/core/services/intents-api'
 import type { IntentsManagedAsset } from '@/core/services/intents-managed-assets'
 import { getEvmNetworkConfigs } from '@/config/networks'
@@ -572,15 +573,17 @@ export function isValidSwapZcashRecipient(address: string, network: Network): bo
 export function resolveScopedSwapZcashRecipient(
   selection: Readonly<{ scope: string | null; address: string }>,
   activeScope: string | null,
-  network: Network
+  network: Network,
+  fundingSource?: 'transparent'
 ): Readonly<{ address: string; error: string | null }> {
   const address = activeScope && selection.scope === activeScope ? selection.address : ''
+  const valid =
+    fundingSource === 'transparent'
+      ? normalizeZcashTransparentRecipient(address, network) === address
+      : isValidSwapZcashRecipient(address, network)
   return Object.freeze({
     address,
-    error:
-      address && !isValidSwapZcashRecipient(address, network)
-        ? 'Enter a valid Zcash address.'
-        : null
+    error: address && !valid ? 'Enter a valid Zcash address.' : null
   })
 }
 

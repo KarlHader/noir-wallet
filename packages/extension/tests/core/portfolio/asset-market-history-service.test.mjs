@@ -10,12 +10,12 @@ import {
 import { parseAssetMarketHistoryReadModel } from '../../../src/core/prices/index.ts'
 import {
   COIN_GECKO_MARKET_CHART_URL,
-  COIN_GECKO_ASSET_PLATFORMS_URL,
   COINMARKETCAP_KEYLESS_KLINE_URL,
   GECKO_TERMINAL_POOL_OHLCV_URL,
-  AssetMarketHistoryService,
   UnsupportedAssetMarketHistoryError
-} from '../../../src/infrastructure/prices/index.ts'
+} from '../../../src/services/market/history.ts'
+import { COIN_GECKO_ASSET_PLATFORMS_URL } from '../../../src/core/prices/coingecko-platform-catalog.ts'
+import { AssetMarketHistoryService } from '../../../src/store/price/asset-market-history-service.ts'
 
 function createMappings(network = 'mainnet') {
   const chains = createInitialProductChainRegistry(network)

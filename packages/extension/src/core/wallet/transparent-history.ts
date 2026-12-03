@@ -13,6 +13,7 @@ import {
 import { loadTransparentTxCache, saveTransparentTxCache } from '../../lib/indexed-db.ts'
 import type { AccountAddresses, AccountData, Network, Transaction } from '../../types/wallet.ts'
 import { partitionVerboseTransactions } from './transparent-history-cache.ts'
+import { MAX_ZCASH_ACTIVITY_DISCOVERIES } from '../activity/activity-types.ts'
 import {
   getRequiredConfirmations,
   mergeTransactionUpdate,
@@ -31,6 +32,7 @@ import {
 const MAX_RECENT_TXS = 100
 const FETCH_CONCURRENCY = 5
 const HISTORY_CACHE_TTL_MS = 30_000
+const DETAIL_RETRY_DELAY_MS = 800
 const ZATOSHIS_PER_ZEC = 10n ** BigInt(ZEC_DECIMALS)
 
 function externalReceivesAwaitingConfirmation(transactions: Transaction[]): Transaction[] {
@@ -99,33 +101,31 @@ export function applyExternalReceiveConfirmations(
   return changed ? updated : transactions
 }
 
-const transparentHistoryInFlight = new Map<string, Promise<Transaction[]>>()
+export type TransparentHistoryProgress =
+  | { readonly kind: 'discovered'; readonly txids: readonly string[] }
+  | { readonly kind: 'resolved'; readonly txid: string; readonly receipt: Transaction | null }
+
+type ProgressListener = (progress: TransparentHistoryProgress) => void | Promise<void>
+type HistoryRequest = {
+  readonly promise: Promise<Transaction[]>
+  readonly progress: TransparentHistoryProgress[]
+  readonly listeners: Set<ProgressListener>
+}
+
+const transparentHistoryInFlight = new Map<string, HistoryRequest>()
 const transparentHistoryCache = new Map<
   string,
   { timestamp: number; transactions: Transaction[] }
 >()
 
-async function fetchVerboseTransactions(
-  txids: readonly string[],
-  baseUrl: string,
-  target: Map<string, VerboseTransaction>,
-  signal?: AbortSignal
-): Promise<Set<string>> {
-  const failed = new Set<string>()
-  await mapWithConcurrency(txids, FETCH_CONCURRENCY, async txid => {
-    try {
-      signal?.throwIfAborted()
-      const transaction = await getVerboseTransaction(baseUrl, txid, signal)
-      if (normalizeTxHash(transaction?.txid) !== normalizeTxHash(txid)) {
-        failed.add(txid)
-        return
-      }
-      target.set(txid, transaction)
-    } catch {
-      failed.add(txid)
-    }
-  })
-  return failed
+async function readVerboseTransaction(baseUrl: string, txid: string, signal?: AbortSignal) {
+  try {
+    signal?.throwIfAborted()
+    const transaction = await getVerboseTransaction(baseUrl, txid, signal)
+    if (normalizeTxHash(transaction?.txid) === normalizeTxHash(txid)) return transaction
+  } catch {
+    return undefined
+  }
 }
 
 function outputValueToAddress(output: VerboseTxOutput | undefined, address: string): bigint {
@@ -202,22 +202,24 @@ async function fetchTransparentReceiveTransactionsUncached(
   baseUrl: string,
   cacheKey?: string,
   walletCreatedTxids: ReadonlySet<string> = new Set(),
-  confirmationHints: ReadonlyMap<string, number> = new Map()
-): Promise<Transaction[]> {
+  confirmationHints: ReadonlyMap<string, number> = new Map(),
+  onProgress?: ProgressListener
+): Promise<{ transactions: Transaction[]; complete: boolean }> {
   const address = account.addresses.transparent
-  if (!address) return []
+  if (!address) return { transactions: [], complete: true }
 
   // The wallet's own address cannot have activity before the wallet birthday,
   // so bound the node-side index scan with it.
   const txids = await getAddressTxids(baseUrl, address, account.birthdayHeight)
-  if (txids.length === 0) return []
+  if (txids.length === 0) return { transactions: [], complete: true }
 
   // Any input spending this address's UTXO references a funding tx that is
   // itself part of the address history, so this set is enough to decide
   // which prevouts must be resolved.
   const historyTxids = new Set(txids)
-  const candidateTxids = txids.slice(-MAX_RECENT_TXS)
-  if (candidateTxids.length === 0) return []
+  const candidateTxids = [...new Set(txids.slice(-MAX_RECENT_TXS))].reverse()
+  const progressTxids = new Set(candidateTxids.slice(0, MAX_ZCASH_ACTIVITY_DISCOVERIES))
+  await onProgress?.({ kind: 'discovered', txids: [...progressTxids] })
 
   const persistedCache = cacheKey ? await loadTransparentTxCache(cacheKey) : {}
   const trustedTxids = candidateTxids.filter(txid => walletCreatedTxids.has(normalizeTxHash(txid)))
@@ -235,59 +237,71 @@ async function fetchTransparentReceiveTransactionsUncached(
     getRequiredConfirmations('receive', 'untrusted')
   )
   const txByTxid = new Map([...trusted.reusable, ...untrusted.reusable])
+  const requests = new Map<string, Promise<VerboseTransaction | undefined>>()
+  const receipts = new Map<string, Transaction>()
+  let complete = true
 
-  const persistFetchedTransactions = async () => {
-    if (!cacheKey) return
+  const loadDetails = async (txid: string): Promise<VerboseTransaction | undefined> => {
+    const available = txByTxid.get(txid)
+    if (available) return available
+    const pending = requests.get(txid)
+    if (pending) return pending
+    const request = readVerboseTransaction(baseUrl, txid)
+      .then(transaction => {
+        if (transaction) txByTxid.set(txid, transaction)
+        return transaction
+      })
+      .finally(() => requests.delete(txid))
+    requests.set(txid, request)
+    return request
+  }
+
+  const resolveReceipt = async (txid: string) => {
+    const transaction = await loadDetails(txid)
+    if (!transaction) return undefined
+    const prevouts = new Map<string, VerboseTransaction>()
+    for (const input of transaction.vin ?? []) {
+      if (!input.txid || !historyTxids.has(input.txid) || prevouts.has(input.txid)) continue
+      const prevout =
+        txByTxid.get(input.txid) ?? persistedCache[input.txid] ?? (await loadDetails(input.txid))
+      if (!prevout) return undefined
+      prevouts.set(input.txid, prevout)
+    }
+    return mapVerboseTransactionToReceive(
+      transaction,
+      prevouts,
+      account,
+      network,
+      walletCreatedTxids.has(normalizeTxHash(txid)) ? 'trusted' : 'untrusted',
+      confirmationHints.get(normalizeTxHash(txid))
+    )
+  }
+
+  await mapWithConcurrency(candidateTxids, FETCH_CONCURRENCY, async txid => {
+    let receipt = await resolveReceipt(txid)
+    if (receipt === undefined && progressTxids.has(txid)) {
+      await new Promise<void>(resolve => setTimeout(resolve, DETAIL_RETRY_DELAY_MS))
+      receipt = await resolveReceipt(txid)
+    }
+    if (receipt) receipts.set(txid, receipt)
+    if (receipt === undefined) complete = false
+    if (progressTxids.has(txid)) {
+      await onProgress?.({ kind: 'resolved', txid, receipt: receipt ?? null })
+    }
+  })
+
+  if (cacheKey) {
     await saveTransparentTxCache(cacheKey, txByTxid).catch(error => {
       console.warn('[TransparentHistory] Failed to persist transaction cache:', error)
     })
   }
-
-  const recentFailures = await fetchVerboseTransactions(
-    [...trusted.txidsToFetch, ...untrusted.txidsToFetch],
-    baseUrl,
-    txByTxid
-  )
-  await persistFetchedTransactions()
-
-  const missingPrevouts = new Set<string>()
-  for (const txid of candidateTxids) {
-    for (const input of txByTxid.get(txid)?.vin ?? []) {
-      if (input.txid && historyTxids.has(input.txid) && !txByTxid.has(input.txid)) {
-        missingPrevouts.add(input.txid)
-      }
-    }
+  return {
+    transactions: candidateTxids.reverse().flatMap(txid => {
+      const receipt = receipts.get(txid)
+      return receipt ? [receipt] : []
+    }),
+    complete
   }
-  const prevouts = partitionVerboseTransactions([...missingPrevouts], persistedCache)
-  prevouts.reusable.forEach((transaction, txid) => txByTxid.set(txid, transaction))
-  const prevoutFailures = await fetchVerboseTransactions(prevouts.txidsToFetch, baseUrl, txByTxid)
-  await persistFetchedTransactions()
-  if (recentFailures.size > 0 || prevoutFailures.size > 0) {
-    console.warn(
-      '[TransparentHistory] Some transaction details could not be fetched:',
-      `${recentFailures.size} transactions, ${prevoutFailures.size} prevouts`
-    )
-  }
-
-  return candidateTxids
-    .map(txid => txByTxid.get(txid))
-    .filter((tx): tx is VerboseTransaction => !!tx)
-    .filter(tx =>
-      (tx.vin ?? []).every(
-        input => !input.txid || !historyTxids.has(input.txid) || txByTxid.has(input.txid)
-      )
-    )
-    .map(tx =>
-      mapVerboseTransactionToReceive(
-        tx,
-        txByTxid,
-        account,
-        network,
-        walletCreatedTxids.has(normalizeTxHash(tx.txid)) ? 'trusted' : 'untrusted',
-        confirmationHints.get(normalizeTxHash(tx.txid))
-      )
-    )
-    .filter((tx): tx is Transaction => tx !== null)
 }
 
 function applyCurrentConfirmationPolicy(
@@ -327,13 +341,20 @@ export async function fetchTransparentReceiveTransactions(
     cacheKey?: string
     walletCreatedTxids?: ReadonlySet<string>
     confirmationHints?: ReadonlyMap<string, number>
+    onProgress?: ProgressListener
   }
 ): Promise<Transaction[]> {
   const address = account.addresses.transparent
   const baseUrl = options?.baseUrl
   if (!address || !baseUrl) return []
 
-  const requestCacheKey = `${network}:${address}:${baseUrl.replace(/\/+$/, '')}`
+  const requestCacheKey = JSON.stringify([
+    network,
+    options?.cacheKey ?? account.id,
+    address,
+    account.birthdayHeight,
+    baseUrl.replace(/\/+$/, '')
+  ])
   const cached = transparentHistoryCache.get(requestCacheKey)
   const walletCreatedTxids = options?.walletCreatedTxids ?? new Set<string>()
   const confirmationHints = options?.confirmationHints ?? new Map<string, number>()
@@ -348,29 +369,53 @@ export async function fetchTransparentReceiveTransactions(
 
   const pending = transparentHistoryInFlight.get(requestCacheKey)
   if (pending) {
-    return pending.then(transactions =>
+    return observeTransparentHistory(pending, options?.onProgress).then(transactions =>
       applyCurrentConfirmationPolicy(transactions, walletCreatedTxids, confirmationHints)
     )
   }
 
+  const progress: TransparentHistoryProgress[] = []
+  const listeners = new Set<ProgressListener>()
   const request = fetchTransparentReceiveTransactionsUncached(
     account,
     network,
     baseUrl,
     options?.cacheKey,
     walletCreatedTxids,
-    confirmationHints
+    confirmationHints,
+    async event => {
+      progress.push(event)
+      await Promise.allSettled([...listeners].map(listener => listener(event)))
+    }
   )
-    .then(transactions => {
-      transparentHistoryCache.set(requestCacheKey, { timestamp: Date.now(), transactions })
+    .then(({ transactions, complete }) => {
+      if (complete) {
+        transparentHistoryCache.set(requestCacheKey, { timestamp: Date.now(), transactions })
+      }
       return transactions
     })
     .finally(() => {
       transparentHistoryInFlight.delete(requestCacheKey)
     })
 
-  transparentHistoryInFlight.set(requestCacheKey, request)
-  return request
+  const current = { promise: request, progress, listeners }
+  transparentHistoryInFlight.set(requestCacheKey, current)
+  return observeTransparentHistory(current, options?.onProgress)
+}
+
+function observeTransparentHistory(request: HistoryRequest, listener?: ProgressListener) {
+  if (!listener) return request.promise
+  let tail = Promise.resolve()
+  const enqueue: ProgressListener = event => {
+    tail = tail.then(() => listener(event)).catch(() => {})
+    return tail
+  }
+  for (const event of request.progress) void enqueue(event)
+  request.listeners.add(enqueue)
+  return request.promise.finally(async () => {
+    request.listeners.delete(enqueue)
+    await tail
+  })
 }
 
 /** Only a single external destination accounting for the sent amount is unambiguous. */
@@ -427,7 +472,10 @@ export async function fetchMissingTransparentSendRecipients(
   const cached = await loadTransparentTxCache(options.cacheKey)
   options.signal?.throwIfAborted()
   const { reusable, txidsToFetch } = partitionVerboseTransactions(txids, cached)
-  await fetchVerboseTransactions(txidsToFetch, options.baseUrl, reusable, options.signal)
+  await mapWithConcurrency(txidsToFetch, FETCH_CONCURRENCY, async txid => {
+    const transaction = await readVerboseTransaction(options.baseUrl, txid, options.signal)
+    if (transaction) reusable.set(txid, transaction)
+  })
   options.signal?.throwIfAborted()
   // Cache confirmed bodies even when the recipient is shielded or ambiguous.
   await saveTransparentTxCache(options.cacheKey, reusable, options.signal).catch(error => {
@@ -475,6 +523,8 @@ export function mergeTransactionsWithWasmHistory(
         : undefined
     const shieldedOutput = transaction.type === 'shield' && walletHistory.type === 'shield'
     const transparentOutput = transaction.type === 'unshield' && isTransparentReceive(walletHistory)
+    const observedShieldOutput =
+      shieldedOutput && walletHistory.status !== 'failed' && safeBig(walletHistory.amount).gt(0)
     return mergeTransactionUpdate(
       transaction,
       {
@@ -486,7 +536,7 @@ export function mergeTransactionsWithWasmHistory(
               .plus(walletHistory.fee ?? 0)
               .toFixed()
           : transaction.amount,
-        ...(walletHistory.status === 'success' && (shieldedOutput || transparentOutput)
+        ...(observedShieldOutput || (transparentOutput && walletHistory.status === 'success')
           ? { settledSelfTransferAmount: walletHistory.amount }
           : {})
       },
@@ -521,7 +571,7 @@ export function mergeTransactionsWithWasmHistory(
     const recipient = localShieldRecipients.get(key)
     const transaction: Transaction =
       wasmTransaction.type === 'shield' &&
-      wasmTransaction.status === 'success' &&
+      wasmTransaction.status !== 'failed' &&
       safeBig(wasmTransaction.amount).gt(0) &&
       recipient &&
       !observedShieldReceiptKeys.has(key)

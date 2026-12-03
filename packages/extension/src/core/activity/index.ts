@@ -5,6 +5,7 @@ export {
   inferPrivateExecutionAddressFromLocalGraphs,
   mapTransactionGraphToActivityItem,
   mergeActivityHistoryItems,
+  parseActivityItem,
   parseActivityReadModel
 } from './activity-read-model'
 export {

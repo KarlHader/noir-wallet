@@ -99,7 +99,6 @@ export function getActivityAction(
   perspective: ActivityPerspective = {},
   route?: Route | null
 ): ActivityAction {
-  if (item.incognitoDeposit) return { label: 'Deposit', side: 'destination' }
   if (item.kind === 'receive' || isExternalShieldDepositActivity(item))
     return { label: 'Receive', side: 'destination' }
 

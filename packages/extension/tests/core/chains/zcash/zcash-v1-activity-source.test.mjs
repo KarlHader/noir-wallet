@@ -169,7 +169,7 @@ test.describe('Zcash V1 Activity source', () => {
   })
 
   test('rejects non-canonical or over-precision V1 amounts', () => {
-    for (const amount of ['01', '-1', '1.000000001', '1e-8']) {
+    for (const amount of ['01', '-1', '1.000000001', '1e-9']) {
       expect(() => mapZcashV1TransactionToActivityItem(transaction({ amount }), scope)).toThrow(
         /amount/
       )

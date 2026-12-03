@@ -335,24 +335,20 @@ test.describe('Multichain Activity presentation', () => {
         }
       ]
     }
-    const executionAddressModes = new Map([[`${chainId}:${privateAddress}`, 'Confidential']])
-    const destinationFilters = { ...filters, domain: 'private', executionAddressModes }
-    const [receipt] = filterActivityItems({ ...destinationFilters, items: [confirmed] })
-    expect(receipt).toMatchObject({
+    const destinationFilters = { ...filters, domain: 'private' }
+    expect(filterActivityItems({ ...destinationFilters, items: [confirmed] })).toEqual([])
+    const observed = {
+      ...confirmed,
+      id: 'rpc:private-credit',
+      source: 'rpc',
       kind: 'receive',
+      accountMode: 'private',
+      segments: [{ ...confirmed.segments[0], role: 'origin' }],
       snapshot: { direction: 'incoming', primaryAmount: { assetId, amountRaw: '86' } }
-    })
-    const observed = { ...receipt, id: 'rpc:private-credit', source: 'rpc' }
+    }
     expect(filterActivityItems({ ...destinationFilters, items: [confirmed, observed] })).toEqual([
       observed
     ])
-    expect(
-      filterActivityItems({
-        ...destinationFilters,
-        items: [confirmed],
-        executionAddressModes: new Map()
-      })
-    ).toEqual([])
     expect(route(item, { ...plan, externalRecipient: publicAddress })?.destinationAccountMode).toBe(
       'Public'
     )

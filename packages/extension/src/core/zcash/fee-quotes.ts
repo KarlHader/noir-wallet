@@ -2,10 +2,12 @@ import { DedupPromise } from '../../lib/async-utils.ts'
 import {
   FEE_QUOTE_TTL_MS,
   MARGINAL_FEE_ZATS,
+  MAX_MARGINAL_FEE_ZATS,
   isValidMarginalFeeZats,
   type FeeQuote
 } from '../../config/fee.ts'
 import { marginalFeeForTier } from './fee-policy.ts'
+import { ZcashFeeQuoteExpiredError } from './transfer-result.ts'
 
 export interface FeeQuoteContext {
   walletId: string
@@ -18,6 +20,8 @@ interface QuoteEntry {
   context: FeeQuoteContext
   quote: FeeQuote
 }
+
+const MAX_FAST_MARGINAL_FEE_ZATS = marginalFeeForTier('fast', MAX_MARGINAL_FEE_ZATS)
 
 function contextKey(context: FeeQuoteContext): string {
   return JSON.stringify([context.network, context.walletId, context.accountId, context.rpcUrl])
@@ -79,12 +83,20 @@ export class FeeQuoteRegistry {
   }
 
   validate(context: FeeQuoteContext, id: string | undefined, marginalFeeZats: unknown): FeeQuote {
-    const entry = typeof id === 'string' ? this.entries.get(id) : undefined
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new Error('Network fee expired or changed. Review the updated fee before confirming.')
+    }
+    const entry = this.entries.get(id)
     if (
-      !entry ||
-      entry.quote.expiresAt <= this.now() ||
-      contextKey(entry.context) !== contextKey(context)
+      !entry &&
+      typeof marginalFeeZats === 'number' &&
+      Number.isSafeInteger(marginalFeeZats) &&
+      marginalFeeZats > 0 &&
+      marginalFeeZats <= MAX_FAST_MARGINAL_FEE_ZATS
     ) {
+      throw new ZcashFeeQuoteExpiredError()
+    }
+    if (!entry || contextKey(entry.context) !== contextKey(context)) {
       throw new Error('Network fee expired or changed. Review the updated fee before confirming.')
     }
     if (
@@ -93,6 +105,7 @@ export class FeeQuoteRegistry {
     ) {
       throw new Error('Network fee does not match the approved quote')
     }
+    if (entry.quote.expiresAt <= this.now()) throw new ZcashFeeQuoteExpiredError()
     return { ...entry.quote }
   }
 

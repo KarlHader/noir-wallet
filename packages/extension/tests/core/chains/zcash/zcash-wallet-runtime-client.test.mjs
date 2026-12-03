@@ -2,6 +2,10 @@ import { test } from 'node:test'
 import { expect } from '@playwright/test'
 
 import { zcashWalletRuntimeClient } from '../../../../src/popup/services/zcash-wallet-runtime-client.ts'
+import {
+  TRANSFER_SYNC_REQUIRED_MESSAGE,
+  ZCASH_SYNC_REQUIRED
+} from '../../../../src/core/zcash/transfer-result.ts'
 
 test.describe('Zcash wallet Background client', () => {
   test('uses the authoritative Background unlock result without a page-local unlock', async () => {
@@ -75,6 +79,32 @@ test.describe('Zcash wallet Background client', () => {
           fundingSource: 'transparent'
         }
       ])
+    } finally {
+      globalThis.chrome = originalChrome
+    }
+  })
+
+  test('preserves the Background sync-required fee failure as a typed error', async () => {
+    const originalChrome = globalThis.chrome
+    globalThis.chrome = {
+      runtime: {
+        sendMessage: async () => ({
+          error: TRANSFER_SYNC_REQUIRED_MESSAGE,
+          errorCode: ZCASH_SYNC_REQUIRED
+        })
+      }
+    }
+    try {
+      await expect(
+        zcashWalletRuntimeClient.estimateTransferFee({
+          to: 'u1destination',
+          amount: '0.01',
+          marginalFeeZats: 5000
+        })
+      ).rejects.toMatchObject({
+        code: ZCASH_SYNC_REQUIRED,
+        message: TRANSFER_SYNC_REQUIRED_MESSAGE
+      })
     } finally {
       globalThis.chrome = originalChrome
     }

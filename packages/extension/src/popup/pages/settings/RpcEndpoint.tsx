@@ -129,7 +129,6 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
   const persistedSettings = useSettingsStore(state => state.chainEndpointSettings)
   const isLoaded = useSettingsStore(state => state.isLoaded)
   const setSettings = useSettingsStore(state => state.setChainEndpointSettings)
-  const rpcEndpointPreferences = useSettingsStore(state => state.rpcEndpointPreferences)
   const loadSettings = useSettingsStore(state => state.loadSettings)
   // Keep background results local so delayed store rehydration cannot replace the editor snapshot.
   const [currentSettings, setCurrentSettings] = useState<ChainEndpointSettings | null>(null)
@@ -138,6 +137,7 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
   const [url, setUrl] = useState('')
   const [customName, setCustomName] = useState('')
   const [adding, setAdding] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<{
     readonly chainId: string
     readonly rpc: CustomChainRpcEndpoint
@@ -188,6 +188,7 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
     setEditing(null)
     setEditingRegistryChain(null)
     setDeleteTarget(null)
+    setActionError(null)
     setOpeningChainId(null)
     setApplyingKey(null)
     setSaving(false)
@@ -210,13 +211,9 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
   const selectedAutoEndpoint = option && getRpcAutoFirstEndpoint(option)
   const editingRpc = editing ? findChainEndpointOverride(settings, editing.chainId)?.rpc : undefined
   const editingAutoEndpoint = editing ? getRpcAutoFirstEndpoint(editing) : null
-  const zcashAutoEndpoint =
-    editingRegistryGroup?.options.find(option => option.id === rpcEndpointPreferences.zcash) ??
-    editingRegistryGroup?.options[0]
+  const zcashAutoEndpoint = editingRegistryGroup?.options[0]
   const zcashGroup = displayedRpcEndpointGroups.find(group => group.chain === 'zcash')
-  const zcashSelectedEndpoint =
-    zcashGroup?.options.find(endpoint => endpoint.id === rpcEndpointPreferences.zcash) ??
-    zcashGroup?.options[0]
+  const zcashPreferredEndpoint = zcashGroup?.options[0]
 
   useEffect(() => {
     const targets = buildRpcProbeTargets({
@@ -242,51 +239,19 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
   }, [zcashOption, zcashCustom?.url, settings, editingRegistryGroup, editing])
 
   const handleZcashSelect = async (chain: RpcEndpointChain, option: RpcEndpointOption) => {
-    if (applyingKey || saving) return
-    const operation = ++settingsOperation.current
-    const key = pingKey(chain, option.id)
-    setApplyingKey(key)
-    try {
-      const saved = await chainEndpointSettingsClient.apply(
-        buildRpcSelectionSettings(settings, zcashOption, option.url),
-        settings
+    if (
+      await saveSettings(
+        () => buildRpcSelectionSettings(settings, zcashOption, option.url),
+        pingKey(chain, option.id)
       )
-      if (operation !== settingsOperation.current) return
-      setCurrentSettings(saved)
-      setSettings(saved)
+    ) {
       toast.success('RPC Saved', `${option.label} is now selected`)
-    } catch (error) {
-      if (operation !== settingsOperation.current) return
-      toast.error(
-        'RPC Validation Failed',
-        error instanceof Error ? error.message : 'RPC unavailable'
-      )
-    } finally {
-      if (operation === settingsOperation.current) setApplyingKey(null)
     }
   }
 
   const selectZcashAuto = async () => {
-    if (applyingKey || saving) return
-    const operation = ++settingsOperation.current
-    setApplyingKey('zcash:auto')
-    try {
-      const saved = await chainEndpointSettingsClient.apply(
-        buildRpcSelectionSettings(settings, zcashOption),
-        settings
-      )
-      if (operation !== settingsOperation.current) return
-      setCurrentSettings(saved)
-      setSettings(saved)
+    if (await saveSettings(() => buildRpcSelectionSettings(settings, zcashOption))) {
       toast.success('Auto RPC Enabled')
-    } catch (error) {
-      if (operation !== settingsOperation.current) return
-      toast.error(
-        'RPC Update Failed',
-        error instanceof Error ? error.message : 'Could not enable Auto'
-      )
-    } finally {
-      if (operation === settingsOperation.current) setApplyingKey(null)
     }
   }
 
@@ -297,6 +262,7 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
     if (openingChainId !== null) return
     const operation = ++settingsOperation.current
     setOpeningChainId(chainId)
+    setActionError(null)
     try {
       const current = await chainEndpointSettingsClient.read()
       if (operation !== settingsOperation.current) return
@@ -327,76 +293,90 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
     setOpeningChainId(null)
     setUrl('')
     setCustomName('')
+    setActionError(null)
     setAdding(add)
     setEditing(option)
   }
 
   const saveSettings = async (
-    next: ChainEndpointSettings,
-    expectedSettings: ChainEndpointSettings
+    getNextSettings: () => ChainEndpointSettings,
+    pendingKey: string | null = null
   ): Promise<boolean> => {
     if (saving) return false
     const operation = ++settingsOperation.current
     setOpeningChainId(null)
+    setActionError(null)
+    setApplyingKey(pendingKey)
     setSaving(true)
     try {
-      const saved = await chainEndpointSettingsClient.apply(next, expectedSettings)
+      const saved = await chainEndpointSettingsClient.apply(getNextSettings(), settings)
       if (operation !== settingsOperation.current) return false
       setCurrentSettings(saved)
       setSettings(saved)
       return true
     } catch (error) {
       if (operation !== settingsOperation.current) return false
-      toast.error(
-        'RPC Validation Failed',
-        error instanceof Error ? error.message : 'The endpoint could not be verified.'
-      )
+      setActionError(error instanceof Error ? error.message : 'Could not update RPC settings.')
       return false
     } finally {
-      if (operation === settingsOperation.current) setSaving(false)
+      if (operation === settingsOperation.current) {
+        setApplyingKey(null)
+        setSaving(false)
+      }
     }
   }
 
   const apply = async (customUrl?: string) => {
     if (!editing || saving) return
-    try {
-      const next = buildRpcSelectionSettings(settings, editing, customUrl, customName, adding)
-      if (!(await saveSettings(next, settings))) return
+    const saved = await saveSettings(() =>
+      buildRpcSelectionSettings(settings, editing, customUrl, customName, adding)
+    )
+    if (!saved) return
+    if (!adding) {
       toast.success(
         customUrl === undefined ? 'Auto RPC Enabled' : 'RPC Saved',
         customUrl === undefined
           ? `${editing.label} will use available managed endpoints.`
           : `${editing.label} will prefer the selected endpoint.`
       )
-      setEditing(null)
-    } catch (error) {
-      toast.error(
-        'RPC Validation Failed',
-        error instanceof Error ? error.message : 'The endpoint could not be verified.'
-      )
     }
+    setEditing(null)
+  }
+
+  const openRemoveDialog = (chainId: string, rpc: CustomChainRpcEndpoint) => {
+    setActionError(null)
+    setEditing(null)
+    setEditingRegistryChain(null)
+    setDeleteTarget({ chainId, rpc })
   }
 
   const remove = async () => {
     if (!deleteTarget || saving) return
-    const next = withoutSavedChainRpcEndpoint(settings, deleteTarget.chainId, deleteTarget.rpc.url)
-    if (await saveSettings(next, settings)) {
+    if (
+      await saveSettings(() =>
+        withoutSavedChainRpcEndpoint(settings, deleteTarget.chainId, deleteTarget.rpc.url)
+      )
+    ) {
       toast.success('Custom RPC Removed')
       setDeleteTarget(null)
     }
   }
 
   const selectZcashCustom = async (rpc: CustomChainRpcEndpoint) => {
-    if (saving || applyingKey) return
     if (
-      await saveSettings(
-        buildRpcSelectionSettings(settings, zcashOption, rpc.url, rpc.label, true),
-        settings
+      await saveSettings(() =>
+        buildRpcSelectionSettings(settings, zcashOption, rpc.url, rpc.label, true)
       )
     ) {
       toast.success('RPC Saved', `${rpc.label} is now in use`)
     }
   }
+
+  const dialogError = actionError && (
+    <p role="alert" className="shrink-0 break-words text-xs text-danger">
+      {actionError}
+    </p>
+  )
 
   return (
     <>
@@ -404,7 +384,7 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
         <button
           type="button"
           aria-label="RPC Endpoint"
-          disabled={!isLoaded || openingChainId !== null || saving || applyingKey !== null}
+          disabled={!isLoaded || openingChainId !== null || saving}
           onClick={() => void (isZcash ? openRegistryEditor('zcash') : openChainEditor(option))}
           className="flex w-full min-w-0 items-center gap-3 rounded-lg border border-border/60 bg-card px-3 py-3 text-left transition-colors hover:border-primary/30 disabled:opacity-50"
         >
@@ -418,7 +398,7 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
               {isLoaded &&
                 ` · ${(
                   selectedRpc?.url ??
-                  (isZcash ? zcashSelectedEndpoint?.url : selectedAutoEndpoint?.url) ??
+                  (isZcash ? zcashPreferredEndpoint?.url : selectedAutoEndpoint?.url) ??
                   option.defaultUrl
                 ).replace(/^https?:\/\//, '')}`}
             </span>
@@ -430,23 +410,23 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
       <Dialog
         open={editingRegistryGroup !== null}
         onOpenChange={open => {
-          if (!open && applyingKey === null) {
+          if (!open && !saving) {
             settingsOperation.current += 1
             setOpeningChainId(null)
             setEditingRegistryChain(null)
           }
         }}
       >
-        <DialogContent position="bottom" aria-describedby={undefined}>
+        <DialogContent position="bottom" scroll="body" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{editingRegistryGroup?.label} RPC</DialogTitle>
           </DialogHeader>
-          <div className="space-y-2 pr-1">
+          <div className="min-h-0 space-y-2 overflow-y-auto pr-1">
             <button
               type="button"
               aria-label="Use automatic Zcash RPC"
               aria-pressed={!zcashCustom}
-              disabled={applyingKey !== null || saving}
+              disabled={saving}
               onClick={() => void selectZcashAuto()}
               className={cn(
                 'flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left',
@@ -472,7 +452,7 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
                   key={option.id}
                   type="button"
                   aria-label={`Use ${option.label} RPC`}
-                  disabled={applyingKey !== null || saving}
+                  disabled={saving}
                   onClick={() => void handleZcashSelect(editingRegistryGroup.chain, option)}
                   className={cn(
                     'flex w-full min-w-0 items-center gap-3 rounded-xl border bg-card px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed',
@@ -510,23 +490,21 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
                 </button>
               )
             })}
+            <CustomRpcSection
+              endpoints={getSavedRpcEndpoints(settings, zcashOption)}
+              selectedUrl={zcashCustom?.url}
+              option={zcashOption}
+              pings={pings}
+              disabled={saving}
+              onAdd={() => {
+                setEditingRegistryChain(null)
+                openEditor(zcashOption, true)
+              }}
+              onSelect={rpc => void selectZcashCustom(rpc)}
+              onRemove={rpc => openRemoveDialog(zcashOption.chainId, rpc)}
+            />
           </div>
-          <CustomRpcSection
-            endpoints={getSavedRpcEndpoints(settings, zcashOption)}
-            selectedUrl={zcashCustom?.url}
-            option={zcashOption}
-            pings={pings}
-            disabled={saving || applyingKey !== null}
-            onAdd={() => {
-              setEditingRegistryChain(null)
-              openEditor(zcashOption, true)
-            }}
-            onSelect={rpc => void selectZcashCustom(rpc)}
-            onRemove={rpc => {
-              setEditingRegistryChain(null)
-              setDeleteTarget({ chainId: zcashOption.chainId, rpc })
-            }}
-          />
+          {dialogError}
         </DialogContent>
       </Dialog>
 
@@ -555,15 +533,31 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
               />
             )}
             {adding && (
-              <Input
-                aria-label={`${editing?.label ?? ''} RPC URL`}
-                type="url"
-                value={url}
-                disabled={saving}
-                onChange={event => setUrl(event.target.value)}
-                placeholder="https://rpc.example"
-                className="h-11 rounded-lg font-mono text-xs"
-              />
+              <div>
+                <Input
+                  aria-label={`${editing?.label ?? ''} RPC URL`}
+                  aria-invalid={actionError !== null}
+                  aria-describedby={actionError ? 'custom-rpc-url-error' : undefined}
+                  type="url"
+                  value={url}
+                  disabled={saving}
+                  onChange={event => {
+                    setUrl(event.target.value)
+                    setActionError(null)
+                  }}
+                  placeholder="https://rpc.example"
+                  className="h-11 rounded-lg font-mono text-xs"
+                />
+                {actionError && (
+                  <p
+                    id="custom-rpc-url-error"
+                    role="alert"
+                    className="mt-1 break-words text-xs text-danger"
+                  >
+                    {actionError}
+                  </p>
+                )}
+              </div>
             )}
             {!adding && editing && editing.presets && editing.presets.length > 0 && (
               <div className="space-y-2">
@@ -617,19 +611,13 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
                 option={editing}
                 pings={pings}
                 disabled={saving}
-                onAdd={() => {
-                  setAdding(true)
-                  setUrl('')
-                  setCustomName('')
-                }}
+                onAdd={() => openEditor(editing, true)}
                 onSelect={rpc => void apply(rpc.url)}
-                onRemove={rpc => {
-                  setDeleteTarget({ chainId: editing.chainId, rpc })
-                  setEditing(null)
-                }}
+                onRemove={rpc => openRemoveDialog(editing.chainId, rpc)}
               />
             )}
           </div>
+          {!adding && dialogError}
           {adding && (
             <DialogFooter>
               <Button
@@ -662,6 +650,7 @@ export function RpcEndpoint({ chainId }: { readonly chainId: string }) {
                 : 'This endpoint will be removed from your saved RPC list.'}
             </DialogDescription>
           </DialogHeader>
+          {dialogError}
           <DialogFooter>
             <Button variant="outline" disabled={saving} onClick={() => setDeleteTarget(null)}>
               Cancel

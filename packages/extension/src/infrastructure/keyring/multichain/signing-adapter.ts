@@ -5,6 +5,7 @@ import type {
   SigningResult
 } from '@/core/keyring/ports/signing'
 import { parseSigningSummary } from '@/core/keyring/domain/signing-summary-validation'
+import { createEvmPersonalMessageSummary } from '@/core/keyring/domain/evm-personal-message-summary'
 import type {
   CanonicalContent,
   EvmTypedDataValue,
@@ -615,18 +616,12 @@ async function adaptEvmPersonalMessage(
   ) {
     throw new Error('Prepared EVM message summary does not match its input')
   }
-  const message = await canonicalContent(payload.message, 'utf8')
-  const issues =
-    message.encoding === 'utf8' ? [] : [Object.freeze({ code: 'opaque-message' as const })]
-  const summary = parseSigningSummary(
-    {
-      schema: 'evm.personal-message.v1',
-      chainId: payload.chainId,
-      operation: 'message',
-      review: review(issues),
-      fields: { signer: account.address, message }
-    },
-    { family: 'evm', chainId: payload.chainId, operation: 'message' }
+  const digest = await sha256(payload.message)
+  const summary = createEvmPersonalMessageSummary(
+    payload.chainId,
+    account.address,
+    payload.message,
+    digest
   )
   return Object.freeze({
     rawRequestId: prepared.requestId,
@@ -637,7 +632,7 @@ async function adaptEvmPersonalMessage(
       payload.chainId,
       'message',
       summary,
-      await sha256(payload.message),
+      digest,
       expiresAt
     )
   })

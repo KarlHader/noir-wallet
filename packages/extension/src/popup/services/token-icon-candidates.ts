@@ -1,6 +1,9 @@
 import type { SwapToken } from '@/core/services/intents-api'
 import { MARKET_ASSETS } from '@/config/asset-market-assets'
-import { findBundledWalletMarketAssetId, isBundledWalletAsset } from './token-display-policy'
+import {
+  findBundledWalletMarketAssetId,
+  isBundledWalletAsset
+} from '@/core/prices/bundled-market-assets'
 
 interface TokenIconCandidateInput {
   readonly token?: Pick<SwapToken, 'blockchain' | 'contractAddress' | 'icon' | 'coingeckoIcon'>

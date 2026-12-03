@@ -4,7 +4,7 @@ import { resolveChainIconAlias } from '@/lib/chain-icon'
 import { cn } from '@/lib/utils'
 import { useWalletStore } from '@/store/wallet-store'
 import { useSwapTokenCatalog } from '@/popup/hooks/useSwapTokenCatalog'
-import { isPortfolioModelForScope } from '@/popup/services/portfolio-cache'
+import { isPortfolioModelForScope } from '@/core/portfolio/recovery'
 import {
   getQuickShieldAssets,
   getQuickShieldTotalUsd,
@@ -198,7 +198,7 @@ export function useHomeQuickShield({
                         : undefined,
                     availableRaw: item.availableRaw,
                     decimals: item.asset.metadata.decimals,
-                    valueUsd: item.valueUsd
+                    priceUsd: item.priceUsd
                   }))}
                   policy="funded"
                   balancesHidden={balancesHidden}

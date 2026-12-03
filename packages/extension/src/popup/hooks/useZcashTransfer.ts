@@ -20,17 +20,18 @@ import { classifyError } from '@/lib/errors'
 import { ANALYTICS_EVENTS, PAGE_IDS, sendAnalyticsEvent, type TrackOptions } from '@/lib/analytics'
 import { useWalletStore } from '@/store/wallet-store'
 import { useAccountDataStore } from '@/store/account-data-store'
+import { useActiveZcashBalance } from './usePortfolioSnapshot'
 import {
   useTransactionResultStore,
   type ZcashSendRetryDraft
 } from '@/store/transaction-result-store'
 import {
-  retryZcashBalanceRead,
   useZcashBalanceReadStatus,
   useZcashSyncReadStatus
-} from '@/popup/hooks/usePersistedExtensionContextSync'
+} from '@/popup/hooks/usePortfolioSnapshot'
+import { retryZcashBalanceRead } from '@/store/balance'
 import { useLocation, useNavigate } from '@/popup/provider/Router'
-import { getAccountDisplayName } from '@/lib/format'
+import { formatInsufficientBalance, getAccountDisplayName } from '@/lib/format'
 import {
   formatFiatAmount,
   formatBaseUnitDecimalAmount,
@@ -39,11 +40,16 @@ import {
 import { useTransaction } from '@/popup/hooks/useTransaction'
 import { useFeeEstimate } from '@/popup/hooks/useFeeEstimate'
 import { useMaxTransferEstimate } from '@/popup/hooks/useMaxTransferEstimate'
-import { useCachedAssetPrices } from '@/popup/hooks/useCachedAssetPrices'
+import { ZCASH_SYNC_REQUIRED } from '@/core/zcash/transfer-result'
+import { useAssetPrices, useZcashUsdPrice } from '@/popup/hooks/useAssetPrices'
 import { findAssetPrice } from '@/core/prices'
 import { useSettingsStore } from '@/store/settings-store'
 import { useSwapPreferences } from '@/store/swap-store'
 import { marginalFeeForTier, staticFeeFallbackZats } from '@/core/zcash/fee-policy'
+import {
+  normalizeZcashTransparentRecipient,
+  TEX_TRANSPARENT_ONLY_MESSAGE
+} from '@/core/zcash/address'
 import { zcashWalletRuntimeClient } from '@/popup/services/zcash-wallet-runtime-client'
 import { resolveZcashFundingAvailability } from '@/popup/services/transfer-availability'
 import { resolveTransferMaximum } from '@/popup/services/transfer-maximum'
@@ -60,11 +66,7 @@ import type { FundingSource } from '@/types'
 import { safeBig } from '@/lib/big'
 import { ZEC_DECIMALS } from '@/config/wallet'
 import { useZnsResolve } from '@/popup/hooks/useZnsResolve'
-import {
-  isTransparentZcashAddress,
-  sanitizeMemoForRecipient,
-  supportsZcashMemo
-} from '@/lib/zcash-memo'
+import { sanitizeMemoForRecipient, supportsZcashMemo } from '@/lib/zcash-memo'
 import {
   getShieldableTransparentBalance,
   hasEnoughTransparentBalanceToShield,
@@ -81,9 +83,12 @@ import { estimateZcashSendTime } from '@/popup/services/send-time-estimate'
 import {
   getZcashTransparentToShieldMoveAmountError,
   isZcashSendRecipientReady,
+  resolveZcashTransparentShieldMaximum,
   resolveZcashSendRecipientInput,
   shouldRetainZcashSendRecipient
 } from '@/popup/services/zcash-send-validation'
+
+const MAX_ZCASH_MEMO_BYTES = 512
 
 export function useZcashTransfer({
   active = true,
@@ -158,6 +163,7 @@ export function useZcashTransfer({
         })
   const isSelfMove = Boolean(shieldReceive)
   const isConfidentialMove = shieldReceive?.destination === 'confidential'
+  const isNativeMove = isSelfMove && !isConfidentialMove
   const moveSource = shieldReceive
     ? isConfidentialMove
       ? shieldReceive.fundingSource
@@ -195,16 +201,13 @@ export function useZcashTransfer({
   const [maxSelected, setMaxSelected] = useState(retryDraft?.maxSelected ?? false)
   const [memo, setMemo] = useState(retryDraft?.memo ?? '')
   const [showReview, setShowReview] = useState(false)
-  const [reviewedUnshieldMax, setReviewedUnshieldMax] = useState<{
+  const [reviewedTransfer, setReviewedTransfer] = useState<{
     amount: string
     fee: string
   } | null>(null)
+  const [reviewFeeRefreshed, setReviewFeeRefreshed] = useState(false)
   const [isHardwareSigning, setIsHardwareSigning] = useState(false)
   const [isConfirming, setIsConfirming] = useState(false)
-  useLayoutEffect(() => {
-    onStateChange?.({ reviewing: showReview, busy: isConfirming || isHardwareSigning })
-  }, [showReview, isConfirming, isHardwareSigning, onStateChange])
-  useLayoutEffect(() => () => onStateChange?.({ reviewing: false, busy: false }), [onStateChange])
   const confirmationInFlight = useRef(false)
   const activeRef = useRef(active)
   useLayoutEffect(() => {
@@ -217,7 +220,7 @@ export function useZcashTransfer({
   const currentAccount = useWalletStore(state => state.getCurrentAccount())
   const accountDisplayNames = useWalletStore(state => state.accountDisplayNames)
   const activeScopeRef = useRef<string | null | undefined>(undefined)
-  const balance = useAccountDataStore(state => state.getCurrentBalance())
+  const balance = useActiveZcashBalance()
   const balanceReadStatus = useZcashBalanceReadStatus(
     currentNetwork,
     currentWalletId,
@@ -232,13 +235,13 @@ export function useZcashTransfer({
           isSyncing: false,
           syncProgress: 0,
           currentHeight: 0,
+          lastPersistedHeight: undefined,
           latestHeight: 0,
           etaMs: null
         }
   )
   const syncBlocked = isSelfMove && (syncReadStatus !== 'available' || syncState.isSyncing)
-  const feeSyncScope = syncState.isSyncing ? 'syncing' : 'idle'
-  const zecPrice = useWalletStore(state => state.zecPrice)
+  const zecPrice = useZcashUsdPrice(currentNetwork)
   const { setResult, updateStep } = useTransactionResultStore()
 
   const currentWallet = useWalletStore(state => state.getCurrentWallet())
@@ -249,15 +252,29 @@ export function useZcashTransfer({
     accountDisplayNames
   )
   const isHardwareWallet = isZcashHardwareKeySource(currentWallet?.keySource)
+  const recipientInput = resolveZcashSendRecipientInput(toAddress, currentNetwork)
+  const znsInput = recipientInput.recipient?.kind === 'zns' ? recipientInput.recipient.name : null
+  const zns = useZnsResolve(active && !isSelfMove ? znsInput : null)
+  const externalRecipient =
+    recipientInput.recipient?.kind === 'address' ? recipientInput.recipient : zns.recipient
+  const resolvingRecipientName = Boolean(znsInput && zns.loading)
+  const texRecipient = !isSelfMove && externalRecipient?.requiredFundingSource === 'transparent'
+  useLayoutEffect(() => {
+    onStateChange?.({
+      reviewing: showReview,
+      busy: isConfirming || isHardwareSigning
+    })
+  }, [showReview, isConfirming, isHardwareSigning, onStateChange])
+  useLayoutEffect(() => () => onStateChange?.({ reviewing: false, busy: false }), [onStateChange])
   const fundingSource =
     moveSource ??
     (getFundingSourceUnavailableReason(currentWallet?.keySource, selectedFundingSource)
       ? 'shielded'
       : selectedFundingSource)
-  const isTransparentToShieldMove =
-    isSelfMove && !isConfidentialMove && fundingSource === 'transparent'
-  const nativeUnshieldMax =
-    isSelfMove && !isConfidentialMove && fundingSource === 'shielded' && maxSelected
+  const recipientFundingError =
+    texRecipient && fundingSource === 'shielded' ? TEX_TRANSPARENT_ONLY_MESSAGE : undefined
+  const isTransparentToShieldMove = isNativeMove && fundingSource === 'transparent'
+  const nativeMoveMax = isNativeMove && maxSelected
   const actionLabel = shieldReceive?.actionLabel ?? (shieldReceive ? 'Deposit' : 'Send')
   const sendDraftPath =
     shieldReceive?.retryPath ??
@@ -361,17 +378,13 @@ export function useZcashTransfer({
     confirmationInFlight
   })
 
-  const recipientInput = resolveZcashSendRecipientInput(toAddress, currentNetwork)
-  const zns = useZnsResolve(active && !isSelfMove ? recipientInput.znsInput : '')
   const effectiveToAddress = isSelfMove
     ? isConfidentialMove
       ? moveQuoteReady
         ? moveQuote!.review.depositAddress
         : ''
       : (selfMove?.toAddress ?? '')
-    : recipientInput.formatError
-      ? ''
-      : zns.address || recipientInput.resolvedAddress
+    : (externalRecipient?.address ?? '')
   const recipientFormatError = isSelfMove ? null : recipientInput.formatError
 
   const feeTier = useSettingsStore(state => state.feeTier)
@@ -383,22 +396,31 @@ export function useZcashTransfer({
     currentAccount?.addresses ?? {},
     currentWallet?.keySource
   )
-  const transparentBalance = safeBig(getShieldableTransparentBalance(balance)).toNumber()
   const shieldableBalance = getShieldableTransparentBalance(balance)
 
   const recipientSupportsMemo = supportsZcashMemo(effectiveToAddress)
   const effectiveMemo = isSelfMove ? '' : sanitizeMemoForRecipient(effectiveToAddress, memo)
   const privacyScope = JSON.stringify([currentNetwork, currentWalletId, currentAccountId])
+  const privateRecipient = normalizeZcashTransparentRecipient(effectiveToAddress, currentNetwork)
   const privateSendAvailable =
     !isSelfMove &&
     currentNetwork === 'mainnet' &&
     fundingSource === 'transparent' &&
-    (!effectiveToAddress || isTransparentZcashAddress(effectiveToAddress)) &&
+    (!effectiveToAddress || Boolean(privateRecipient)) &&
     !getFundingSourceUnavailableReason(currentWallet?.keySource, 'transparent')
   const sendPrivately = privateSendAvailable && privateSendScope === privacyScope
-  const usesBufferedMaximum = isSelfMove || sendPrivately || Boolean(shieldReceive)
-  const cachedAssetPrices = useCachedAssetPrices(currentNetwork, active && usesBufferedMaximum)
-  const memoUnsupported = Boolean(!isSelfMove && !sendPrivately && memo && !recipientSupportsMemo)
+  const usesBufferedMaximum = isConfidentialMove || sendPrivately
+  const cachedAssetPrices = useAssetPrices(currentNetwork, active && usesBufferedMaximum)
+  const memoUnsupported = Boolean(
+    !isSelfMove && !texRecipient && !sendPrivately && memo && !recipientSupportsMemo
+  )
+  const texFundingError =
+    texRecipient &&
+    fundingSource === 'transparent' &&
+    balanceKnown &&
+    !safeBig(sourceBalance.available).gt(0)
+      ? formatInsufficientBalance('transparent ZEC')
+      : undefined
   const {
     preview: privatePreview,
     error: privatePreviewError,
@@ -409,7 +431,7 @@ export function useZcashTransfer({
     enabled: active && sendPrivately && !!currentWalletId && !!currentAccountId,
     scopeKey: privacyScope,
     sender: fromAddress,
-    recipient: effectiveToAddress,
+    recipient: privateRecipient ?? '',
     amount,
     available: sourceBalance.available,
     feeTier,
@@ -431,39 +453,61 @@ export function useZcashTransfer({
     setMaxSelected(draft.maximum)
     setPrivateSendScope(privacyScope)
   }, [location.search, currentWalletId, currentAccountId, currentNetwork, isSelfMove, privacyScope])
+  const syncRecovery = {
+    active: active && !isSelfMove && !sendPrivately && !isHardwareWallet,
+    persistedHeight: syncState.lastPersistedHeight
+  }
   const maxTransfer = useMaxTransferEstimate({
+    syncRecovery: { ...syncRecovery, active: syncRecovery.active && maxSelected },
     to: effectiveToAddress,
     memo: effectiveMemo,
     feeTier,
     fundingSource,
-    scopeKey: feeSyncScope,
+    timeoutMs: isNativeMove ? 3_000 : undefined,
     enabled:
       active &&
       balanceKnown &&
       !syncBlocked &&
       !usesBufferedMaximum &&
+      (!isNativeMove || nativeMoveMax) &&
       !moveUnavailable &&
+      !recipientFundingError &&
+      !texFundingError &&
       !!effectiveToAddress &&
       !!fromAddress &&
       !recipientFormatError
   })
-  const exactMaximum = maxTransfer.maxAmount
+  const exactMaximum = isTransparentToShieldMove
+    ? resolveZcashTransparentShieldMaximum(balance, maxTransfer.maxAmount, maxTransfer.fee)
+    : maxTransfer.maxAmount
+  const nativeShieldMaxExceedsBalance =
+    isTransparentToShieldMove && maxTransfer.maxAmount !== null && exactMaximum === null
+  const nativeMaxFallback = isNativeMove && (syncBlocked || maxTransfer.timedOut)
   const isMaxTransferAmount = !!exactMaximum && safeBig(amount || '0').eq(exactMaximum)
   const staleSelectedMax = maxSelected && !!exactMaximum && !isMaxTransferAmount
+  const isMaxFeeMode =
+    (nativeMoveMax && !nativeMaxFallback) ||
+    (!nativeMaxFallback &&
+      maxSelected &&
+      (exactMaximum !== null || maxTransfer.loading || maxTransfer.waitingForSync)) ||
+    (isSelfMove && isMaxTransferAmount)
   const feeEstimate = useFeeEstimate({
+    scopeKey: JSON.stringify([sourceBalance.available, isSelfMove && syncState.isSyncing]),
+    syncRecovery: { ...syncRecovery, active: syncRecovery.active && !isMaxFeeMode },
     type: 'send',
     to: effectiveToAddress,
     amount,
     memo: effectiveMemo,
     fundingSource,
     feeTier,
-    scopeKey: feeSyncScope,
     enabled:
       active &&
       balanceKnown &&
       !syncBlocked &&
       !sendPrivately &&
       !moveUnavailable &&
+      !recipientFundingError &&
+      !texFundingError &&
       safeBig(amount || '0').gt(0) &&
       (!isSelfMove ||
         safeBig(amount).lte(
@@ -471,28 +515,37 @@ export function useZcashTransfer({
         )) &&
       !!effectiveToAddress &&
       !recipientFormatError &&
-      (!maxSelected || exactMaximum === null) &&
-      !isMaxTransferAmount
+      !isMaxFeeMode
   })
 
-  const isMaxFeeMode = (maxSelected && exactMaximum !== null) || isMaxTransferAmount
   const displayedFeeByTier = isMaxFeeMode ? maxTransfer.feeByTier : feeEstimate.feeByTier
   const displayedFeeLoadingByTier = isMaxFeeMode
     ? maxTransfer.loadingByTier
     : feeEstimate.loadingByTier
   const feeRequired =
     !moveUnavailable &&
+    !recipientFundingError &&
     !!effectiveToAddress &&
-    safeBig(amount || '0').gt(0) &&
+    ((nativeMoveMax && !nativeMaxFallback) || safeBig(amount || '0').gt(0)) &&
     recipientFormatError === null
-  const feeError = feeRequired && (isMaxFeeMode ? maxTransfer.error : feeEstimate.error)
+  const feeError =
+    feeRequired &&
+    (isMaxFeeMode ? maxTransfer.error || nativeShieldMaxExceedsBalance : feeEstimate.error)
   const feeErrorMessage = isMaxFeeMode
-    ? (maxTransfer.errorMessage ?? 'Could not calculate maximum amount')
+    ? (maxTransfer.errorMessage ??
+      (nativeShieldMaxExceedsBalance ? getFundingAmountErrorCopy('fee') : undefined) ??
+      'Could not calculate maximum amount')
     : (feeEstimate.errorMessage ?? 'Could not estimate network fee')
+  const selectedEstimate = isMaxFeeMode ? maxTransfer : feeEstimate
+  const waitingNotice = selectedEstimate.waitingForSync
+    ? { message: 'Waiting for Zcash sync to update spendable funds.', tone: 'muted' as const }
+    : null
   const feeReady =
+    !waitingNotice &&
     feeRequired &&
     !feeError &&
     !staleSelectedMax &&
+    (!nativeMoveMax || nativeMaxFallback || isMaxTransferAmount) &&
     !!(isMaxFeeMode ? maxTransfer.feeQuote : feeEstimate.feeQuote) &&
     (isMaxFeeMode ? maxTransfer.feeQuote!.expiresAt : feeEstimate.feeQuote!.expiresAt) >
       Date.now() &&
@@ -502,11 +555,12 @@ export function useZcashTransfer({
         !!maxTransfer.fee &&
         safeBig(maxTransfer.fee).gt(0)
       : !feeEstimate.loading && !!feeEstimate.feeQuote && feeEstimate.feeZats !== null)
-  const displayedFeeLoading = feeRequired && !feeReady && !feeError
+  const displayedFeeLoading =
+    feeRequired && !syncBlocked && !waitingNotice && !feeReady && !feeError
   const retryFeeEstimate = () => {
     if (moveUnavailable) return
     if (isMaxFeeMode) void maxTransfer.request()
-    else if (maxSelected && !usesBufferedMaximum) {
+    else if (maxSelected && !usesBufferedMaximum && !nativeMaxFallback) {
       const retryAccountScope = getActiveAccountScopeKey()
       const retryTarget = effectiveToAddress
       const retryAmount = amount
@@ -566,45 +620,73 @@ export function useZcashTransfer({
     maximumAmount: exactMaximum,
     capTransparentToShieldable: isTransparentToShieldMove
   })
-  const effectiveMaxStr = usesBufferedMaximum
-    ? formatBaseUnitDecimalAmount(
-        resolveTransferMaximum({
-          mode: 'reserve',
-          family: 'zcash',
-          availableRaw: parseDisplayUnitAmount(
-            isTransparentToShieldMove ? shieldableBalance : sourceBalance.available,
-            ZEC_DECIMALS
-          ),
-          decimals: ZEC_DECIMALS,
-          priceUsd: findAssetPrice(
-            cachedAssetPrices,
-            `${getZcashChainId(currentNetwork)}/slip44:133`
-          )?.priceUsd
-        }),
-        ZEC_DECIMALS
-      )
-    : feeAdjustedAvailable
-  const amountError = isTransparentToShieldMove
-    ? null
-    : getFundingAmountError(amount, sourceBalance, feeAdjustedAvailable)
-  const amountErrorCopy = isTransparentToShieldMove
-    ? getZcashTransparentToShieldMoveAmountError(
-        amount,
-        balance,
-        feeReady ? feeAdjustedAvailable : shieldableBalance
-      )
-    : getFundingAmountErrorCopy(amountError)
+  const reservedMaximum =
+    usesBufferedMaximum || nativeMaxFallback
+      ? formatBaseUnitDecimalAmount(
+          resolveTransferMaximum({
+            mode: 'reserve',
+            family: 'zcash',
+            availableRaw: parseDisplayUnitAmount(
+              isTransparentToShieldMove && safeBig(shieldableBalance).lt(sourceBalance.available)
+                ? shieldableBalance
+                : sourceBalance.available,
+              ZEC_DECIMALS
+            ),
+            decimals: ZEC_DECIMALS,
+            priceUsd: usesBufferedMaximum
+              ? findAssetPrice(cachedAssetPrices, `${getZcashChainId(currentNetwork)}/slip44:133`)
+                  ?.priceUsd
+              : undefined
+          }),
+          ZEC_DECIMALS
+        )
+      : null
+  let effectiveMaxStr = feeAdjustedAvailable
+  if (usesBufferedMaximum && reservedMaximum !== null) {
+    effectiveMaxStr = reservedMaximum
+  } else if (isNativeMove) {
+    effectiveMaxStr = nativeMaxFallback
+      ? safeBig(reservedMaximum ?? '0').lt(feeAdjustedAvailable)
+        ? (reservedMaximum ?? '0')
+        : feeAdjustedAvailable
+      : (exactMaximum ?? '')
+  }
+  const amountError =
+    isTransparentToShieldMove || recipientFundingError
+      ? null
+      : getFundingAmountError(amount, sourceBalance, feeAdjustedAvailable)
+  const estimateInsufficient =
+    !isSelfMove &&
+    !sendPrivately &&
+    feeError &&
+    (isMaxFeeMode ? maxTransfer.insufficientBalance : feeEstimate.insufficientBalance)
+  const amountErrorCopy =
+    texFundingError ??
+    (isTransparentToShieldMove
+      ? getZcashTransparentToShieldMoveAmountError(
+          amount,
+          balance,
+          feeReady ? feeAdjustedAvailable : shieldableBalance
+        )
+      : texRecipient && (amountError === 'insufficient' || amountError === 'fee')
+        ? formatInsufficientBalance('transparent ZEC')
+        : getFundingAmountErrorCopy(amountError)) ??
+    (estimateInsufficient ? feeErrorMessage : undefined)
   const reviewInsufficient =
-    amountError !== null || (isTransparentToShieldMove && amountErrorCopy !== undefined)
+    Boolean(texFundingError) ||
+    estimateInsufficient ||
+    amountError !== null ||
+    (isTransparentToShieldMove && amountErrorCopy !== undefined)
   const isValidAmount =
     balanceKnown && !!fromAddress && safeBig(amount || '0').gt(0) && !reviewInsufficient
   const selectedFeeZec = isMaxFeeMode ? (maxTransfer.fee ?? estimatedFeeZec) : estimatedFeeZec
   const selectedFeeQuote = isMaxFeeMode ? maxTransfer.feeQuote : feeEstimate.feeQuote
-  const unshieldMaxChanges = Boolean(
-    nativeUnshieldMax &&
-    reviewedUnshieldMax &&
+  const transferReviewChanged = Boolean(
+    !isConfidentialMove &&
+    reviewedTransfer &&
     feeReady &&
-    (amount !== reviewedUnshieldMax.amount || selectedFeeZec !== reviewedUnshieldMax.fee)
+    (!safeBig(amount).eq(reviewedTransfer.amount) ||
+      !safeBig(selectedFeeZec).eq(reviewedTransfer.fee))
   )
   const latestFee = useRef({
     selectedFeeQuote,
@@ -631,20 +713,15 @@ export function useZcashTransfer({
 
   useEffect(() => {
     if (
-      showReview &&
-      staleSelectedMax &&
-      !isConfirming &&
-      !isConfidentialMove &&
-      !nativeUnshieldMax
-    )
-      setShowReview(false)
-  }, [showReview, staleSelectedMax, isConfirming, isConfidentialMove, nativeUnshieldMax])
-
-  useEffect(() => {
-    if (active && maxSelected && effectiveMaxStr && !(usesBufferedMaximum && showReview)) {
+      active &&
+      maxSelected &&
+      effectiveMaxStr &&
+      !(usesBufferedMaximum && showReview) &&
+      !isConfirming
+    ) {
       setAmount(current => (current === effectiveMaxStr ? current : effectiveMaxStr))
     }
-  }, [active, maxSelected, effectiveMaxStr, usesBufferedMaximum, showReview])
+  }, [active, maxSelected, effectiveMaxStr, usesBufferedMaximum, showReview, isConfirming])
 
   useEffect(() => {
     if (!active) setShowReview(false)
@@ -711,7 +788,7 @@ export function useZcashTransfer({
   }, [fundingSourceSelection, fundingSource])
 
   const handleContinue = () => {
-    if (!active || syncBlocked) return
+    if (!active || syncBlocked || recipientFundingError) return
     if (
       isConfidentialMove &&
       (!moveQuoteReady || !moveQuote || moveQuote.review.expiresAt <= Date.now() + 5_000)
@@ -721,6 +798,7 @@ export function useZcashTransfer({
       if (
         !privatePreviewReady ||
         !privatePreview ||
+        !privateRecipient ||
         !currentWalletId ||
         !currentAccountId ||
         !isValidAmount
@@ -730,7 +808,7 @@ export function useZcashTransfer({
         carryQuotePreview(
           buildPublicPrivateEvmSendPath({
             assetId: ZEC_ZCASH_ASSET,
-            recipient: effectiveToAddress,
+            recipient: privateRecipient,
             amount,
             maximum: maxSelected,
             walletId: currentWalletId,
@@ -752,10 +830,11 @@ export function useZcashTransfer({
       !memoUnsupported &&
       !recipientFormatError &&
       (isSelfMove ||
-        isZcashSendRecipientReady(effectiveToAddress, recipientFormatError, zns.loading))
+        isZcashSendRecipientReady(effectiveToAddress, recipientFormatError, resolvingRecipientName))
     ) {
       if (isConfidentialMove) beginMoveReview()
-      setReviewedUnshieldMax(nativeUnshieldMax ? { amount, fee: selectedFeeZec } : null)
+      setReviewedTransfer(isConfidentialMove ? null : { amount, fee: selectedFeeZec })
+      setReviewFeeRefreshed(false)
       setShowReview(true)
     }
   }
@@ -769,6 +848,7 @@ export function useZcashTransfer({
   const handleConfirm = async () => {
     if (!active || isHardwareSigning || confirmationInFlight.current) return
     if (
+      recipientFundingError ||
       !isValidAmount ||
       reviewInsufficient ||
       !feeReady ||
@@ -778,7 +858,7 @@ export function useZcashTransfer({
       !currentAccount ||
       syncBlocked ||
       moveUnavailable ||
-      unshieldMaxChanges ||
+      (!isConfidentialMove && (!reviewedTransfer || transferReviewChanged)) ||
       (isConfidentialMove && !moveReviewReady)
     )
       return
@@ -786,7 +866,14 @@ export function useZcashTransfer({
     if (!activeScope) return
     confirmationInFlight.current = true
     if (isConfidentialMove) moveQuoteSubmitting.current = reviewedMoveQuote?.quoteId ?? null
+    setReviewFeeRefreshed(false)
     setIsConfirming(true)
+    const refreshReviewFee = () => {
+      if (!activeRef.current || getActiveAccountScopeKey() !== activeScope) return
+      setReviewFeeRefreshed(true)
+      if (isMaxFeeMode) void maxTransfer.request(true)
+      else feeEstimate.retry()
+    }
     try {
       try {
         const currentQuote = await zcashWalletRuntimeClient.getFeeQuote()
@@ -794,7 +881,6 @@ export function useZcashTransfer({
         if (
           !activeRef.current ||
           getActiveAccountScopeKey() !== activeScope ||
-          latest.selectedFeeQuote?.id !== selectedFeeQuote.id ||
           latest.selectedFeeZec !== selectedFeeZec ||
           latest.amount !== amount ||
           latest.effectiveToAddress !== effectiveToAddress ||
@@ -805,14 +891,16 @@ export function useZcashTransfer({
           latest.isSelfMove !== isSelfMove
         )
           return
+        if (latest.selectedFeeQuote?.id !== selectedFeeQuote.id) {
+          setReviewFeeRefreshed(true)
+          return
+        }
         if (currentQuote.id !== selectedFeeQuote.id || selectedFeeQuote.expiresAt <= Date.now()) {
-          if (isMaxFeeMode) void maxTransfer.request(true)
-          else feeEstimate.retry()
+          refreshReviewFee()
           return
         }
       } catch {
-        if (isMaxFeeMode) void maxTransfer.request(true)
-        else feeEstimate.retry()
+        refreshReviewFee()
         return
       }
       assertActiveAccountScope(activeScope)
@@ -934,8 +1022,6 @@ export function useZcashTransfer({
         return
       }
 
-      setShowReview(false)
-
       assertActiveAccountScope(activeScope)
       const executionScope = captureActiveAccountScope()
       if (!executionScope || executionScope.network !== currentNetwork)
@@ -965,11 +1051,17 @@ export function useZcashTransfer({
               }
             })
       } as const
-      setResult(pendingResult, resultReturnPath, retrySend)
-      navigate('/transaction-result', {
-        replace: !isSelfMove && !resultNavigationState,
-        state: resultNavigationState
-      })
+      const openResult = () => {
+        setShowReview(false)
+        navigate('/transaction-result', {
+          replace: !isSelfMove && !resultNavigationState,
+          state: resultNavigationState
+        })
+      }
+      if (isSelfMove) {
+        setResult(pendingResult, resultReturnPath, retrySend)
+        openResult()
+      }
 
       const result = await sendTransaction({
         to: effectiveToAddress,
@@ -995,14 +1087,14 @@ export function useZcashTransfer({
               }
             }
           : {}),
-        ...(isSelfMove ? { expectedAccountKey: executionScope.accountKey } : {}),
+        expectedAccountKey: executionScope.accountKey,
         memo: effectiveMemo,
         fee: selectedFeeZec,
         marginalFeeZats,
         feeQuoteId: selectedFeeQuote.id,
         feeTier,
         onCreated: (transaction, accountKey) => {
-          if (useTransactionResultStore.getState().data !== pendingResult) return
+          if (!isSelfMove || useTransactionResultStore.getState().data !== pendingResult) return
           updateStep('pending', {
             accountKey,
             transactionId: transaction.id,
@@ -1014,6 +1106,32 @@ export function useZcashTransfer({
           fundingSource
         }
       })
+
+      if (!isSelfMove) {
+        if (!activeRef.current || getActiveAccountScopeKey() !== activeScope) return
+        if (
+          result.failureCode === ZCASH_SYNC_REQUIRED &&
+          selectedEstimate.markSyncRequired(result.failureCode, syncRecovery.persistedHeight)
+        ) {
+          setReviewFeeRefreshed(true)
+          return
+        }
+        setResult(
+          {
+            ...pendingResult,
+            step: result.step === 'success' ? 'submitted' : result.step,
+            accountKey: result.accountKey,
+            transactionId: result.transactionId,
+            timestamp: result.timestamp,
+            txHash: result.txHash,
+            error: result.error
+          },
+          resultReturnPath,
+          retrySend
+        )
+        openResult()
+        return
+      }
 
       if (result.step === 'success') {
         updateStep(
@@ -1065,10 +1183,13 @@ export function useZcashTransfer({
     (moveQuoteLoading ||
       (sendPrivately
         ? Boolean(previewKey && !privatePreviewReady && !privatePreviewError)
-        : feeCalculating || (maxSelected && maxTransfer.loading) || (isValidAmount && zns.loading)))
+        : feeCalculating ||
+          (maxSelected && maxTransfer.loading) ||
+          (isValidAmount && resolvingRecipientName)))
   const actionDisabled =
     !active ||
     !effectiveToAddress ||
+    Boolean(recipientFundingError) ||
     moveUnavailable ||
     (isConfidentialMove && !moveQuoteReady) ||
     !amount ||
@@ -1080,9 +1201,12 @@ export function useZcashTransfer({
     syncBlocked ||
     (isTransparentToShieldMove && !hasEnoughTransparentBalanceToShield(shieldableBalance)) ||
     (!isSelfMove &&
-      !isZcashSendRecipientReady(effectiveToAddress, recipientFormatError, zns.loading))
-  const reviewAmount =
-    isConfidentialMove && reviewedMoveQuote ? reviewedMoveQuote.amountZec : amount
+      !isZcashSendRecipientReady(effectiveToAddress, recipientFormatError, resolvingRecipientName))
+  const reviewAmount = isConfidentialMove
+    ? (reviewedMoveQuote?.amountZec ?? amount)
+    : !feeReady && reviewedTransfer
+      ? reviewedTransfer.amount
+      : amount
   const retryBalance =
     currentWalletId && currentAccountId
       ? () => void retryZcashBalanceRead(currentNetwork, currentWalletId, currentAccountId)
@@ -1105,6 +1229,7 @@ export function useZcashTransfer({
   const privateRoute = privatePreviewReady ? privatePreview : null
   const privatePreviewNotice = getSwapQuoteNotice(privatePreviewError)
   const moveQuoteNotice = getSwapQuoteNotice(moveQuoteError)
+  const displayedBalance = isTransparentToShieldMove ? shieldableBalance : sourceBalance.available
   return {
     available: Boolean(currentAccount),
     networkName,
@@ -1113,14 +1238,7 @@ export function useZcashTransfer({
       source: fundingSource,
       options: fundingOptions,
       onSelect: handleSelectFundingSource,
-      disabled: showReview || isConfirming || isHardwareSigning,
-      migrationBalance:
-        fundingSource === 'shielded' &&
-        Boolean(amount) &&
-        safeBig(amount).gt(sourceBalance.available) &&
-        currentWallet?.keySource !== 'keystone'
-          ? transparentBalance
-          : null
+      disabled: showReview || isConfirming || isHardwareSigning
     },
     recipient: {
       chainId: getZcashChainId(currentNetwork),
@@ -1128,32 +1246,34 @@ export function useZcashTransfer({
       fromAddress,
       setRecipient,
       formatError: recipientFormatError,
+      fundingError: recipientFundingError,
+      transparentOnly: texRecipient,
       zns,
-      znsInput: recipientInput.znsInput
+      znsInput
     },
     memoField: {
       value: memo,
       byteLength: new TextEncoder().encode(memo).length,
+      maxBytes: MAX_ZCASH_MEMO_BYTES,
       supported: recipientSupportsMemo,
       invalid: memoUnsupported,
       onChange: (value: string) => {
-        if (new TextEncoder().encode(value).length <= 512) setMemo(value)
+        if (new TextEncoder().encode(value).length <= MAX_ZCASH_MEMO_BYTES) setMemo(value)
       }
     },
-    amountField: { value: amount, onChange: changeAmount, invalid: reviewInsufficient },
-    amountError: amountErrorCopy,
-    balance: balanceKnown
-      ? isTransparentToShieldMove
-        ? shieldableBalance
-        : sourceBalance.available
-      : null,
+    amountField: {
+      value: amount,
+      onChange: changeAmount,
+      invalid: balanceKnown && reviewInsufficient
+    },
+    amountError: balanceKnown ? amountErrorCopy : undefined,
+    balance: balanceKnown ? displayedBalance : null,
     balanceError:
       !balanceKnown && balanceReadStatus === 'error' && retryBalance
         ? { message: 'ZEC balance unavailable.', onRetry: retryBalance }
         : null,
     sync: {
       progress: syncState.isSyncing && syncReadStatus === 'available' ? syncState : null,
-      loading: isSelfMove && syncReadStatus === 'loading',
       error:
         isSelfMove && syncReadStatus === 'error' && retryBalance
           ? { message: 'Could not check sync status', onRetry: retryBalance }
@@ -1163,16 +1283,22 @@ export function useZcashTransfer({
       selected: maxSelected,
       loading: !usesBufferedMaximum && maxTransfer.loading,
       disabled:
+        Boolean(recipientFundingError) ||
         !fromAddress ||
         !balanceKnown ||
-        safeBig(effectiveMaxStr).lte(0) ||
+        (isNativeMove
+          ? safeBig(displayedBalance).lte(0) ||
+            (nativeMaxFallback && safeBig(effectiveMaxStr).lte(0)) ||
+            (exactMaximum !== null && safeBig(exactMaximum).lte(0))
+          : safeBig(effectiveMaxStr).lte(0)) ||
         (isSelfMove
           ? (!isConfidentialMove && !effectiveToAddress) || moveUnavailable
           : !effectiveToAddress || zns.loading),
       onClick: () => {
         setMaxSelected(true)
         setAmount(effectiveMaxStr)
-        if (!usesBufferedMaximum) void maxTransfer.request()
+        if (!usesBufferedMaximum && (!isNativeMove || (nativeMoveMax && !nativeMaxFallback)))
+          void maxTransfer.request()
       }
     },
     privacy: privateSendAvailable
@@ -1233,19 +1359,23 @@ export function useZcashTransfer({
         !usesBufferedMaximum && maxTransfer.error && !isMaxFeeMode && !maxSelected && !feeRequired
           ? {
               message: maxTransfer.errorMessage ?? 'Could not calculate maximum amount',
-              onRetry: () => void maxTransfer.request()
+              onRetry: maxTransfer.insufficientBalance
+                ? undefined
+                : () => void maxTransfer.request()
             }
           : null,
-      error: sendPrivately
-        ? privatePreviewError
+      feeError:
+        waitingNotice ??
+        (!sendPrivately && !amountErrorCopy && feeError
+          ? { message: feeErrorMessage, onRetry: retryFeeEstimate }
+          : null),
+      error:
+        sendPrivately && privatePreviewError
           ? {
               message: privatePreviewNotice ?? privatePreviewError,
               tone: privatePreviewNotice ? ('muted' as const) : undefined,
               onRetry: retryPrivatePreview
             }
-          : null
-        : !amountErrorCopy && feeError
-          ? { message: feeErrorMessage, onRetry: retryFeeEstimate }
           : null
     },
     action: {
@@ -1260,7 +1390,7 @@ export function useZcashTransfer({
       selfTransfer: isSelfMove,
       confidential: isConfidentialMove,
       amount: reviewAmount,
-      amountPrefix: (isConfirming && !isHardwareWallet) || isSelfMove ? '' : '-',
+      amountPrefix: isSelfMove ? '' : '-',
       fiatValue: formatFiatAmount(
         safeBig(reviewAmount || '0')
           .times(zecPrice || 0)
@@ -1279,44 +1409,45 @@ export function useZcashTransfer({
       feeControl,
       quote: reviewedMoveQuote,
       changes: moveReviewStatus.changes,
-      error: unshieldMaxChanges
-        ? { message: 'The amount or network fee changed. Review the updated transfer.' }
-        : nativeUnshieldMax && feeError
-          ? { message: feeErrorMessage, onRetry: retryFeeEstimate }
-          : nativeUnshieldMax && feeCalculating
-            ? { message: 'Refreshing network fee…', tone: 'muted' as const }
-            : isConfidentialMove && !moveReviewReady && !moveReviewStatus.acceptLabel
-              ? {
-                  message: moveQuoteLoading
-                    ? 'Refreshing quote…'
-                    : (moveQuoteNotice ??
-                      moveQuoteError ??
-                      (moveQuote ? 'Quote expired.' : 'Refreshing quote…')),
-                  tone:
-                    moveQuoteLoading || !moveQuoteError || moveQuoteNotice
-                      ? ('muted' as const)
-                      : undefined,
-                  onRetry:
-                    !moveQuoteLoading && (moveQuoteError || moveQuote) ? retryMoveQuote : undefined
-                }
-              : reviewInsufficient && amountErrorCopy
-                ? { message: amountErrorCopy }
-                : feeError
-                  ? { message: feeErrorMessage, onRetry: retryFeeEstimate }
-                  : null,
+      error:
+        waitingNotice ??
+        (transferReviewChanged && !reviewInsufficient
+          ? { message: 'The amount or network fee changed. Review the updated transfer.' }
+          : nativeMoveMax && feeError
+            ? { message: feeErrorMessage, onRetry: retryFeeEstimate }
+            : nativeMoveMax && feeCalculating
+              ? null
+              : isConfidentialMove && !moveReviewReady && !moveReviewStatus.acceptLabel
+                ? !moveQuoteLoading && (moveQuoteNotice || moveQuoteError || moveQuote)
+                  ? {
+                      message: moveQuoteNotice ?? moveQuoteError ?? 'Quote expired.',
+                      tone: !moveQuoteError || moveQuoteNotice ? ('muted' as const) : undefined,
+                      onRetry: moveQuoteError || moveQuote ? retryMoveQuote : undefined
+                    }
+                  : null
+                : reviewInsufficient && amountErrorCopy
+                  ? { message: amountErrorCopy }
+                  : feeError
+                    ? { message: feeErrorMessage, onRetry: retryFeeEstimate }
+                    : reviewFeeRefreshed && feeReady
+                      ? {
+                          message: 'Network fee refreshed. Review and confirm again.',
+                          tone: 'muted' as const
+                        }
+                      : null),
       confirmLabel: isHardwareSigning
         ? 'Waiting for wallet...'
-        : (moveReviewStatus.acceptLabel ?? (unshieldMaxChanges ? 'Accept changes' : 'Confirm')),
+        : (moveReviewStatus.acceptLabel ?? (transferReviewChanged ? 'Accept changes' : 'Confirm')),
       confirmTone:
-        moveReviewStatus.acceptLabel || unshieldMaxChanges
+        moveReviewStatus.acceptLabel || transferReviewChanged
           ? ('warning' as const)
           : ('default' as const),
       preparing:
-        showReview && !syncBlocked && (moveQuoteLoading || (!nativeUnshieldMax && feeCalculating)),
+        showReview && !syncBlocked && (moveQuoteLoading || (!nativeMoveMax && feeCalculating)),
       confirming: isConfirming,
-      submitting: isConfirming && !isHardwareWallet,
       confirmDisabled:
         !active ||
+        isConfirming ||
         moveUnavailable ||
         (isConfidentialMove && !moveReviewReady && !moveReviewStatus.acceptLabel) ||
         reviewInsufficient ||
@@ -1327,8 +1458,11 @@ export function useZcashTransfer({
       onCancel: () => setReviewOpen(false),
       onConfirm: moveReviewStatus.acceptLabel
         ? acceptMoveReview
-        : unshieldMaxChanges
-          ? () => setReviewedUnshieldMax({ amount, fee: selectedFeeZec })
+        : transferReviewChanged
+          ? () => {
+              setReviewedTransfer({ amount, fee: selectedFeeZec })
+              setReviewFeeRefreshed(false)
+            }
           : () => void handleConfirm()
     }
   }

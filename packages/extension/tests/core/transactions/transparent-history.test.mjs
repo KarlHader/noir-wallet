@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   computeNetReceivedZatoshis,
+  fetchTransparentReceiveTransactions,
   mapVerboseTransactionToReceive,
   mergeTransactionsWithWasmHistory,
   mergeTransactionsWithTransparentReceives
@@ -24,6 +25,98 @@ const account = {
 function vout(address, valueZat, n = 0) {
   return { valueZat, n, scriptPubKey: { addresses: [address] } }
 }
+
+test('announces indexed transactions and publishes a receipt while another transaction is unresolved', async context => {
+  const receiveTxid = 'a'.repeat(64)
+  const slowTxid = 'b'.repeat(64)
+  const releaseSlow = Promise.withResolvers()
+  const announced = Promise.withResolvers()
+  const published = Promise.withResolvers()
+  let indexCalls = 0
+  context.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const { method, params } = JSON.parse(init.body)
+    if (method === 'getaddresstxids') {
+      indexCalls += 1
+      return Response.json({ result: [slowTxid, receiveTxid] })
+    }
+    const [txid] = params
+    if (txid === slowTxid) await releaseSlow.promise
+    return Response.json({
+      result: {
+        txid,
+        confirmations: 1,
+        vin: [],
+        vout: [vout(txid === receiveTxid ? 't1wallet' : 't1elsewhere', 100_000)]
+      }
+    })
+  })
+  const options = { baseUrl: 'https://progress.example' }
+  const first = fetchTransparentReceiveTransactions(account, 'mainnet', {
+    ...options,
+    onProgress: event => {
+      if (event.kind === 'discovered') announced.resolve(event.txids)
+    }
+  })
+  try {
+    assert.deepEqual(await announced.promise, [receiveTxid, slowTxid])
+    const observed = []
+    const second = fetchTransparentReceiveTransactions(account, 'mainnet', {
+      ...options,
+      onProgress: event => {
+        observed.push(event)
+        if (event.kind === 'resolved' && event.txid === receiveTxid)
+          published.resolve(event.receipt)
+      }
+    })
+    const receipt = await published.promise
+    assert.equal(receipt?.amount, '0.001')
+    assert.equal(receipt?.status, 'confirming')
+    assert.deepEqual(
+      observed.map(event => event.kind),
+      ['discovered', 'resolved']
+    )
+    releaseSlow.resolve()
+    assert.deepEqual(await second, [receipt])
+    assert.equal(observed.at(-1)?.receipt, null)
+    assert.equal(indexCalls, 1)
+  } finally {
+    releaseSlow.resolve()
+    await first
+  }
+})
+
+test('retries an unresolved transaction without treating its partial scan as a fresh cache', async context => {
+  const txid = 'c'.repeat(64)
+  let indexCalls = 0
+  let detailCalls = 0
+  context.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const request = JSON.parse(init.body)
+    if (request.method === 'getaddresstxids') {
+      indexCalls += 1
+      return Response.json({ result: [txid] })
+    }
+    detailCalls += 1
+    if (detailCalls <= 2) return new Response(null, { status: 503 })
+    return Response.json({
+      result: { txid, vin: [], vout: [vout('t1wallet', 200_000)], confirmations: 1 }
+    })
+  })
+  const options = { baseUrl: 'https://retry-progress.example' }
+  const progress = []
+  assert.deepEqual(
+    await fetchTransparentReceiveTransactions(account, 'mainnet', {
+      ...options,
+      onProgress: event => progress.push(event)
+    }),
+    []
+  )
+  assert.equal(detailCalls, 2)
+  assert.deepEqual(progress.at(-1), { kind: 'resolved', txid, receipt: null })
+  const receipts = await fetchTransparentReceiveTransactions(account, 'mainnet', options)
+  assert.equal(indexCalls, 2)
+  assert.equal(detailCalls, 3)
+  assert.equal(receipts[0]?.amount, '0.002')
+})
 
 test('maps a confirmed receive into a transaction', () => {
   const tx = {

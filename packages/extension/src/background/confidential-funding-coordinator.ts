@@ -118,7 +118,7 @@ import {
   type ConfidentialPrivateOrder,
   type ConfidentialSession,
   type ConfidentialStatus
-} from './confidential-funding-api'
+} from '@/services/confidential/confidential-funding-api'
 import {
   ConfidentialFundingSigner,
   requireConfidentialPea,
@@ -3161,9 +3161,14 @@ export class ConfidentialFundingCoordinator {
   async refreshBalances(
     scope: Readonly<{ network: Network; keyDomainId: string; accountId: string }>,
     authorize: boolean,
-    notifyPortfolio = false
+    notifyPortfolio = false,
+    allowHardwareAuthorization = true
   ): Promise<readonly Readonly<{ tokenId: string; available: string; source: string }>[]> {
-    const { identity, session } = await this.requireConfidentialSession(scope, authorize)
+    const { identity, session } = await this.requireConfidentialSession(
+      scope,
+      authorize,
+      !authorize || allowHardwareAuthorization
+    )
     try {
       const balances = await this.refreshPortfolioBalances(identity, session.accessToken)
       if (notifyPortfolio) {
@@ -4679,7 +4684,7 @@ export class ConfidentialFundingCoordinator {
         status: normalizeStatus(row.status) === 'SIGNED' ? 'PROCESSING' : row.status
       })
     )
-    return this.updatePlan(current, {
+    const processing = await this.updatePlan(current, {
       phase: 'processing',
       orderId: undefined,
       backendStatus: undefined,
@@ -4687,6 +4692,10 @@ export class ConfidentialFundingCoordinator {
       frozenRequest: undefined,
       withdraws: Object.freeze(sanitizedRows)
     })
+    if (processing.operation === 'withdraw' && !processing.requiresDeposit) {
+      void this.refreshPlanBalance(processing, accessToken).catch(() => {})
+    }
+    return processing
   }
 
   private async ensureOrderHistoryToken(
@@ -5169,18 +5178,7 @@ export class ConfidentialFundingCoordinator {
         next.phase !== previousPhase ||
         rows.some((row, index) => row.status !== previousRows[index].status))
     ) {
-      const refreshedBalances = accessToken
-        ? await this.readAndCacheBalancesForPlan(next, accessToken).catch(() => null)
-        : null
-      await this.options
-        .refreshPortfolio?.({
-          keyDomainId: next.keyDomainId,
-          accountId: next.accountId,
-          chainIds: [next.source.chainId],
-          domain: 'confidential',
-          ...(refreshedBalances === null ? {} : { balanceUpdated: true as const })
-        })
-        .catch(() => {})
+      await this.refreshPlanBalance(next, accessToken).catch(() => {})
       if (newlySettled && next.destinationDomain !== 'shield') {
         void this.options
           .refreshPortfolio?.({
@@ -5449,6 +5447,19 @@ export class ConfidentialFundingCoordinator {
       requestedAt
     )
     return balances
+  }
+
+  private async refreshPlanBalance(plan: ConfidentialFundingPlan, accessToken?: string) {
+    const balances = accessToken
+      ? await this.readAndCacheBalancesForPlan(plan, accessToken).catch(() => null)
+      : null
+    await this.options.refreshPortfolio?.({
+      keyDomainId: plan.keyDomainId,
+      accountId: plan.accountId,
+      chainIds: [plan.source.chainId],
+      domain: 'confidential',
+      ...(balances === null ? {} : { balanceUpdated: true as const })
+    })
   }
 
   private async ensureGraph(plan: ConfidentialFundingPlan): Promise<void> {

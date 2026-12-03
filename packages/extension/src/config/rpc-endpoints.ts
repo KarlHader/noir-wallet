@@ -22,9 +22,9 @@ export const MAX_GRPC_WEB_RESPONSE_BYTES = 1_048_576
 export const RPC_DEFAULT_ENDPOINTS = {
   zcash: {
     mainnet: {
-      id: 'deltarpc-web-sg',
-      label: 'DeltaRPC Singapore',
-      url: 'https://zcashwebrpcsg.deltarpc.com'
+      id: 'zec-rocks',
+      label: 'zec.rocks',
+      url: 'https://zjs.zec.rocks'
     },
     testnet: {
       id: 'deltarpc',
@@ -103,6 +103,13 @@ export const RPC_ENDPOINT_GROUPS: RpcEndpointGroup[] = [
     chain: 'zcash',
     label: 'Zcash',
     iconChain: 'zec',
-    options: [RPC_DEFAULT_ENDPOINTS.zcash.mainnet]
+    options: [
+      RPC_DEFAULT_ENDPOINTS.zcash.mainnet,
+      {
+        id: 'deltarpc-web',
+        label: 'DeltaRPC Singapore Proxy',
+        url: 'https://zcashwebrpc.deltarpc.com'
+      }
+    ]
   }
 ]

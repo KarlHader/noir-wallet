@@ -7,6 +7,7 @@ import {
   type ZcashAddress,
   type ZcashAccount,
   type ZcashAccountBalance,
+  type ZcashClient,
   type Balance,
   type FundingSource,
   type MaxTransferEstimate,
@@ -100,6 +101,55 @@ function ResultField({
         <code className="result-code">{value}</code>
         <CopyButton text={value} id={copyId} copied={copied} onCopy={onCopy} />
       </div>
+    </div>
+  )
+}
+
+function ViewingKeyExample({ zcash }: { zcash: ZcashClient }) {
+  const [requesting, setRequesting] = useState(false)
+  const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
+
+  const requestViewingKey = async () => {
+    setRequesting(true)
+    setResult(null)
+    try {
+      const viewingKey = await zcash.exportViewingKey()
+      const valid = typeof viewingKey === 'string' && /^uview(?:test)?1[a-z0-9]+$/.test(viewingKey)
+      setResult({
+        success: valid,
+        message: valid ? 'Viewing key received.' : 'The wallet returned an unexpected response.'
+      })
+    } catch (error) {
+      const rejected = error instanceof Error && /\brejected\b/i.test(error.message)
+      setResult({
+        success: false,
+        message: rejected ? 'Viewing key request rejected.' : 'Unable to request the viewing key.'
+      })
+    } finally {
+      setRequesting(false)
+    }
+  }
+
+  return (
+    <div className="card card-compact grid-span-2">
+      <h2>Zcash viewing key</h2>
+      <p className="card-hint">
+        Use a test wallet. Sharing reveals past and future shielded transactions, amounts, and
+        readable memos.
+      </p>
+      <button
+        type="button"
+        className="btn btn-danger btn-full"
+        onClick={requestViewingKey}
+        disabled={requesting}
+      >
+        {requesting ? 'Waiting for wallet approval…' : 'Request viewing key'}
+      </button>
+      {result && (
+        <div className={`message ${result.success ? 'success' : 'error'}`} role="status">
+          {result.message}
+        </div>
+      )}
     </div>
   )
 }
@@ -1138,6 +1188,7 @@ function App() {
 
             {activeTab === 'tools' && (
               <div className="tab-panel grid-2">
+                {noirWallet && <ViewingKeyExample zcash={noirWallet.zcash} />}
                 <div className="card card-compact">
                   <h2>Public key</h2>
                   <div className="form-group">

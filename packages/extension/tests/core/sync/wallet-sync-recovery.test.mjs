@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { ZcashWorkerClient } from '../../../src/core/worker/client.ts'
+import { isValidZcashBirthdayHeight } from '../../../src/core/wallet/birthday-height.ts'
 
 const describe = it.describe
 
@@ -31,6 +32,57 @@ const zcashSettingsSource = readFileSync(
   'utf-8'
 )
 
+it('targets only a dispatched batch and preserves its committed response on a late abort', async () => {
+  const savedChrome = globalThis.chrome
+  const readiness = Promise.withResolvers()
+  const dispatched = Promise.withResolvers()
+  const requests = []
+  globalThis.chrome = {
+    offscreen: { hasDocument: () => readiness.promise, createDocument() {} },
+    runtime: {
+      sendMessage(message, respond) {
+        requests.push(message)
+        if (message.method === 'wallet.prepareSyncBatchWithJournal') dispatched.resolve(respond)
+        else respond({ result: true })
+      }
+    }
+  }
+  const client = Object.create(ZcashWorkerClient.prototype)
+  client.walletId = 'wallet'
+  client.environment = 'extension'
+  client.ensureInitialized = async () => {}
+  const prepare = signal =>
+    client.prepareSyncBatchWithJournal(5000, 'mainnet', 'wallet', true, signal)
+
+  try {
+    const early = new AbortController()
+    const pending = prepare(early.signal)
+    await Promise.resolve()
+    early.abort()
+    readiness.resolve(true)
+    assert.equal(await pending, 'interrupted')
+    assert.deepEqual(requests, [])
+
+    const late = new AbortController()
+    const batch = prepare(late.signal)
+    const respond = await dispatched.promise
+    try {
+      late.abort()
+      const [start, interrupt] = requests
+      const { walletId, batchId, ownerId, ownerStartedAt } = start.payload
+      assert.equal(typeof batchId, 'string')
+      assert.equal(interrupt.type, 'KEYRING_WORKER_RPC')
+      assert.equal(interrupt.method, 'wallet.interruptSyncBatch')
+      assert.deepEqual(interrupt.payload, { walletId, batchId, ownerId, ownerStartedAt })
+    } finally {
+      respond({ result: { rangeStart: 100, rangeEnd: 5100, journalSize: 32 } })
+    }
+    assert.deepEqual(await batch, { rangeStart: 100, rangeEnd: 5100, journalSize: 32 })
+  } finally {
+    globalThis.chrome = savedChrome
+  }
+})
+
 function syncSessionHarness() {
   const source = ts.createSourceFile('offscreen.ts', offscreenSource, ts.ScriptTarget.Latest, true)
   const names = [
@@ -57,6 +109,7 @@ function syncSessionHarness() {
   const started = new Map()
   const aborted = new Set()
   const dirty = new Set()
+  const lanes = new Map()
   const dependencies = {
     activeSyncSessionByWallet: sessions,
     activeSyncBatchByWallet: batches,
@@ -65,6 +118,7 @@ function syncSessionHarness() {
     pendingInitByWallet: new Map(),
     pendingInitStartedAt: new Map(),
     PENDING_INIT_STALE_MS: 90_000,
+    getWalletLane: walletId => lanes.get(walletId),
     isSyncSessionActive: walletId => sessions.has(walletId),
     isSyncBatchActive: walletId => batches.has(walletId),
     signalSyncAbort: async walletId => aborted.add(walletId),
@@ -77,8 +131,20 @@ function syncSessionHarness() {
     ...Object.keys(dependencies),
     `${code}\nreturn { ${names.join(', ')} }`
   )(...Object.values(dependencies))
-  return { ...functions, sessions, batches, aborted, dirty }
+  return { ...functions, sessions, batches, aborted, dirty, lanes }
 }
+
+it('does not admit a new sync session while the wallet is being restored', () => {
+  const harness = syncSessionHarness()
+  const owner = { ownerId: 'worker', ownerStartedAt: 100 }
+  harness.lanes.set('wallet', { state: 'reload' })
+  assert.throws(() => harness.beginSyncSession('wallet', owner), /SYNC_BUSY/)
+  assert.equal(harness.sessions.has('wallet'), false)
+
+  harness.lanes.delete('wallet')
+  harness.beginSyncSession('wallet', owner)
+  assert.equal(harness.sessions.has('wallet'), true)
+})
 
 it('new service worker waits for journal completion and rejects the old session owner', async () => {
   const harness = syncSessionHarness()
@@ -238,7 +304,7 @@ describe('Wallet sync recovery', () => {
     assert.ok(zcashSettingsSource.includes("from '../../hooks/useResyncZcash'"))
     assert.ok(!zcashSettingsSource.includes('backgroundZcashWalletRuntime.resyncZcashWallet('))
 
-    const handlerStart = backgroundSource.indexOf('async function handleResyncZcashWallet(')
+    const handlerStart = backgroundSource.indexOf('function createZcashRecoveryScope(')
     const handlerEnd = backgroundSource.indexOf(
       'async function handleSwitchWalletAccount(',
       handlerStart
@@ -246,9 +312,11 @@ describe('Wallet sync recovery', () => {
     const handlerSource = backgroundSource.slice(handlerStart, handlerEnd)
 
     assert.ok(handlerStart >= 0 && handlerEnd > handlerStart)
-    assert.ok(handlerSource.includes('assertActiveBackgroundAccountScope(walletId, accountId)'))
+    assert.ok(
+      handlerSource.includes('assertActiveBackgroundAccountScope(walletId, accountId, accountKey)')
+    )
     assert.ok(handlerSource.includes('credentialSession.hasUnlockSession()'))
-    assert.ok(handlerSource.includes('credentialSession.getProvisioningPassword()'))
+    assert.ok(handlerSource.includes('await ensureZcashAccountProvisioningSession()'))
     assert.ok(handlerSource.includes('backgroundZcashWalletRuntime.resyncZcashWallet('))
   })
 
@@ -257,10 +325,14 @@ describe('Wallet sync recovery', () => {
     const quiesceEnd = syncSchedulerSource.indexOf('onAccountSwitched(', quiesceStart)
     const quiesceSource = syncSchedulerSource.slice(quiesceStart, quiesceEnd)
     const addAccountStart = backgroundSource.indexOf('async function handleAddWalletAccount(')
-    const resyncStart = backgroundSource.indexOf('async function handleResyncZcashWallet(')
-    const addAccountSource = backgroundSource.slice(addAccountStart, resyncStart)
+    const resyncStart = backgroundSource.indexOf("if (message.type === 'RESYNC_ZCASH_WALLET')")
+    const addAccountEnd = backgroundSource.indexOf(
+      'function createZcashRecoveryScope(',
+      addAccountStart
+    )
+    const addAccountSource = backgroundSource.slice(addAccountStart, addAccountEnd)
     const resyncEnd = backgroundSource.indexOf(
-      'async function handleSwitchWalletAccount(',
+      "if (message.type === 'GET_ZCASH_SEED_PHRASE'",
       resyncStart
     )
     const resyncSource = backgroundSource.slice(resyncStart, resyncEnd)
@@ -270,35 +342,9 @@ describe('Wallet sync recovery', () => {
     assert.ok(quiesceSource.includes('await signalSyncAbort(walletId)'))
     assert.ok(quiesceSource.includes('return this.waitForWalletSyncIdle(walletId, timeoutMs)'))
     assert.ok(addAccountSource.includes('syncScheduler.quiesceWalletForMutation(walletId)'))
-    assert.ok(resyncSource.includes('syncScheduler.quiesceWalletForMutation(walletId)'))
+    assert.ok(resyncSource.includes('syncScheduler.runRecoveryStep('))
     assert.ok(!addAccountSource.includes('waitForWalletSyncIdle(walletId, 30_000)'))
     assert.ok(!resyncSource.includes('waitForWalletSyncIdle(walletId, 30_000)'))
-  })
-
-  it('rechecks a transaction pause after asynchronous sync preflight', () => {
-    const preflightStart = syncSchedulerSource.indexOf(
-      'await backgroundZcashWalletRuntime.initialize()'
-    )
-    const credentialCheck = syncSchedulerSource.indexOf(
-      'await credentialSession.hasUnlockSession()',
-      preflightStart
-    )
-    const walletReady = syncSchedulerSource.indexOf(
-      'await backgroundZcashWalletRuntime.waitForWalletReady(',
-      credentialCheck
-    )
-    const syncStart = syncSchedulerSource.indexOf(
-      'await this.runSyncForWallet(syncTarget, accountId, passiveRun)',
-      walletReady
-    )
-
-    assert.ok(preflightStart >= 0 && credentialCheck > preflightStart)
-    assert.ok(walletReady > credentialCheck && syncStart > walletReady)
-    assert.ok(
-      syncSchedulerSource.slice(preflightStart, credentialCheck).includes('yieldToTxPause()')
-    )
-    assert.ok(syncSchedulerSource.slice(credentialCheck, walletReady).includes('yieldToTxPause()'))
-    assert.ok(syncSchedulerSource.slice(walletReady, syncStart).includes('yieldToTxPause()'))
   })
 
   it('does not treat optimistic sync UI state as an active operation during recovery', () => {

@@ -1,7 +1,7 @@
 import type { Network } from '@/types'
 import { BUILD_DEFAULT_NETWORK, NETWORKS, type NetworkConfig } from '@/config/networks'
 import { SETTINGS_STORAGE_KEY, resolvePersistedNetworkMode } from './wallet-settings-storage'
-import { getActiveZcashRpcUrlForNetwork } from '@/infrastructure/chains/rpc-endpoints'
+import { getZcashRpcUrlsForNetwork } from '@/infrastructure/chains/rpc-endpoints'
 import {
   findChainEndpointOverride,
   getActiveChainEndpointSettings
@@ -45,18 +45,29 @@ export function assertMainnetProtocolFeature(feature: MainnetProtocolFeature): v
   }
 }
 
-export const getNetworkConfig = (network: Network): NetworkConfig => {
+export const getNetworkConfig = (
+  network: Network
+): NetworkConfig & { lightwalletdFallbackUrls: string[] } => {
   const config = NETWORKS[network] || NETWORKS[DEFAULT_NETWORK]
   const custom = findChainEndpointOverride(
     getActiveChainEndpointSettings(),
     getZcashChainId(config.id)
   )?.rpc
+  const [rpcUrl, ...lightwalletdFallbackUrls] =
+    custom?.protocol === 'zcash-lightwalletd'
+      ? [custom.url]
+      : getZcashRpcUrlsForNetwork(config.id, config.rpcUrl)
   return {
     ...config,
-    rpcUrl:
-      custom?.protocol === 'zcash-lightwalletd'
-        ? custom.url
-        : getActiveZcashRpcUrlForNetwork(config.id, config.rpcUrl),
+    rpcUrl,
+    lightwalletdFallbackUrls,
     compactBlockCdn: custom?.protocol === 'zcash-lightwalletd' ? null : config.compactBlockCdn
   }
+}
+
+export function getZcashRpcPoolKey(config: {
+  rpcUrl: string
+  lightwalletdFallbackUrls?: readonly string[]
+}): string {
+  return JSON.stringify([config.rpcUrl, ...(config.lightwalletdFallbackUrls ?? [])])
 }

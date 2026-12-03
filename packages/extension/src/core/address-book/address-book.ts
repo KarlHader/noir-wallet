@@ -3,6 +3,9 @@ import type { ChainFamily } from '@/core/chains/registry'
 import { parseChainId, getBitcoinChainId, getZcashChainId } from '@/core/chains/registry'
 import { parseSupportedBitcoinAddress } from '@/core/chains/bitcoin'
 import { findBuiltinEvmNetworkConfig } from '@/config/networks'
+import { parseZcashAddress } from '@/core/zcash/address'
+
+export { parseZcashAddress } from '@/core/zcash/address'
 
 export const ADDRESS_BOOK_SCHEMA_VERSION = 2 as const
 export const ADDRESS_BOOK_MAX_CONTACTS = 500
@@ -84,32 +87,6 @@ function parseZnsName(value: unknown): string | undefined {
     throw new Error('Invalid ZNS name')
   }
   return name
-}
-
-export function parseZcashAddress(
-  value: unknown,
-  network: Network
-): Readonly<{ address: string; scheme: string }> {
-  if (typeof value !== 'string' || value.trim() !== value) {
-    throw new Error('Invalid Zcash address')
-  }
-  const patterns: ReadonlyArray<readonly [string, RegExp]> =
-    network === 'mainnet'
-      ? [
-          ['zcash-transparent-p2pkh', /^t1[a-km-zA-HJ-NP-Z1-9]{33}$/],
-          ['zcash-transparent-p2sh', /^t3[a-km-zA-HJ-NP-Z1-9]{33}$/],
-          ['zcash-full-unified', /^u1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{50,}$/],
-          ['zcash-sapling', /^zs[a-km-zA-HJ-NP-Z1-9]{76}$/]
-        ]
-      : [
-          ['zcash-transparent-p2pkh', /^tm[a-km-zA-HJ-NP-Z1-9]{33}$/],
-          ['zcash-transparent-p2sh', /^t2[a-km-zA-HJ-NP-Z1-9]{33}$/],
-          ['zcash-full-unified', /^utest1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{50,}$/],
-          ['zcash-sapling', /^ztestsapling[a-km-zA-HJ-NP-Z1-9]{60,}$/]
-        ]
-  const match = patterns.find(([, pattern]) => pattern.test(value))
-  if (!match) throw new Error('Invalid Zcash address')
-  return { address: value, scheme: match[0] as string }
 }
 
 function bitcoinAddressScheme(address: string): string {

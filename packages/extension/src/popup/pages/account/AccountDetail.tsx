@@ -29,7 +29,11 @@ import { openHardwareConnectTab } from '@/lib/hardware-tab'
 import { toast } from '@/store/toast-store'
 import { useResyncZcash } from '../../hooks/useResyncZcash'
 import { accountNetworksClient } from '../../services/account-networks-client'
-import { isAccountNetworkEnabled } from '@/core/wallet/account-network-selection'
+import { zcashSettingsPath } from '../../services/account-network-presentation'
+import {
+  isAccountNetworkEnabled,
+  supportsZcashViewingKeyExport
+} from '@/core/wallet/account-network-selection'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import { AccountAvatar } from '../../components/account/AccountAvatar'
 
@@ -67,52 +71,64 @@ export function AccountDetail() {
 
   const isHardwareWallet = isZcashHardwareKeySource(wallet?.keySource)
   const isCurrentAccount = wallet.id === currentWalletId && account.id === currentAccountId
+  const zcashEnabled = isAccountNetworkEnabled(account, DEFAULT_NETWORK, 'zcash')
 
   const menuItems = [
     {
       label: 'Address',
-      value: undefined,
-      icon: <Icon icon="lucide:chevron-right" width={16} height={16} />,
+      icon: 'lucide:layers-3',
       action: () => navigate(`/addresses-list?accountId=${accountId}&walletId=${walletId}`)
     },
+    zcashEnabled
+      ? {
+          label: 'Zcash settings',
+          icon: 'lucide:settings',
+          action: () => navigate(zcashSettingsPath(wallet.id, account.id))
+        }
+      : null,
     wallet.keySource === 'ledger'
       ? {
           label: 'Add networks',
-          value: undefined,
-          icon: <Icon icon="lucide:chevron-right" width={16} height={16} />,
+          icon: 'lucide:hard-drive',
           action: () =>
             openHardwareConnectTab('ledger', { walletId: wallet.id, accountId: account.id })
         }
       : !isHardwareWallet && wallet.keySource !== 'private-key'
         ? {
             label: 'Networks',
-            value: undefined,
-            icon: <Icon icon="lucide:chevron-right" width={16} height={16} />,
+            icon: 'lucide:network',
             action: () =>
               navigate(
                 `/account-networks?accountId=${encodeURIComponent(accountId!)}&walletId=${encodeURIComponent(walletId!)}`
               )
           }
         : null,
+    supportsZcashViewingKeyExport(wallet, account, DEFAULT_NETWORK)
+      ? {
+          label: 'Export Zcash Viewing Key',
+          icon: 'lucide:key-round',
+          action: () =>
+            navigate(
+              `/export-viewing-key?walletId=${encodeURIComponent(wallet.id)}&accountId=${encodeURIComponent(account.id)}`
+            )
+        }
+      : null,
     // Hardware wallets are watch-only: there is no seed phrase on this device
     isHardwareWallet
       ? {
           label: 'Wallet type',
-          value: `${wallet?.keySource === 'ledger' ? 'Ledger' : 'Keystone'} (hardware)`,
-          icon: undefined,
-          action: undefined
+          icon: 'lucide:hard-drive',
+          value: `${wallet?.keySource === 'ledger' ? 'Ledger' : 'Keystone'} (hardware)`
         }
       : {
           label: 'Seed Phrase',
-          value: undefined,
-          icon: <Icon icon="lucide:chevron-right" width={16} height={16} />,
+          icon: 'lucide:panel-left',
           action: () => navigate(`/view-seed-phrase?accountId=${accountId}&walletId=${walletId}`)
         },
     !isHardwareWallet
       ? {
           label: 'Private Key',
-          value: undefined,
-          icon: <Icon icon="lucide:chevron-right" width={16} height={16} />,
+          icon: 'lucide:key-round',
           action: () => navigate(`/export-private-key?accountId=${accountId}&walletId=${walletId}`)
         }
       : null
@@ -145,7 +161,7 @@ export function AccountDetail() {
         }
       }
     },
-    ...(isCurrentAccount && isAccountNetworkEnabled(account, DEFAULT_NETWORK, 'zcash')
+    ...(isCurrentAccount && zcashEnabled
       ? [
           {
             label: 'Resync Zcash',
@@ -268,30 +284,17 @@ export function AccountDetail() {
 
             const content = (
               <div className="flex w-full items-center gap-[17px]">
-                <Icon
-                  icon={
-                    item.label === 'Address'
-                      ? 'lucide:layers-3'
-                      : item.label === 'Networks'
-                        ? 'lucide:network'
-                        : item.label === 'Seed Phrase'
-                          ? 'lucide:panel-left'
-                          : item.label === 'Private Key'
-                            ? 'lucide:key-round'
-                            : 'lucide:hard-drive'
-                  }
-                  width={20}
-                  height={20}
-                  className="shrink-0 text-muted"
-                />
+                <Icon icon={item.icon} width={20} height={20} className="shrink-0 text-muted" />
                 <span className="min-w-0 flex-1 text-lg leading-[23px] text-foreground">
                   {item.label}
                 </span>
                 <div className="flex shrink-0 items-center gap-2">
-                  {'value' in item && item.value && (
-                    <span className="text-sm text-muted">{item.value}</span>
+                  {item.value && <span className="text-sm text-muted">{item.value}</span>}
+                  {item.action && (
+                    <div className="text-muted">
+                      <Icon icon="lucide:chevron-right" width={16} height={16} />
+                    </div>
                   )}
-                  {item.icon && <div className="text-muted">{item.icon}</div>}
                 </div>
               </div>
             )

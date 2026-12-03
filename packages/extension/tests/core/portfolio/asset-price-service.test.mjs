@@ -11,19 +11,18 @@ import {
 } from '../../../src/core/chains/registry/index.ts'
 import { parseAssetPriceReadModel } from '../../../src/core/prices/index.ts'
 import { getAssetPriceSourceMappings } from '../../../src/core/prices/asset-market-mappings.ts'
-import {
-  DexScreenerMarketChangeService,
-  OneClickAssetPriceService
-} from '../../../src/infrastructure/prices/index.ts'
+import { DexScreenerMarketChangeService } from '../../../src/store/price/dex-screener-market-change-service.ts'
+import { OneClickAssetPriceService } from '../../../src/store/price/one-click-asset-price-service.ts'
 import {
   BackgroundAssetPriceService,
   mergeAssetMarketChanges
-} from '../../../src/background/asset-prices.ts'
+} from '../../../src/store/price/sources.ts'
 import { createIntentsWalletAssetCatalog } from '../../../src/core/services/intents-wallet-assets.ts'
+import { BackgroundSwapTokenCatalog } from '../../../src/background/swap-token-catalog.ts'
 import {
   hasRetryablePortfolioPriceGap,
   summarizePortfolioFiat
-} from '../../../src/popup/services/portfolio-prices.ts'
+} from '../../../src/core/portfolio/portfolio-fiat.ts'
 
 function token(mapping, now, price, extra = {}) {
   return {
@@ -301,6 +300,39 @@ test('maps release assets to fixed DEX Screener pools without symbol discovery',
       mappings.some(mapping => assets.resolve(mapping.assetId).metadata.symbol === 'USDC')
     ).toBe(false)
   }
+})
+
+test('shares one in-flight token response between Swap and portfolio prices', async context => {
+  const { mappings } = createMappings()
+  const now = Date.now()
+  const catalog = uniqueSourceMappings(mappings).map(mapping => token(mapping, now, 2))
+  const originalFetch = globalThis.fetch
+  let requests = 0
+  context.after(() => {
+    globalThis.fetch = originalFetch
+  })
+  globalThis.fetch = async () => {
+    requests += 1
+    await new Promise(resolve => setImmediate(resolve))
+    return Response.json(catalog)
+  }
+  const swapCatalog = new BackgroundSwapTokenCatalog()
+  const service = new OneClickAssetPriceService({
+    mappings,
+    now: () => now,
+    cache: { get: async () => null, put: async () => {} },
+    readCatalog: options => swapCatalog.readOneClickCatalog(options)
+  })
+
+  const [tokens, prices] = await Promise.all([swapCatalog.readOneClickCatalog(), service.refresh()])
+
+  expect(requests).toBe(1)
+  expect(tokens).toEqual(catalog)
+  expect(prices.quotes).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ assetId: mappings[0].assetId, priceUsd: '2' })
+    ])
+  )
 })
 
 test('serves fresh prices, keeps bounded stale cache, and expires old quotes instead of using zero', async () => {

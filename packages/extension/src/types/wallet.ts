@@ -67,6 +67,7 @@ export interface AccountData {
   addresses: AccountAddresses
   derivationIndex: number
   birthdayHeight: number
+  requiresExplicitIncognitoSetup?: true
   isPinned: boolean
   isHidden: boolean
 }
@@ -188,6 +189,7 @@ export interface Transaction {
   timestamp: number
   network: Network
   notified?: boolean
+  backgroundSendStarted?: true
   chainHashes?: { hash: string; chain: string }[]
   depositAddress?: string
   quoteBinding?: QuoteBinding

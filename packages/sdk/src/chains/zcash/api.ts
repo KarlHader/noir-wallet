@@ -104,6 +104,10 @@ export class ZcashClient {
     return this.provider.request({ method: 'zcash_getAddresses' })
   }
 
+  async exportViewingKey(): Promise<string> {
+    return this.provider.request({ method: 'zcash_exportViewingKey' })
+  }
+
   async getPublicKey(options?: SignMessageOptions): Promise<{
     pubkey: string
     address: string

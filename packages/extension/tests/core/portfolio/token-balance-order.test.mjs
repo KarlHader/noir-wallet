@@ -7,13 +7,13 @@ function token(assetId, symbol, price, blockchain = 'eth') {
   return { assetId, symbol, price, blockchain, decimals: 18, priceUpdatedAt: '' }
 }
 
-test('sorts held tokens by fiat value before unpriced, zero, and unowned assets', () => {
+test('ranks held tokens using shared prices even when catalog prices disagree', () => {
   const tokens = [
     token('missing', 'MISSING', 100),
     token('zero', 'ZERO', 100),
-    token('unpriced', 'UNPRICED', 0),
-    token('second', 'SECOND', 10),
-    token('first', 'FIRST', 2)
+    token('unpriced', 'UNPRICED', 200),
+    token('second', 'SECOND', 100),
+    token('first', 'FIRST', 1)
   ]
   const balances = new Map([
     ['zero', '0'],
@@ -22,13 +22,17 @@ test('sorts held tokens by fiat value before unpriced, zero, and unowned assets'
     ['first', '100']
   ])
 
-  expect(sortTokensByBalanceValue(tokens, balances).map(item => item.assetId)).toEqual([
-    'first',
-    'second',
-    'unpriced',
-    'zero',
-    'missing'
+  const prices = new Map([
+    ['first', '2'],
+    ['second', '10']
   ])
+
+  expect(
+    sortTokensByBalanceValue(tokens, {
+      balances,
+      priceForToken: item => prices.get(item.assetId)
+    }).map(item => item.assetId)
+  ).toEqual(['first', 'second', 'unpriced', 'zero', 'missing'])
 })
 
 test('does not mutate provider order when balances are unavailable', () => {

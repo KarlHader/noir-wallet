@@ -8,7 +8,7 @@ import { useSwapTokenCatalog } from '@/popup/hooks/useSwapTokenCatalog'
 import { useNavigate } from '@/popup/provider/Router'
 import type { AccountNetworksView } from '@/popup/services/account-networks-client'
 import { buildShieldProviderGroups } from '@/popup/services/asset-domains'
-import type { PortfolioSnapshot } from '@/popup/services/portfolio-snapshot-store'
+import type { PortfolioSnapshot } from '@/store/balance'
 import type { selectShieldActions } from '@/popup/services/shield-action-selection'
 import { formatShieldProviderFiat } from '@/popup/services/shield-provider-presentation'
 import {

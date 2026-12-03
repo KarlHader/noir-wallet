@@ -733,6 +733,8 @@ test('full reset removes orphaned wallet storage and retained migration data', a
         },
         [`seed_${orphanWalletId}`]: { encryptedData: 'orphan' },
         [`hw_${orphanWalletId}`]: { encryptedData: 'orphan' },
+        'asset-prices:mainnet:user_asset_dex_pool_cache_v1': { version: 1 },
+        'asset-prices:testnet:user_asset_dex_pool_cache_v1': { version: 1 },
         walletData: { currentWalletId: orphanWalletId },
         legacy_wallet_data_migration_v1: {
           schemaVersion: 1,
@@ -873,6 +875,9 @@ test('full reset removes orphaned wallet storage and retained migration data', a
         pendingTransactions: storage.pending_transactions,
         pendingZcashTransactions: storage.pending_zcash_transactions,
         confidentialLocalKeys: Object.keys(storage).filter(key => key.startsWith('confidential_')),
+        userAssetPriceCacheKeys: Object.keys(storage).filter(key =>
+          key.endsWith(':user_asset_dex_pool_cache_v1')
+        ),
         confidentialSessionKeys: Object.keys(sessionStorage).filter(key =>
           key.startsWith('confidential_')
         ),
@@ -896,6 +901,7 @@ test('full reset removes orphaned wallet storage and retained migration data', a
     pendingZcashTransactions: [],
     confidentialLocalKeys: [],
     confidentialSessionKeys: [],
+    userAssetPriceCacheKeys: [],
     bitcoinDiscoveryDatabasePresent: false,
     bitcoinChangeDatabasePresent: false,
     bitcoinInputDatabasePresent: false,

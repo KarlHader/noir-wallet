@@ -6,6 +6,7 @@ import {
 } from '@/core/activity'
 import { EvmRpcError } from './evm-rpc-client'
 import {
+  hasObservedEvmReceipt,
   isIndexedBaseAcrossReceipt,
   isZeroValueEvmTokenActivity,
   removeSupersededEvmReceipts
@@ -321,8 +322,13 @@ export function createCachedEvmActivityHistorySource(
         : previous
       const attemptedAt = now()
       try {
+        const { receiptTransactionHash, ...historyInput } = input
+        if (predecessor && receiptTransactionHash !== undefined && latestPrevious) {
+          const items = normalizeItems(latestPrevious.items, input.scope)
+          if (hasObservedEvmReceipt(items, receiptTransactionHash)) return items
+        }
         const sourceInput = {
-          ...input,
+          ...historyInput,
           address,
           fromBlock:
             (input.historyPageCount ?? 1) > 1
@@ -406,7 +412,10 @@ export function createCachedEvmActivityHistorySource(
         logInfo(
           `[EVM History] cache hit chain=${options.chainId} items=${items.length} successful=${cached.successfulSyncAt !== null}`
         )
+        const receiptHash = input.receiptTransactionHash
+        if (receiptHash !== undefined && hasObservedEvmReceipt(items, receiptHash)) return items
         if (
+          receiptHash !== undefined ||
           currentTime >= retryAfter ||
           cached.items.some(isLegacyInferredEvmActivity) ||
           (input.historyPageCount ?? 1) > 1

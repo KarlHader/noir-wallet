@@ -35,13 +35,16 @@ export function ZcashSyncProgress({
   className,
   showLabel = false
 }: ZcashSyncProgressProps) {
-  const progressLabel = latestHeight > 0 && syncProgress > 0 ? `${syncProgress}%` : 'Syncing'
+  const percent = latestHeight > 0 && syncProgress > 0 ? `${syncProgress}%` : null
+  const statusLabel = 'Zcash Syncing'
+  const progressLabel = percent ?? 'Syncing'
+  const badgeLabel = showLabel ? [statusLabel, percent].filter(Boolean).join(' · ') : progressLabel
 
   return (
     <Tooltip
       content={
         <div className="flex flex-col items-center gap-0.5">
-          <span className="text-xs font-semibold">Zcash Syncing</span>
+          <span className="text-xs font-semibold">{statusLabel}</span>
           <span className="font-mono text-[10px] opacity-80">
             Height: {formatSyncHeight(currentHeight)} / {formatSyncHeight(latestHeight)}
           </span>
@@ -65,11 +68,7 @@ export function ZcashSyncProgress({
         )}
       >
         <Icon icon="lucide:refresh-cw" width={10} height={10} className="animate-spin" />
-        <span>
-          {showLabel
-            ? `Zcash Syncing${progressLabel === 'Syncing' ? '' : ` · ${progressLabel}`}`
-            : progressLabel}
-        </span>
+        <span>{badgeLabel}</span>
       </div>
     </Tooltip>
   )

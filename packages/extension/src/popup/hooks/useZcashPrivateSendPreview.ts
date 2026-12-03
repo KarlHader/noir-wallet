@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FeeTier } from '@/config/fee'
-import { ZEC_ZCASH_ASSET } from '@/config/intents'
 import { safeBig } from '@/lib/big'
-import { isPublicPrivateSendRecipient } from '@/popup/services/evm-send-validation'
 import { buildZcashPublicPrivateSendPreviewRequest } from '@/popup/services/public-private-send-preview'
 import { rheaSwapClient, getRheaSwapErrorMessage } from '@/popup/services/rhea-swap-client'
 import { isRheaSwapQuoteFresh, getRheaSwapQuoteDeadline } from '@/popup/services/swap-page-model'
@@ -39,7 +37,7 @@ export function useZcashPrivateSendPreview({
   const key =
     enabled &&
     sender &&
-    isPublicPrivateSendRecipient(ZEC_ZCASH_ASSET, recipient) &&
+    recipient &&
     safeBig(amount || '0').gt(0) &&
     safeBig(amount || '0').lte(available)
       ? JSON.stringify([scopeKey, sender, recipient, amount, feeTier, slippage, quoteMode])

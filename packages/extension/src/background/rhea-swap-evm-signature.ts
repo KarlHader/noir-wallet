@@ -1,5 +1,5 @@
 import { writeLocalActivity } from '@/infrastructure/persistence/repositories/local-activity'
-import type { RheaSwapService } from '@/core/services/rhea-swap'
+import type { RheaSwapService } from './rhea-swap-service'
 import type {
   RheaSwapEvmSignatureReview,
   RheaSwapSignedOrderResult
@@ -36,6 +36,12 @@ import {
   IndexedDbTransactionRepository
 } from '@/infrastructure/persistence/repositories'
 import { RHEA_SWAP_TRANSACTION_MONITOR_ALARM } from './rhea-swap-transaction-monitor'
+import {
+  ChromeSessionRheaSwapPendingStore,
+  readRheaSwapStoredString as readString,
+  type RheaSwapPendingStore
+} from './rhea-swap-pending-store'
+import { completeRheaSwapExecution, recoverRheaSwapExecutions } from './rhea-swap-execution'
 
 type PendingSignature = Readonly<{
   schemaVersion: 1
@@ -61,26 +67,6 @@ type PendingSignature = Readonly<{
   }>
   signature?: string
 }>
-
-export interface RheaSwapSignaturePendingStore {
-  readonly get: (quoteHandle: string) => Promise<PendingSignature | null>
-  readonly list: () => Promise<readonly PendingSignature[]>
-  readonly put: (value: PendingSignature) => Promise<void>
-  readonly delete: (quoteHandle: string) => Promise<void>
-}
-
-function readString(value: unknown, label: string, maximum = 512): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > maximum ||
-    value.trim() !== value ||
-    /[\u0000-\u001f\u007f-\u009f]/.test(value)
-  ) {
-    throw new Error(`${label} is invalid`)
-  }
-  return value
-}
 
 function parsePending(value: unknown): PendingSignature {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -200,34 +186,6 @@ function parsePending(value: unknown): PendingSignature {
   })
 }
 
-export class ChromeSessionRheaSwapSignatureStore implements RheaSwapSignaturePendingStore {
-  async get(quoteHandle: string): Promise<PendingSignature | null> {
-    const key = this.key(quoteHandle)
-    const value = (await chrome.storage.session.get(key))[key]
-    return value === undefined ? null : parsePending(value)
-  }
-
-  async put(value: PendingSignature): Promise<void> {
-    const parsed = parsePending(value)
-    await chrome.storage.session.set({ [this.key(parsed.quoteHandle)]: parsed })
-  }
-
-  async list(): Promise<readonly PendingSignature[]> {
-    const stored = await chrome.storage.session.get(null)
-    return Object.entries(stored)
-      .filter(([key]) => key.startsWith('rhea_swap_signature:'))
-      .map(([, value]) => parsePending(value))
-  }
-
-  async delete(quoteHandle: string): Promise<void> {
-    await chrome.storage.session.remove(this.key(quoteHandle))
-  }
-
-  private key(quoteHandle: string): string {
-    return `rhea_swap_signature:${encodeURIComponent(readString(quoteHandle, 'RHEA Swap quote handle', 160))}`
-  }
-}
-
 export interface RheaSwapEvmSignatureCoordinatorOptions {
   readonly service: Pick<
     RheaSwapService,
@@ -237,7 +195,7 @@ export interface RheaSwapEvmSignatureCoordinatorOptions {
     EvmMultichainSigningClient,
     'deriveGlobalPea' | 'prepare' | 'confirm' | 'cancel'
   >
-  readonly pending: RheaSwapSignaturePendingStore
+  readonly pending: RheaSwapPendingStore<PendingSignature>
   readonly repository: Pick<TransactionRepository, 'create'>
   readonly loadContext: (chainId: string) => Promise<ActiveEvmPortfolioContext | null>
   readonly scheduleMonitoring: () => Promise<void>
@@ -524,18 +482,18 @@ export class RheaSwapEvmSignatureCoordinator {
     if (persisted.status === 'id-conflict') {
       throw new Error('RHEA Swap order transaction ID conflicts with an existing record')
     }
-    await this.options.scheduleMonitoring()
-    await this.options.service.reportSubmission(quoteHandle).catch(() => {})
-    await this.options.pending.delete(quoteHandle)
-    return Object.freeze({ submission, graph: persisted.graph })
+    return completeRheaSwapExecution(this.options, quoteHandle, {
+      submission,
+      graph: persisted.graph
+    })
   }
 
-  async recoverSigned(): Promise<number> {
-    const pending = (await this.options.pending.list()).filter(value => value.signature)
-    const results = await Promise.allSettled(
-      pending.map(value => this.confirm(value.quoteHandle, value.payloadFingerprint))
+  recoverSigned(): Promise<number> {
+    return recoverRheaSwapExecutions(
+      this.options.pending,
+      value => Boolean(value.signature),
+      (quoteHandle, fingerprint) => this.confirm(quoteHandle, fingerprint)
     )
-    return results.filter(result => result.status === 'fulfilled').length
   }
 
   async cancel(quoteHandle: string): Promise<void> {
@@ -717,7 +675,7 @@ export function createBackgroundRheaSwapEvmSignatureCoordinator(
   return new RheaSwapEvmSignatureCoordinator({
     service,
     signer,
-    pending: new ChromeSessionRheaSwapSignatureStore(),
+    pending: new ChromeSessionRheaSwapPendingStore('evm', parsePending),
     repository: new IndexedDbTransactionRepository(),
     loadContext: chainId => loadActiveEvmPortfolioContext(storage, chainId),
     ledger: {

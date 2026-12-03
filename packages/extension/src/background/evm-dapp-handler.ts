@@ -11,7 +11,7 @@ import {
   observeDAppRequest,
   type DAppAnalyticsSink
 } from './dapp-analytics'
-import { ConfidentialFundingApiError } from './confidential-funding-api'
+import { ConfidentialFundingApiError } from '@/services/confidential/confidential-funding-api'
 import type { EvmNetworkConfig } from '@/config/networks'
 import {
   EvmRpcError,
@@ -1396,7 +1396,6 @@ export class BackgroundEvmDAppHandler {
         },
         await ledgerEvmPersonalSummary(this.chainId, active.address, parsed.message),
         parsed.message,
-        { method: 'personal_sign', message: parsed.displayMessage },
         tabInfo
       )
     }
@@ -1411,7 +1410,6 @@ export class BackgroundEvmDAppHandler {
         addressIndex: active.addressIndex,
         message: parsed.message
       },
-      { method: 'personal_sign', message: parsed.displayMessage },
       tabInfo
     )
   }
@@ -1439,7 +1437,6 @@ export class BackgroundEvmDAppHandler {
         },
         ledgerEvmTypedDataSummary(this.chainId, active.address, typedData),
         new TextEncoder().encode(parsed.typedDataJson),
-        { method: 'eth_signTypedData_v4', primaryType: parsed.primaryType },
         tabInfo
       )
     }
@@ -1453,7 +1450,6 @@ export class BackgroundEvmDAppHandler {
         addressIndex: active.addressIndex,
         typedDataJson: parsed.typedDataJson
       },
-      { method: 'eth_signTypedData_v4', primaryType: parsed.primaryType },
       tabInfo
     )
   }
@@ -1462,7 +1458,6 @@ export class BackgroundEvmDAppHandler {
     origin: string,
     active: ActiveEvmDAppAccount,
     payload: Parameters<EvmMultichainSigningClient['prepare']>[1],
-    display: Readonly<Record<string, unknown>>,
     tabInfo: EvmDAppTabInfo
   ): Promise<string> {
     const prepared = await this.options.signer.prepare(
@@ -1476,7 +1471,6 @@ export class BackgroundEvmDAppHandler {
         chainName: this.options.network.displayName,
         executionMode: active.executionMode,
         review: prepared,
-        ...display,
         ...dappApprovalMetadata(tabInfo)
       })
       if (!decision.approved) {
@@ -1515,7 +1509,6 @@ export class BackgroundEvmDAppHandler {
     request: Extract<LedgerEvmSigningRequest, { kind: 'personal-sign' | 'typed-data' }>,
     summary: Awaited<ReturnType<typeof ledgerEvmPersonalSummary>>,
     payload: Uint8Array,
-    display: Readonly<Record<string, unknown>>,
     tabInfo: EvmDAppTabInfo
   ): Promise<string> {
     if (!this.options.transferController)
@@ -1539,7 +1532,6 @@ export class BackgroundEvmDAppHandler {
         payloadFingerprint: { algorithm: 'sha256', digestHex: payloadFingerprint },
         expiresAt
       },
-      ...display,
       ...dappApprovalMetadata(tabInfo)
     })
     if (!decision.approved)

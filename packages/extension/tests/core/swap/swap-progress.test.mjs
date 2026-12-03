@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { useTransactionResultStore } from '../../../src/store/transaction-result-store.ts'
 import {
   getRheaSwapProgressStatus,
+  getZcashRheaSwapProgress,
   mergeSwapProgressStatus
 } from '../../../src/lib/swap-progress.ts'
 import {
@@ -14,6 +15,37 @@ const hash = (role, value, status = 'broadcast') => ({
   role,
   status,
   evidence: { transactionHash: value }
+})
+
+test('recovers Zcash RHEA transfer and swap settlement only from the bound order', () => {
+  const transfer = {
+    type: 'swap',
+    fromType: 'transparent',
+    confirmations: 15,
+    status: 'confirming',
+    quoteBinding: {
+      provider: 'rhea-cross-chain-dex',
+      userAction: 'transfer',
+      quoteHandle: 'reviewed'
+    }
+  }
+  assert.equal(getZcashRheaSwapProgress(transfer, 'reviewed', null).status, 'PENDING_DEPOSIT')
+  const settled = { ...transfer, status: 'success', destinationTxHash: 'destination' }
+  assert.deepEqual(getZcashRheaSwapProgress(settled, 'reviewed', null), {
+    status: 'SUCCESS',
+    swapDetails: { destinationChainTxHashes: [{ hash: 'destination' }] }
+  })
+  assert.equal(getZcashRheaSwapProgress(settled, 'other', null), null)
+  const swap = {
+    ...settled,
+    fromType: 'shielded',
+    quoteBinding: { ...settled.quoteBinding, userAction: 'swap' }
+  }
+  const processing = { status: 'PROCESSING', destinationAsset: 'eip155:56/slip44:714' }
+  const progress = getZcashRheaSwapProgress(swap, 'reviewed', processing)
+  assert.equal(progress.status, 'SUCCESS')
+  assert.equal(progress.destinationAsset, processing.destinationAsset)
+  assert.deepEqual(progress.swapDetails.destinationChainTxHashes, [{ hash: 'destination' }])
 })
 
 test('binds a Zcash Swap activity before broadcast and ignores callbacks for a different quote', () => {

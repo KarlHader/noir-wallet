@@ -56,37 +56,27 @@ test('shows the useful minimum from RHEA quote and swap errors', () => {
   expect(isSwapQuotePriceMoved(new RheaSwapClientError('Slippage tolerance exceeded'))).toBe(false)
 })
 
-test('hydrates a prewarmed public catalog without a token request and keeps its expiry', async () => {
-  let now = 100
-  let reads = 0
+test('shares one catalog request and retains the last complete snapshot after a failed refresh', async () => {
   let sends = 0
+  let unavailable = false
   const request = { direction: 'from', tokenListChainIds: [1] }
   const result = { tokens: [{ ...token(), sources: ['nearintents'] }], failedChainIds: [] }
-  const client = createRheaSwapClient(
-    async () => {
-      sends++
-      return { result }
-    },
-    {
-      now: () => now,
-      readPersistentCatalog: async () => {
-        reads++
-        return { result, expiresAt: 200 }
-      }
-    }
-  )
+  const client = createRheaSwapClient(async () => {
+    sends++
+    return { result: unavailable ? { tokens: [], failedChainIds: [1] } : result }
+  })
   const [first, second] = await Promise.all([
-    client.hydrateCachedTokens(request),
-    client.hydrateCachedTokens(request)
+    client.listTokens(request),
+    client.listTokens(request)
   ])
   expect(first).toEqual(result)
   expect(second).toEqual(result)
-  expect(reads).toBe(1)
-  expect(await client.listTokens(request)).toEqual(result)
-  expect(sends).toBe(0)
-  now = 200
   expect(await client.listTokens(request)).toEqual(result)
   expect(sends).toBe(1)
+  unavailable = true
+  expect((await client.listTokens(request, { refresh: true })).failedChainIds).toEqual([1])
+  expect(sends).toBe(2)
+  expect(client.readCachedTokens(request)).toEqual(result)
 })
 
 test('retains both directions for every supported chain without evicting source catalogs', async () => {

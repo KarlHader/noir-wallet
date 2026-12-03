@@ -4,7 +4,7 @@ import type {
   TransactionAccountScope,
   TransactionGraph
 } from '@/core/transactions/domain'
-import type { RheaSwapService } from '@/core/services/rhea-swap'
+import type { RheaSwapService } from './rhea-swap-service'
 import type { SigningSummary } from '@/core/keyring/domain'
 import { getRheaSwapQuoteDeadline } from '@/core/services/rhea-swap/rhea-swap-quote-validity'
 import {

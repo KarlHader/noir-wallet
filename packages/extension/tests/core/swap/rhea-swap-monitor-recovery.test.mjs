@@ -13,6 +13,11 @@ import {
   recoverSignedRheaSwapsAndPoll
 } from '../../../src/background/rhea-swap-transaction-monitor.ts'
 import { ChromeRheaSwapQuoteStore } from '../../../src/background/rhea-swap.ts'
+import { ChromeSessionRheaSwapPendingStore } from '../../../src/background/rhea-swap-pending-store.ts'
+import { prepareRheaSwapZcashDestinationCatchUp } from '../../../src/background/rhea-swap-zcash-sync.ts'
+import { getZcashChainId } from '../../../src/core/chains/registry/index.ts'
+import { normalizeOrderStatus } from '../../../src/core/services/rhea-swap/rhea-swap-protocol.ts'
+import { parseConfidentialOneClickStatus } from '../../../src/services/confidential/confidential-funding-api.ts'
 import { resolveRheaSwapCanonicalAssetId } from '../../../src/core/services/rhea-swap/rhea-swap-asset-identity.ts'
 import {
   getRheaSwapQuoteDeadline,
@@ -23,7 +28,7 @@ import { resolveRheaSwapDestinationIdentity } from '../../../src/popup/services/
 import {
   MemoryRheaSwapQuoteSessionStore,
   RheaSwapService
-} from '../../../src/core/services/rhea-swap/rhea-swap-service.ts'
+} from '../../../src/background/rhea-swap-service.ts'
 
 const protocolUsdc = 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near'
 const canonicalUsdc = 'eip155:42161/erc20:0xaf88d065e77c8cc2239327c5edb3a432268e5831'
@@ -33,11 +38,11 @@ const scope = {
   accountId: 'account:monitor'
 }
 
-function storage() {
+function storage(area = 'local') {
   const values = new Map()
   globalThis.chrome = {
     storage: {
-      local: {
+      [area]: {
         async get(key) {
           if (key === null) return Object.fromEntries(values)
           return { [key]: values.get(key) }
@@ -57,6 +62,34 @@ function storage() {
   }
   return values
 }
+
+it('recovers existing pending swap records by chain and deletes only the completed record', async () => {
+  const values = storage('session')
+  const quoteHandle = 'rhea-quote:monitor'
+  const nearRecord = { quoteHandle, signedTransactions: ['near-signed'] }
+  const solanaRecord = { quoteHandle, signedTransaction: 'solana-signed' }
+  const evmRecord = { quoteHandle, signature: 'evm-signed' }
+  values.set('rhea_swap_near:rhea-quote%3Amonitor', nearRecord)
+  values.set('rhea_swap_solana:rhea-quote%3Amonitor', solanaRecord)
+  values.set('rhea_swap_signature:rhea-quote%3Amonitor', evmRecord)
+
+  const near = new ChromeSessionRheaSwapPendingStore('near', record => record)
+  const solana = new ChromeSessionRheaSwapPendingStore('solana', record => record)
+  const evm = new ChromeSessionRheaSwapPendingStore('evm', record => record)
+
+  assert.deepEqual(await near.list(), [nearRecord])
+  assert.deepEqual(await solana.list(), [solanaRecord])
+  assert.deepEqual(await evm.list(), [evmRecord])
+  assert.deepEqual(await solana.get(quoteHandle), solanaRecord)
+
+  const broadcastSolanaRecord = { ...solanaRecord, broadcastAt: 1000 }
+  await solana.put(broadcastSolanaRecord)
+  assert.deepEqual(values.get('rhea_swap_solana:rhea-quote%3Amonitor'), broadcastSolanaRecord)
+  await solana.delete(quoteHandle)
+  assert.equal(await solana.get(quoteHandle), null)
+  assert.deepEqual(await near.get(quoteHandle), nearRecord)
+  assert.deepEqual(await evm.get(quoteHandle), evmRecord)
+})
 
 function transaction() {
   return {
@@ -349,6 +382,80 @@ it('restores the transfer action only from the matching private-send quote sessi
     )
     assert.equal(values.get('rhea_swap_pending_transactions').length, 1)
   }
+})
+
+it('settles an external Zcash private send when catch-up marker storage is unavailable', async () => {
+  const values = storage()
+  const tx = transaction()
+  const destinationHash = 'b'.repeat(64)
+  const recipient = 'fixture-external-recipient'
+  const ownerRequest = {
+    confidentiality: 'basic',
+    depositType: 'ORIGIN_CHAIN',
+    recipientType: 'DESTINATION_CHAIN',
+    recipient
+  }
+  tx.quoteBinding = {
+    ...tx.quoteBinding,
+    userAction: 'transfer',
+    isCrossChain: false,
+    destinationAsset: `${getZcashChainId('mainnet')}/slip44:133`,
+    destinationChain: 'zcash'
+  }
+  let markerAttempt
+  const monitor = new RheaSwapTransactionMonitor(
+    {
+      async canRecoverTransactionSubmission() {
+        return true
+      },
+      async recordTransactionSubmission() {},
+      async reportSubmission() {},
+      async getOrderStatus() {
+        const order = parseConfidentialOneClickStatus(
+          {
+            status: 'SUCCESS',
+            quoteResponse: { quoteRequest: ownerRequest, quote: { depositAddress: 'deposit' } },
+            swapDetails: { destinationChainTxHashes: [{ hash: destinationHash, explorerUrl: '' }] }
+          },
+          'deposit'
+        )
+        return { status: normalizeOrderStatus(order), destinationHash: order.transactionHash }
+      },
+      async discard() {}
+    },
+    {
+      loadZcashTransactions: async key => (key === scope.accountKey ? [tx] : []),
+      updateZcashTransaction: async (key, id, updates) => {
+        assert.equal(key, scope.accountKey)
+        assert.equal(id, tx.id)
+        Object.assign(tx, updates)
+      },
+      prepareZcashDestinationCatchUp: destinationScope =>
+        prepareRheaSwapZcashDestinationCatchUp(destinationScope, {
+          getNetwork: () => 'mainnet',
+          getActiveScope: () => ({ network: 'mainnet', ...scope }),
+          accountExists: () => true,
+          markNeedsCatchUp: async (walletId, accountId) => {
+            markerAttempt = { walletId, accountId, status: tx.status, hash: tx.destinationTxHash }
+            throw new Error('catch-up marker unavailable')
+          },
+          catchUp: async () => assert.fail('Unexpected wallet catch-up'),
+          onCatchUpError: assert.fail
+        })
+    }
+  )
+  assert.equal(await monitor.restorePendingZcashSwaps([scope]), 1)
+  await monitor.check(values.get('rhea_swap_pending_transactions')[0])
+  assert.equal(tx.status, 'success')
+  assert.equal(tx.destinationTxHash, destinationHash)
+  assert.equal(tx.txHash, 'a'.repeat(64))
+  assert.deepEqual(markerAttempt, {
+    walletId: scope.walletId,
+    accountId: scope.accountId,
+    status: 'success',
+    hash: destinationHash
+  })
+  assert.deepEqual(values.get('rhea_swap_pending_transactions'), [])
 })
 
 it('settles the original Zcash record and retries reporting without polling a terminal order', async () => {

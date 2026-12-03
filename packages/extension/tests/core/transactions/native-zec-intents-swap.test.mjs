@@ -1,5 +1,6 @@
 import { after, test } from 'node:test'
 import { expect } from '@playwright/test'
+import { ONE_CLICK_TOKEN_CATALOG_URL } from '../../../src/config/intents.ts'
 import { zatsToZec, zecToZats } from '../../../src/core/services/native-zec-intents-swap.ts'
 
 globalThis.location = {
@@ -18,7 +19,7 @@ const {
   readNativeZecIntentsSwapStatus
 } = await import('../../../src/background/native-zec-intents-swap.ts')
 const { ConfidentialFundingApi } =
-  await import('../../../src/background/confidential-funding-api.ts')
+  await import('../../../src/services/confidential/confidential-funding-api.ts')
 after(() => {
   delete globalThis.chrome
   delete globalThis.location
@@ -304,9 +305,27 @@ test('native ZEC Intents spend binds the approved quote and survives coordinator
     expect(values.has(`native_zec_intents_swap:${quoteId}`)).toBe(false)
     expect(values.has('native_zec_intents_swap:quote-three')).toBe(true)
     const terminalBinding = values.get('native_zec_intents_swap:quote-three').quoteBinding
-    await markNativeZecIntentsSwapTerminal(terminalBinding, 'transaction-three', 'SUCCESS')
-    expect(values.get('native_zec_intents_swap:quote-three').terminalStatus).toBe('SUCCESS')
+    await expect(
+      markNativeZecIntentsSwapTerminal(terminalBinding, 'transaction-two', 'FAILED')
+    ).rejects.toThrow('terminal status changed')
+    await expect(
+      markNativeZecIntentsSwapTerminal(
+        { ...terminalBinding, minAmountOut: '899' },
+        'transaction-three',
+        'FAILED'
+      )
+    ).rejects.toThrow('terminal status changed')
+    expect(values.get('native_zec_intents_swap:quote-three').terminalAt).toBeUndefined()
+    await markNativeZecIntentsSwapTerminal(terminalBinding, 'transaction-three', 'FAILED')
     const settled = values.get('native_zec_intents_swap:quote-three')
+    expect(settled).toMatchObject({
+      claimedTransactionId: 'transaction-three',
+      terminalStatus: 'FAILED',
+      terminalAt: expect.any(Number)
+    })
+    await expect(
+      markNativeZecIntentsSwapTerminal(terminalBinding, 'transaction-three', 'SUCCESS')
+    ).rejects.toThrow('terminal status changed')
     values.set('native_zec_intents_swap:quote-three', { ...settled, terminalAt: expiredAt })
     await expect(coordinator.prepare(newRequest)).rejects.toThrow('Native ZEC asset is unavailable')
     expect(values.has('native_zec_intents_swap:quote-three')).toBe(false)
@@ -346,6 +365,9 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
   let switchDuringIdentityResolution = false
   let identityResolutionCount = 0
   let hardwareViewer
+  let catalogUnavailable = false
+  let clockOffsetMs = 0
+  const originalNow = Date.now
   const originalChrome = globalThis.chrome
   const originalFetch = globalThis.fetch
   const originalLocks = Object.getOwnPropertyDescriptor(globalThis.navigator, 'locks')
@@ -374,6 +396,7 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
   })
   const oneClickApiUrl = 'https://example.test/proxy/1click/v0'
   const api = new ConfidentialFundingApi({ oneClickApiUrl }, '', '')
+  Date.now = () => originalNow() + clockOffsetMs
   globalThis.fetch = async (url, init) => {
     if (url === `${oneClickApiUrl}/quote`) {
       const quoteRequest = JSON.parse(init.body)
@@ -401,6 +424,8 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
         }
       })
     }
+    if (url === ONE_CLICK_TOKEN_CATALOG_URL && catalogUnavailable)
+      throw new TypeError('Failed to fetch')
     return Response.json([
       {
         assetId: protocolAssetId,
@@ -469,7 +494,7 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
     await expect(coordinator.prepare(request)).rejects.toThrow(
       'Native ZEC Intents Swap account changed'
     )
-    expect(values.size).toBe(0)
+    expect([...values.keys()].filter(key => key.startsWith('native_zec_intents_swap:'))).toEqual([])
     activeAccountId = 'account-one'
     switchDuringAuthorization = false
     switchDuringIdentityResolution = true
@@ -477,7 +502,7 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
     await expect(coordinator.prepare(request)).rejects.toThrow(
       'Native ZEC Intents Swap account changed'
     )
-    expect(values.size).toBe(0)
+    expect([...values.keys()].filter(key => key.startsWith('native_zec_intents_swap:'))).toEqual([])
     activeAccountId = 'account-one'
     switchDuringIdentityResolution = false
     const review = await coordinator.prepare(request)
@@ -545,6 +570,9 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
       }
     })
     expect(await coordinator.cancel(review.quoteId)).toBe(true)
+    clockOffsetMs = 61_000
+    catalogUnavailable = true
+    await expect(coordinator.prepare(request)).rejects.toThrow('Failed to fetch')
     await coordinator.prepare({ ...request, userAction: undefined })
     expect(quoteRequests.at(-1)).toMatchObject({
       dry: false,
@@ -554,6 +582,8 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
     const priorReview = await coordinator.prepare({ ...request, userAction: undefined })
     expect(await coordinator.cancel(priorReview.quoteId)).toBe(true)
 
+    clockOffsetMs += 61_000
+    catalogUnavailable = false
     hardwareViewer = { chainFamily: 'evm', walletAddress: recipient, signingMode: 'public' }
     switchDuringAuthorization = true
     const hardwareReview = await coordinator.prepare(request)
@@ -572,14 +602,15 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
       fundingSource: 'shielded',
       requestId: 'ledger-shielded-zec-confidential-swap'
     })
-    const ledgerShieldedBinding = (await coordinator.get(ledgerShieldedReview.quoteId))
-      .quoteBinding
+    const ledgerShieldedBinding = (await coordinator.get(ledgerShieldedReview.quoteId)).quoteBinding
     expect(ledgerShieldedBinding).toMatchObject({
       fundingSource: 'shielded',
       refundTo: refundAddress,
       oneClickOrder: { depositAddress: ledgerShieldedDepositAddress, viewer: hardwareViewer }
     })
-    expect(readNativeZecIntentsStatusViewer(ledgerShieldedBinding, 'mainnet')).toEqual(hardwareViewer)
+    expect(readNativeZecIntentsStatusViewer(ledgerShieldedBinding, 'mainnet')).toEqual(
+      hardwareViewer
+    )
     const spend = {
       walletId: request.walletId,
       accountId: request.accountId,
@@ -589,9 +620,9 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
       amount: '2',
       fundingSource: 'shielded'
     }
-    await expect(coordinator.claimSpend({ ...spend, fundingSource: 'transparent' })).rejects.toThrow(
-      'quote changed or was already submitted'
-    )
+    await expect(
+      coordinator.claimSpend({ ...spend, fundingSource: 'transparent' })
+    ).rejects.toThrow('quote changed or was already submitted')
     expect(await coordinator.claimSpend(spend)).toBe(ledgerShieldedReview.expiresAt)
 
     const storedKey = `native_zec_intents_swap:${hardwareReview.quoteId}`
@@ -603,6 +634,7 @@ test('native ZEC Confidential destination binds the internal ZEC asset and activ
       'Native ZEC 1Click order binding is invalid'
     )
   } finally {
+    Date.now = originalNow
     globalThis.chrome = originalChrome
     globalThis.fetch = originalFetch
     if (originalLocks === undefined) delete globalThis.navigator.locks

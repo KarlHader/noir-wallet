@@ -16,7 +16,7 @@ import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import type { EvmNetworkConfig } from '@/config/networks'
 import { IndexedDbStorageV2Repository } from '@/infrastructure/persistence/repositories'
 import type { StorageV2GenerationId, StorageV2ReadRepository } from '@/ports/repositories'
-import { createBackgroundBitcoinAddressBalancesCoordinator } from './bitcoin-address-balances'
+import type { BitcoinAddressBalanceCatalog } from './bitcoin-address-balances'
 import {
   DEFAULT_BITCOIN_ADDRESS_TYPE,
   getBitcoinAccountPreferences
@@ -221,9 +221,9 @@ export class AdditionalReceiveTargetsCoordinator {
 }
 
 export function createBackgroundAdditionalReceiveTargetsCoordinator(
-  customEvmNetworks: readonly EvmNetworkConfig[] = []
+  customEvmNetworks: readonly EvmNetworkConfig[],
+  readBitcoinAddressBalances: () => Promise<BitcoinAddressBalanceCatalog | null>
 ): AdditionalReceiveTargetsCoordinator {
-  const bitcoinBalances = createBackgroundBitcoinAddressBalancesCoordinator()
   const bitcoinPreferences = getBitcoinAccountPreferences()
   return new AdditionalReceiveTargetsCoordinator({
     repository: new IndexedDbStorageV2Repository(),
@@ -250,7 +250,7 @@ export function createBackgroundAdditionalReceiveTargetsCoordinator(
           addressType: activeAddressType
         })
       }
-      const catalog = await bitcoinBalances.readActive()
+      const catalog = await readBitcoinAddressBalances()
       if (
         !catalog ||
         catalog.walletId !== scope.keyDomainId ||

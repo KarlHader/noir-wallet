@@ -29,11 +29,12 @@ import {
   getBundledInitialProductAssetDefinitions
 } from '../../../src/core/chains/registry/index.ts'
 import { hidePortfolioAssets } from '../../../src/core/portfolio/portfolio-visibility.ts'
-import { buildPortfolioReadModel, parsePortfolioReadModel } from '../../../src/core/portfolio/index.ts'
-import { findAssetPrice } from '../../../src/core/prices/asset-price.ts'
+import {
+  buildPortfolioReadModel,
+  parsePortfolioReadModel
+} from '../../../src/core/portfolio/index.ts'
 import { getAssetProtocolSourceMappings } from '../../../src/core/prices/asset-market-mappings.ts'
-import { listStandaloneNearConfidentialHoldings } from '../../../src/popup/services/near-confidential-holdings.ts'
-import { withConfidentialAssetPrices } from '../../../src/popup/services/portfolio-prices.ts'
+import { listStandaloneNearConfidentialHoldings } from '../../../src/core/portfolio/near-confidential-holdings.ts'
 import { getAssetDetailCategories } from '../../../src/popup/services/asset-detail-balance.ts'
 
 test('projects Shield-only holdings independently of Public assets and preserves unknown tokens', () => {
@@ -105,8 +106,7 @@ test('projects Shield-only holdings independently of Public assets and preserves
       availableRaw: '42',
       assetId,
       chainId: 'eip155:1',
-      decimals: 6,
-      priceUsd: '1'
+      decimals: 6
     }),
     expect.objectContaining({
       tokenId: confidentialPrivateTokenId(zcashProtocolId),
@@ -341,9 +341,7 @@ test('projects a Confidential-only EVM token as its registered portfolio asset',
     chainId,
     decimals: 18,
     symbol: 'RHEA',
-    availableRaw: '16533370000000000000',
-    priceUsd: '0.032',
-    priceUpdatedAt: new Date().toISOString()
+    availableRaw: '16533370000000000000'
   }
   const definition = {
     chainId,
@@ -411,9 +409,6 @@ test('projects a Confidential-only EVM token as its registered portfolio asset',
   })
   expect(parsePortfolioReadModel(structuredClone(projected), chains, registry)).toEqual(projected)
   expect(listStandaloneNearConfidentialHoldings(projected, projected, null)).toEqual([])
-  expect(findAssetPrice(withConfidentialAssetPrices(projected, null), assetId)?.priceUsd).toBe(
-    '0.032'
-  )
   expect(getAssetDetailCategories(projectedAsset, projected, true, '0.032').raw).toEqual({
     all: holding.availableRaw,
     public: '0',
@@ -529,7 +524,10 @@ test('only projects Confidential zero after a confirmed empty balance read', asy
     confidentialRaw: '0'
   })
   expect(knownZero.confidential).toEqual({
-    status: 'ready', freshness: 'fresh', updatedAt: 1000, assets: []
+    status: 'ready',
+    freshness: 'fresh',
+    updatedAt: 1000,
+    assets: []
   })
 
   snapshot = {
@@ -540,7 +538,9 @@ test('only projects Confidential zero after a confirmed empty balance read', asy
   }
   const stale = await coordinator.enrichPortfolio(model, false)
   expect(stale.confidential).toMatchObject({
-    status: 'ready', freshness: 'stale', updatedAt: 1000
+    status: 'ready',
+    freshness: 'stale',
+    updatedAt: 1000
   })
   expect(stale.assets[0]).toMatchObject({
     freshness: 'stale',
@@ -550,92 +550,122 @@ test('only projects Confidential zero after a confirmed empty balance read', asy
   expect(stale.chains[0].status).toBe('partial')
 })
 
-test('notifies Portfolio only after a successful Confidential refresh for the active account', { timeout: 5000 }, async () => {
-  const previousChrome = globalThis.chrome
-  const storage = { get: async () => ({}), set: async () => {}, remove: async () => {} }
-  const updates = []
-  globalThis.chrome = {
-    storage: { local: storage, session: storage },
-    runtime: { sendMessage: async message => updates.push(message) }
-  }
-  const { getConfidentialFundingMessageHandler } = await import(
-    '../../../src/background/confidential-funding-messages.ts'
-  )
-  const scope = { network: 'mainnet', keyDomainId: 'wallet:one', accountId: 'account:one' }
-  const message = { scope, authorize: true }
-  const handler = getConfidentialFundingMessageHandler('REFRESH_CONFIDENTIAL_BALANCES')
-  const { AccountContextTransitionCoordinator } = await import(
-    '../../../src/background/account-context-transition.ts'
-  )
-  const accountContextTransition = new AccountContextTransitionCoordinator()
-  let activeAccount = scope.accountId
-  const context = getBalances => ({
-    coordinator: new ConfidentialFundingCoordinator({
-      network: scope.network,
-      evmNetworks: [{ chainId: 'eip155:1', rpcUrl: 'https://rpc.example.test' }],
-      signer: {
-        resolveIdentity: () => accountContextTransition.runActiveOperation(async () => ({
-          context: { chainAccount: { scope } }
-        }))
-      },
-      store: {
-        getSession: async () => ({ accessToken: 'token', expiresAt: 1_000_000 }),
-        putBalances: async () => {}
-      },
-      api: { getBalances },
-      now: () => 1000,
-      refreshPortfolio: async target => {
-        if (target.balanceUpdated && target.accountId === activeAccount) {
-          await chrome.runtime.sendMessage({
-            type: 'PORTFOLIO_UPDATED', walletId: target.keyDomainId, accountId: target.accountId
-          })
+test(
+  'notifies Portfolio only after a successful Confidential refresh for the active account',
+  { timeout: 5000 },
+  async () => {
+    const previousChrome = globalThis.chrome
+    const storage = { get: async () => ({}), set: async () => {}, remove: async () => {} }
+    const updates = []
+    globalThis.chrome = {
+      storage: { local: storage, session: storage },
+      runtime: { sendMessage: async message => updates.push(message) }
+    }
+    const { refreshConfidentialBalanceSource: handler } =
+      await import('../../../src/store/balance/confidential-source.ts')
+    const scope = { network: 'mainnet', keyDomainId: 'wallet:one', accountId: 'account:one' }
+    const message = { scope, authorize: true }
+    const { AccountContextTransitionCoordinator } =
+      await import('../../../src/background/account-context-transition.ts')
+    const { notifyBalanceChanged } = await import('../../../src/store/balance/updates.ts')
+    const accountContextTransition = new AccountContextTransitionCoordinator()
+    let activeAccount = scope.accountId
+    const context = (getBalances, kind = 'mnemonic') => ({
+      coordinator: new ConfidentialFundingCoordinator({
+        network: scope.network,
+        evmNetworks: [{ chainId: 'eip155:1', rpcUrl: 'https://rpc.example.test' }],
+        signer: {
+          resolveIdentity: () =>
+            accountContextTransition.runActiveOperation(async () => ({
+              context: { chainAccount: { scope }, keyDomainSource: { kind } }
+            }))
+        },
+        store: {
+          getSession: async () => ({ accessToken: 'token', expiresAt: 1_000_000 }),
+          putBalances: async () => {}
+        },
+        api: { getBalances },
+        now: () => 1000,
+        refreshPortfolio: async target => {
+          if (target.balanceUpdated && target.accountId === activeAccount) {
+            await notifyBalanceChanged({ ...target, network: scope.network }, 'confidential')
+          }
         }
-      }
-    }),
-    accountContextTransition
-  })
-  try {
-    const balances = [{ tokenId: 'token', available: '1', source: 'api' }]
-    // A refresh may authorize through the signer, which serializes its own
-    // account validation/signature. It must not wait behind its caller.
-    expect(
+      }),
+      accountContextTransition,
+      isCurrentBalanceScope: async requested =>
+        requested.network === scope.network &&
+        requested.keyDomainId === scope.keyDomainId &&
+        requested.accountId === activeAccount
+    })
+    try {
+      const balances = [{ tokenId: 'token', available: '1', source: 'api' }]
+      // A refresh may authorize through the signer, which serializes its own
+      // account validation/signature. It must not wait behind its caller.
+      expect(
+        await handler(
+          context(async () => balances),
+          message
+        )
+      ).toBe(balances)
+      expect(updates).toMatchObject([
+        {
+          type: 'PORTFOLIO_UPDATED',
+          walletId: scope.keyDomainId,
+          accountId: scope.accountId,
+          network: scope.network,
+          channel: 'confidential',
+          revision: expect.any(Number)
+        }
+      ])
+
+      updates.length = 0
+      await expect(
+        handler(
+          context(async () => {
+            throw new Error('balance unavailable')
+          }),
+          message
+        )
+      ).rejects.toThrow('balance unavailable')
+      expect(updates).toEqual([])
+
       await handler(
-        context(async () => balances),
-        message
-      )
-    ).toBe(balances)
-    expect(updates).toEqual([
-      { type: 'PORTFOLIO_UPDATED', walletId: scope.keyDomainId, accountId: scope.accountId }
-    ])
-
-    updates.length = 0
-    await handler(context(async () => balances), { ...message, notifyPortfolio: false })
-    expect(updates).toEqual([])
-
-    await expect(
-      handler(
         context(async () => {
-          throw new Error('balance unavailable')
+          activeAccount = 'account:two'
+          return balances
         }),
         message
       )
-    ).rejects.toThrow('balance unavailable')
-    expect(updates).toEqual([])
+      expect(updates).toEqual([])
 
-    await handler(
-      context(async () => {
-        activeAccount = 'account:two'
-        return balances
-      }),
-      message
-    )
-    expect(updates).toEqual([])
+      activeAccount = scope.accountId
+      const automatic = { ...message, automatic: true }
+      const backgroundRead = context(async () => balances)
+      const [first, second] = await Promise.all([
+        handler(backgroundRead, automatic),
+        handler(backgroundRead, automatic)
+      ])
+      expect(first).toBe(balances)
+      expect(second).toBe(balances)
+      expect(updates).toHaveLength(1)
 
-  } finally {
-    if (previousChrome === undefined) delete globalThis.chrome
-    else globalThis.chrome = previousChrome
+      await expect(
+        handler(
+          context(async () => balances, 'hardware'),
+          automatic
+        )
+      ).rejects.toMatchObject({ balanceErrorCode: 'account_unavailable' })
+      activeAccount = 'account:two'
+      await expect(handler(backgroundRead, automatic)).rejects.toMatchObject({
+        balanceErrorCode: 'account_unavailable'
+      })
+    } finally {
+      if (previousChrome === undefined) delete globalThis.chrome
+      else globalThis.chrome = previousChrome
+    }
   }
-})
+)
 
 test(
   'native ZEC Confidential quote authorization does not block account switching',
@@ -895,7 +925,9 @@ test('projects Shield operation details and omits unresolved amounts or referenc
 })
 
 test('projects Shield operation phases without exposing internal signing names', () => {
-  expect(projectShieldDappPlanStatus({ phase: 'prepared' })).toEqual({ status: 'awaiting-approval' })
+  expect(projectShieldDappPlanStatus({ phase: 'prepared' })).toEqual({
+    status: 'awaiting-approval'
+  })
   expect(projectShieldDappPlanStatus({ phase: 'deposit-signed' })).toEqual({ status: 'signing' })
   expect(projectShieldDappPlanStatus({ phase: 'needs-auth' })).toEqual({ status: 'needs-auth' })
   expect(
@@ -1079,7 +1111,9 @@ test('reads a Shield operation only for the active account and refreshes an in-f
   expect(await coordinator.readShieldDappStatus({ scope, operationId: 'detailed-plan' })).toEqual(
     detailed
   )
-  expect(await coordinator.readShieldDappStatus({ scope, operationId: 'deposit-detailed' })).toEqual({
+  expect(
+    await coordinator.readShieldDappStatus({ scope, operationId: 'deposit-detailed' })
+  ).toEqual({
     id: 'deposit-detailed',
     layer: 'near-confidential',
     action: 'receive',

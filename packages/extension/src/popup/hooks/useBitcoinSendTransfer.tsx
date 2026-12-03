@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PortfolioAssetView, PortfolioChainView } from '@/core/portfolio'
-import {
-  parseSupportedBitcoinAddress,
-  type BitcoinSupportedAddressType
-} from '@/core/chains/bitcoin'
+import { parseSupportedBitcoinAddress } from '@/core/chains/bitcoin'
 import {
   BitcoinWalletClientError,
   bitcoinWalletClient,
@@ -31,18 +28,14 @@ import {
   isBitcoinSendAmountValid
 } from '@/popup/services/bitcoin-send-model'
 import { openModal } from '@/popup/provider/ModalManager'
-import {
-  bitcoinAddressBalancesClient,
-  type BitcoinAddressBalanceCatalogView
-} from '@/popup/services/bitcoin-address-balances-client'
 import { RecipientSelector } from '@/popup/components/transaction/RecipientSelector'
 import type { SendTransferViewState } from '@/popup/components/transaction/SendTransferView'
 import { DEFAULT_NETWORK_FEE_TIER, type NetworkFeeTier } from '@/core/transactions/domain'
 import { useActiveAccountNetworks } from '@/popup/hooks/useActiveAccountNetworks'
-import { usePortfolioUpdates } from '@/popup/hooks/usePortfolioUpdates'
 import { useTransferFeePreview } from '@/popup/hooks/useTransferFeePreview'
 import { useTransferMaximum } from '@/popup/hooks/useTransferMaximum'
 import { resolvePortfolioTransferAvailability } from '@/popup/services/transfer-availability'
+import { useBitcoinBalanceCatalog } from '@/popup/hooks/usePortfolioSnapshot'
 import {
   createNativeTransferSource,
   estimateNativeTransferMaximum,
@@ -81,34 +74,18 @@ export function useBitcoinSendTransfer({
   const [approving, setApproving] = useState(false)
   const [updatingFee, setUpdatingFee] = useState(false)
   const [review, setReview] = useState<PreparedReview | null>(null)
-  const [bitcoinAddressType, setBitcoinAddressType] =
-    useState<BitcoinSupportedAddressType>('p2wpkh')
-  const [addressCatalog, setAddressCatalog] = useState<BitcoinAddressBalanceCatalogView | null>(
-    null
-  )
   const { activeAccount } = useActiveAccountNetworks()
+  const { catalog: addressCatalog } = useBitcoinBalanceCatalog(
+    activeAccount?.walletId ?? null,
+    activeAccount?.accountId ?? null
+  )
   const pendingReview = useRef<BitcoinTransferReview | null>(null)
   const asset = selection.asset
   const chain = selection.chain
+  const bitcoinAddressType = addressCatalog?.activeAddressType ?? 'p2wpkh'
   const selectedAvailableRaw = addressCatalog?.availableRaw ?? asset.balance.availableRaw
   const balanceKnown = Boolean(
     addressCatalog && isBitcoinBalanceKnown(addressCatalog.updatedAt || asset.updatedAt)
-  )
-
-  const refreshAddressCatalog = useCallback(async () => {
-    if (!activeAccount) return
-    const value = await bitcoinAddressBalancesClient.getActiveCatalog()
-    if (value?.walletId !== activeAccount.walletId || value.accountId !== activeAccount.accountId) {
-      return
-    }
-    setAddressCatalog(value)
-    setBitcoinAddressType(value.activeAddressType)
-  }, [activeAccount])
-
-  usePortfolioUpdates(
-    activeAccount?.walletId ?? null,
-    activeAccount?.accountId ?? null,
-    refreshAddressCatalog
   )
 
   useEffect(
@@ -118,22 +95,6 @@ export function useBitcoinSendTransfer({
     },
     []
   )
-
-  useEffect(() => {
-    let cancelled = false
-    bitcoinAddressBalancesClient
-      .getActiveCatalog()
-      .then(value => {
-        if (!cancelled) {
-          setAddressCatalog(value)
-          if (value) setBitcoinAddressType(value.activeAddressType)
-        }
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   const amountRaw = useMemo(() => {
     try {

@@ -2,15 +2,12 @@ import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import {
   MemoryRheaSwapQuoteSessionStore,
-  RheaSwapService,
-  RHEA_SWAP_TOKEN_CATALOG_TTL_MS,
-  toRheaSwapToken
-} from '../../../src/core/services/rhea-swap/index.ts'
-import {
-  RheaSwapCatalogClient,
-  normalizeFromTokenList
-} from '../../../src/core/services/rhea-swap/rhea-swap-catalog-client.ts'
-import { RheaSwapApi } from '../../../src/core/services/rhea-swap/rhea-swap-api.ts'
+  RheaSwapService
+} from '../../../src/background/rhea-swap-service.ts'
+import { toRheaSwapToken } from '../../../src/core/services/rhea-swap/index.ts'
+import { RheaSwapCatalogClient } from '../../../src/background/rhea-swap-catalog-client.ts'
+import { normalizeFromTokenList } from '../../../src/services/swap/rhea-swap-token-catalog.ts'
+import { RheaSwapApi } from '../../../src/services/swap/rhea-swap-api.ts'
 import {
   findSwapTokenInCatalog,
   mergeSelectedSwapSourceCatalog
@@ -223,7 +220,7 @@ it('does not treat a protocol native asset ID from another EVM chain as Arbitrum
   )
 })
 
-it('retries a partially valid destination catalog and caches its repaired response', async () => {
+it('shares a repaired destination snapshot and retains it after a failed explicit refresh', async () => {
   const first = {
     address: '0x1111111111111111111111111111111111111111',
     symbol: 'ONE',
@@ -237,18 +234,17 @@ it('retries a partially valid destination catalog and caches its repaired respon
     symbol: 'TWO'
   }
   let calls = 0
-  let now = 0
   const client = new RheaSwapCatalogClient({
     baseUrl: 'https://catalog.example',
-    now: () => now,
     retry: { maxRetries: 0 },
-    fetch: async () => {
+    fetch: async (url, init) => {
+      assert.equal(new Request(url, init).cache, 'default')
       calls++
       return new Response(
         JSON.stringify({
           code: 0,
           msg: 'success',
-          data: { tokens: [first, calls === 1 ? { ...second, price: -1 } : second] }
+          data: { tokens: [first, calls === 2 ? second : { ...second, address: 'invalid' }] }
         })
       )
     }
@@ -260,15 +256,21 @@ it('retries a partially valid destination catalog and caches its repaired respon
   assert.equal(partial.tokens.length, 1)
   assert.deepEqual(partial.failedChainIds, [1])
 
-  const repaired = await service.listTokens(request)
+  const [repaired, shared] = await Promise.all([
+    service.listTokens(request),
+    service.listTokens(request)
+  ])
   assert.equal(repaired.tokens.length, 2)
+  assert.deepEqual(shared, repaired)
   assert.deepEqual(repaired.failedChainIds, [])
-  assert.equal((await service.listTokens(request)).tokens.length, 2)
+  assert.deepEqual(
+    repaired.tokens.map(token => token.price),
+    [0, 0]
+  )
+  assert.deepEqual(await service.listTokens(request), repaired)
   assert.equal(calls, 2)
-  now += RHEA_SWAP_TOKEN_CATALOG_TTL_MS - 1
-  assert.equal((await service.listTokens(request)).tokens.length, 2)
-  assert.equal(calls, 2)
-  now += 1
-  assert.equal((await service.listTokens(request)).tokens.length, 2)
+  assert.deepEqual((await service.listTokens({ ...request, refresh: true })).failedChainIds, [1])
+  assert.equal(calls, 3)
+  assert.deepEqual(await service.listTokens(request), repaired)
   assert.equal(calls, 3)
 })

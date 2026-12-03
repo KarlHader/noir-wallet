@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { PageHeader } from '../../components/common/PageHeader'
 import { UnlockForm } from '../../components/auth/UnlockForm'
 import { useNavigate, useLocation } from '../../provider/Router'
@@ -8,18 +9,22 @@ export function Unlock() {
   const { replace } = useNavigate()
   const location = useLocation()
 
+  // In-app navigation uses MemoryRouter and never updates the real URL
+  // hash, so prefer the router location; fall back to the window hash for
+  // windows opened directly on /unlock (e.g. dApp unlock popups)
+  const routerParams = new URLSearchParams(location.search)
+  const hashParams = new URLSearchParams(window.location.hash.split('?')[1] || '')
+  const getParam = (key: string) => routerParams.get(key) ?? hashParams.get(key)
+
+  const redirect = getParam('redirect') || '/'
+  const requestId = getParam('requestId')
+  const fromDapp = getParam('from') === 'dapp'
+  const targetUrl = requestId
+    ? `${redirect}${redirect.includes('?') ? '&' : '?'}requestId=${requestId}`
+    : redirect
+  const resumeWallet = useCallback(() => replace(targetUrl), [replace, targetUrl])
+
   const handleUnlockSuccess = async () => {
-    // In-app navigation uses MemoryRouter and never updates the real URL
-    // hash, so prefer the router location; fall back to the window hash for
-    // windows opened directly on /unlock (e.g. dApp unlock popups)
-    const routerParams = new URLSearchParams(location.search)
-    const hashParams = new URLSearchParams(window.location.hash.split('?')[1] || '')
-    const getParam = (key: string) => routerParams.get(key) ?? hashParams.get(key)
-
-    const redirect = getParam('redirect') || '/'
-    const requestId = getParam('requestId')
-    const fromDapp = getParam('from') === 'dapp'
-
     await SecureStorage.saveLastActivityTime()
     sendAnalyticsEvent(ANALYTICS_EVENTS.WALLET_UNLOCKED, {
       pageId: PAGE_IDS.UNLOCK,
@@ -38,15 +43,7 @@ export function Unlock() {
       return
     }
 
-    // For normal popup unlock, navigate to redirect target
-    let targetUrl = redirect
-
-    if (requestId) {
-      const separator = targetUrl.includes('?') ? '&' : '?'
-      targetUrl = `${targetUrl}${separator}requestId=${requestId}`
-    }
-
-    replace(targetUrl)
+    resumeWallet()
   }
 
   return (
@@ -56,6 +53,7 @@ export function Unlock() {
         showWalletIcon={true}
         showForgotPassword={true}
         onUnlockSuccess={handleUnlockSuccess}
+        onSessionRestored={fromDapp ? undefined : resumeWallet}
       />
     </div>
   )

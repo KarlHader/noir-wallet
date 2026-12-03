@@ -94,6 +94,7 @@ interface TransactionReviewViewProps {
   readonly afterRows?: ReactNode
   readonly quoteChanges?: ReactNode
   readonly error?: ReactNode
+  readonly actionNotice?: ReactNode
   readonly confirmLabel: string
   readonly confirmTone?: 'default' | 'warning'
   readonly confirming?: boolean
@@ -173,6 +174,7 @@ export function TransactionReviewView({
   afterRows,
   quoteChanges,
   error,
+  actionNotice,
   confirmLabel,
   confirmTone = 'default',
   confirming = false,
@@ -264,7 +266,7 @@ export function TransactionReviewView({
           <div
             className={
               figma
-                ? 'flex flex-col items-start pb-14 pt-10'
+                ? cn('flex flex-col items-start', actionNotice ? 'pb-6 pt-5' : 'pb-14 pt-10')
                 : 'flex flex-col items-center pb-4 pt-4'
             }
           >
@@ -347,6 +349,7 @@ export function TransactionReviewView({
 
       <div className={figma ? 'page-footer' : 'shrink-0 p-5 pt-3'}>
         {quoteChanges}
+        {actionNotice}
         <DialogFooter
           className={figma ? 'grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2.5' : 'gap-3'}
         >

@@ -2,7 +2,10 @@ import { QuoteFeeAmount } from '@/popup/components/transaction/QuoteFeeAmount'
 import { Icon } from '@iconify/react'
 import { useEffect, useRef, type ComponentProps } from 'react'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
-import { TransactionNotice } from '@/popup/components/transaction/TransactionNotice'
+import {
+  TransactionNotice,
+  type TransactionNoticeContent
+} from '@/popup/components/transaction/TransactionNotice'
 import { resolveChainIconAlias } from '@/lib/chain-icon'
 import { formatInsufficientBalance } from '@/lib/format'
 import { formatPortfolioNetworkName } from '@/popup/services/portfolio-format'
@@ -38,13 +41,24 @@ export function EvmSendAdapter(props: EvmSendAdapterProps) {
 
   const fields = getEvmSendFields(state)
   const actions = getEvmSendActions(state)
+  const globalNotice = fields.recipient.invalid ? null : getEvmSendGlobalNotice(state)
   return (
     <SendTransferScreen
       form={{
         inline: !state.active,
         adapter: fields,
         footer: <SendFormActions {...actions} />,
-        children: <EvmSendRouteDetails state={state} showNotice={!fields.recipient.invalid} />
+        globalNotice,
+        children: (
+          <EvmSendRouteDetails
+            state={state}
+            networkFeeNotice={
+              !fields.recipient.invalid && state.tokenFeeBalanceError
+                ? { message: state.tokenFeeBalanceError }
+                : null
+            }
+          />
+        )
       }}
       review={{
         active: state.active,
@@ -78,11 +92,21 @@ function getEvmSendFields(state: EvmSendTransferState): SendFormAdapter {
   const canSelectNetwork =
     !sendPrivately && (state.destinationNetworks.length > 1 || state.networkPickerOpen)
   const recipientInvalid = Boolean(state.recipient && !state.validRecipient)
+  const insufficientBalance =
+    state.domainAvailableRaw !== null &&
+    state.amountRaw !== null &&
+    BigInt(state.amountRaw) > BigInt(state.availableRaw)
   return {
     amount: {
       ariaLabel: `${symbol} amount`,
       value: state.amount,
-      onChange: state.setInputAmount
+      invalid: insufficientBalance,
+      onChange: state.setInputAmount,
+      notice: insufficientBalance
+        ? { message: formatInsufficientBalance(symbol), tone: 'warning' }
+        : !recipientInvalid && state.maximumError
+          ? { message: state.maximumError, onRetry: state.handleMaximum }
+          : null
     },
     asset: {
       assetId: asset.asset.id,
@@ -121,19 +145,16 @@ function getEvmSendFields(state: EvmSendTransferState): SendFormAdapter {
         onSelect: canSelectNetwork ? state.openDestinationNetworks : undefined
       },
       onSelectRecipient: () => void state.handleSelectRecipient(),
-      notice: recipientInvalid && (
-        <TransactionNotice
-          id="evm-send-recipient-error"
-          tone={state.canMoveRecipient && state.recipientPolicyError ? 'warning' : 'error'}
-          message={state.recipientPolicyError ?? 'Enter a valid non-zero EVM address.'}
-          onRetry={
-            state.canMoveRecipient && state.recipientPolicyError
-              ? () => void state.handleMoveRecipient()
-              : undefined
+      notice: recipientInvalid
+        ? {
+            message: state.recipientPolicyError ?? 'Enter a valid non-zero EVM address.',
+            onRetry:
+              state.canMoveRecipient && state.recipientPolicyError
+                ? () => void state.handleMoveRecipient()
+                : undefined,
+            retryLabel: 'Deposit'
           }
-          retryLabel="Deposit"
-        />
-      )
+        : null
     }
   }
 }
@@ -328,12 +349,44 @@ function getEvmSendReview(state: EvmSendTransferState): SendReview | null {
   }
 }
 
+function getEvmSendGlobalNotice(state: EvmSendTransferState): TransactionNoticeContent | null {
+  const {
+    error,
+    tokenFeeBalanceError,
+    sendPrivately,
+    privatePreviewLoading,
+    privatePreviewError,
+    retryPrivatePreview,
+    route,
+    support
+  } = state
+  if (error && error !== tokenFeeBalanceError) return { message: error }
+  if (sendPrivately && !privatePreviewLoading && privatePreviewError) {
+    const quoteNotice = getSwapQuoteNotice(privatePreviewError)
+    return {
+      message: quoteNotice ?? privatePreviewError,
+      tone: quoteNotice ? 'muted' : 'warning',
+      onRetry: retryPrivatePreview
+    }
+  }
+  if (route === 'pending' && !support.loading) {
+    return {
+      message:
+        support.support === 'unsupported'
+          ? 'Confidential transfers are unavailable for this asset.'
+          : 'Unable to check Confidential availability.',
+      onRetry: support.retry
+    }
+  }
+  return null
+}
+
 function EvmSendRouteDetails({
   state,
-  showNotice
+  networkFeeNotice
 }: {
   readonly state: EvmSendTransferState
-  readonly showNotice: boolean
+  readonly networkFeeNotice: TransactionNoticeContent | null
 }) {
   const {
     sendPrivately,
@@ -342,8 +395,6 @@ function EvmSendRouteDetails({
     privatePreview,
     privateRouteCostFiat,
     asset,
-    privatePreviewError,
-    retryPrivatePreview,
     route,
     feeSelection,
     feePreview,
@@ -351,20 +402,13 @@ function EvmSendRouteDetails({
     previewFee,
     nativeSymbol,
     handleFormFeeSelectionChange,
-    confirmationTime,
-    amountRaw,
-    availableRaw,
-    displayedError,
-    maximumError,
-    handleMaximum,
-    support
+    confirmationTime
   } = state
-  const privatePreviewNotice = getSwapQuoteNotice(privatePreviewError)
-  const insufficient = amountRaw !== null && BigInt(amountRaw) > BigInt(availableRaw)
   return (
     <>
       {sendPrivately && (
         <SendRouteInfoCard
+          networkFeeNotice={networkFeeNotice}
           provider={
             <span className="inline-flex items-center gap-2">
               <img src={nearLogo} alt="" className="size-5 rounded" />
@@ -413,6 +457,7 @@ function EvmSendRouteDetails({
       )}
       {route === 'onchain' && (
         <SendRouteInfoCard
+          networkFeeNotice={networkFeeNotice}
           networkFee={
             <NetworkFeeTierPicker
               chainFamily="evm"
@@ -441,40 +486,6 @@ function EvmSendRouteDetails({
           }
         />
       )}
-
-      {!showNotice ? null : displayedError ? (
-        <TransactionNotice
-          message={displayedError}
-          onRetry={maximumError ? handleMaximum : undefined}
-          className="mt-3"
-        />
-      ) : insufficient ? (
-        <TransactionNotice
-          message={formatInsufficientBalance(asset.metadata.symbol)}
-          tone="warning"
-        />
-      ) : sendPrivately && !privatePreviewLoading && privatePreviewError ? (
-        <TransactionNotice
-          message={privatePreviewNotice ?? privatePreviewError}
-          tone={privatePreviewNotice ? 'muted' : 'warning'}
-          onRetry={retryPrivatePreview}
-        />
-      ) : route === 'pending' ? (
-        support.loading ? (
-          <p role="status" className="px-1 text-xs text-muted">
-            Checking Confidential availability…
-          </p>
-        ) : (
-          <TransactionNotice
-            message={
-              support.support === 'unsupported'
-                ? 'Confidential transfers are unavailable for this asset.'
-                : 'Unable to check Confidential availability.'
-            }
-            onRetry={support.retry}
-          />
-        )
-      ) : null}
     </>
   )
 }

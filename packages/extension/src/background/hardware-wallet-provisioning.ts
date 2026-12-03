@@ -287,7 +287,10 @@ async function ensureZcashRuntimePassword(password: string): Promise<void> {
     backgroundZcashWalletRuntime.establishProvisioningPasswordForEmptyRetainedInventory(password)
     return
   }
-  const unlocked = await backgroundZcashWalletRuntime.unlock(password, { skipFailCount: true })
+  const unlocked = await backgroundZcashWalletRuntime.unlock(password, {
+    skipFailCount: true,
+    allowMissingCredentialRecovery: true
+  })
   if (!unlocked.success) throw new Error('Hardware Wallet provisioning session is invalid')
 }
 

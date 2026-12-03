@@ -17,6 +17,7 @@ import {
   IndexedDbTransactionRepository
 } from '@/infrastructure/persistence/repositories'
 import { logger } from '@/lib/logger'
+import { notifyBalanceChanged } from '@/store/balance/updates'
 
 export const BITCOIN_TRANSACTION_MONITOR_ALARM = 'bitcoin-transaction-monitor-alarm'
 const POLL_DELAY_MINUTES = 0.5
@@ -34,14 +35,7 @@ export class BackgroundBitcoinTransactionMonitor {
       storageRepository: this.storageRepository,
       discoveryRepository,
       chainId: network.chainId,
-      onUpdated: scope =>
-        chrome.runtime
-          .sendMessage({
-            type: 'PORTFOLIO_UPDATED',
-            walletId: scope.keyDomainId,
-            accountId: scope.accountId
-          })
-          .catch(() => {})
+      onUpdated: scope => notifyBalanceChanged(scope, 'bitcoin')
     })
     this.monitor = new BitcoinTransactionMonitor({
       repository: new IndexedDbTransactionRepository(),

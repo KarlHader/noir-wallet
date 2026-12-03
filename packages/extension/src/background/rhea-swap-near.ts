@@ -1,4 +1,3 @@
-import { writeLocalActivity } from '@/infrastructure/persistence/repositories/local-activity'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import type { ChainEndpointSettings } from '@/core/chains/chain-endpoint-settings'
 import { resolveNearRuntimeNetworkConfig } from '@/core/chains/solana-near-runtime-config'
@@ -9,23 +8,17 @@ import { parseSigningCommandId, type SigningCommandId } from '@/core/keyring/por
 import type {
   RheaSwapNearTransactionBatchPlan,
   RheaSwapNearTransactionBatchReview,
-  RheaSwapService,
   RheaSwapSignedOrderResult
 } from '@/core/services/rhea-swap'
+import type { RheaSwapService } from './rhea-swap-service'
 import {
   isNearWrapSwapSource,
   prependRheaSwapNearWrap
 } from '@/core/services/rhea-swap/rhea-swap-near-wrap'
 import {
-  createRheaSwapSignedBatchGraph,
   parseRheaSwapTransactionBinding,
-  parseTransactionEventId,
-  parseTransactionId,
-  parseTransactionSegmentId,
   type RheaSwapTransactionBinding,
-  type TransactionAccountScope,
-  type TransactionGraph,
-  type TransactionSegmentId
+  type TransactionAccountScope
 } from '@/core/transactions/domain'
 import {
   createConfiguredNearRpcClient,
@@ -45,8 +38,19 @@ import { encodeNearDAppFunctionArgs, parseNearDAppTransactionBatch } from './nea
 import { loadActiveNearTransferContext, type ActiveNearTransferContext } from './near-transfer'
 import { NEAR_TRANSACTION_MONITOR_ALARM } from './native-transaction-monitor'
 import { RHEA_SWAP_TRANSACTION_MONITOR_ALARM } from './rhea-swap-transaction-monitor'
+import {
+  ChromeSessionRheaSwapPendingStore,
+  readRheaSwapStoredString as readString,
+  type RheaSwapPendingStore
+} from './rhea-swap-pending-store'
+import {
+  applyRheaSwapNativeBroadcast,
+  completeRheaSwapExecution,
+  persistRheaSwapNativeGraph,
+  recoverRheaSwapExecutions,
+  rheaNearOriginSegmentId
+} from './rhea-swap-execution'
 
-const STORAGE_PREFIX = 'rhea_swap_near:'
 const MAXIMUM_U64 = 18_446_744_073_709_551_615n
 const MAXIMUM_SIGNED_TRANSACTION_BYTES = 256 * 1024
 
@@ -76,26 +80,6 @@ type PendingNearExecution = Readonly<{
   binding: RheaSwapTransactionBinding
   planFingerprint?: string
 }>
-
-export interface RheaSwapNearPendingStore {
-  readonly get: (quoteHandle: string) => Promise<PendingNearExecution | null>
-  readonly list: () => Promise<readonly PendingNearExecution[]>
-  readonly put: (value: PendingNearExecution) => Promise<void>
-  readonly delete: (quoteHandle: string) => Promise<void>
-}
-
-function readString(value: unknown, label: string, maximum = 512): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > maximum ||
-    value.trim() !== value ||
-    /[\u0000-\u001f\u007f-\u009f]/.test(value)
-  ) {
-    throw new Error(`${label} is invalid`)
-  }
-  return value
-}
 
 function parseCanonicalBase64(value: unknown, label: string): string {
   const parsed = readString(value, label, Math.ceil((MAXIMUM_SIGNED_TRANSACTION_BYTES * 4) / 3) + 4)
@@ -259,33 +243,6 @@ async function fingerprintBatch(fingerprints: readonly string[]): Promise<string
   return [...digest].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-export class ChromeSessionRheaSwapNearStore implements RheaSwapNearPendingStore {
-  async get(quoteHandle: string): Promise<PendingNearExecution | null> {
-    const key = this.key(quoteHandle)
-    const value = (await chrome.storage.session.get(key))[key]
-    return value === undefined ? null : parsePending(value)
-  }
-
-  async list(): Promise<readonly PendingNearExecution[]> {
-    return Object.entries(await chrome.storage.session.get(null))
-      .filter(([key]) => key.startsWith(STORAGE_PREFIX))
-      .map(([, value]) => parsePending(value))
-  }
-
-  async put(value: PendingNearExecution): Promise<void> {
-    const parsed = parsePending(value)
-    await chrome.storage.session.set({ [this.key(parsed.quoteHandle)]: parsed })
-  }
-
-  async delete(quoteHandle: string): Promise<void> {
-    await chrome.storage.session.remove(this.key(quoteHandle))
-  }
-
-  private key(quoteHandle: string): string {
-    return `${STORAGE_PREFIX}${encodeURIComponent(readString(quoteHandle, 'RHEA Swap quote handle', 160))}`
-  }
-}
-
 export interface RheaSwapNearCoordinatorOptions {
   readonly service: Pick<
     RheaSwapService,
@@ -301,7 +258,7 @@ export interface RheaSwapNearCoordinatorOptions {
     | 'isFungibleTokenAccountRegistered'
   > &
     Pick<NearBroadcastRpc, 'broadcastSignedTransaction'>
-  readonly pending: RheaSwapNearPendingStore
+  readonly pending: RheaSwapPendingStore<PendingNearExecution>
   readonly repository: Pick<TransactionRepository, 'create' | 'get' | 'applySegmentEvent'>
   readonly loadContext: () => Promise<ActiveNearTransferContext | null>
   readonly scheduleMonitoring: () => Promise<void>
@@ -547,11 +504,12 @@ export class RheaSwapNearCoordinator {
     if (pending.signedTransactions.length !== pending.commands.length) {
       throw new Error('RHEA Swap NEAR signed transaction batch is incomplete')
     }
-    let graph = await this.persistSignedGraph(pending)
+    let graph = await persistRheaSwapNativeGraph(this.options.repository, pending, {
+      chain: 'near',
+      hashes: pending.signedTransactions.map(transaction => transaction.sourceHash)
+    })
     for (const [index, signed] of pending.signedTransactions.entries()) {
-      const originId = parseTransactionSegmentId(
-        `segment:rhea-near:origin:${index}:${pending.graphSuffix}`
-      )
+      const originId = rheaNearOriginSegmentId(pending.graphSuffix, index)
       const current = await this.options.repository.get(graph.root.scope, graph.root.id)
       const origin = current?.segments.find(segment => segment.id === originId)
       if (!current || !origin) throw new Error('RHEA Swap NEAR graph origin was not found')
@@ -583,17 +541,22 @@ export class RheaSwapNearCoordinator {
           `RHEA Swap NEAR transaction ${index + 1} is signed and waiting to broadcast`
         )
       }
-      graph = await this.applyBroadcast(graph, originId, signed.sourceHash)
+      graph = await applyRheaSwapNativeBroadcast({
+        repository: this.options.repository,
+        chain: 'near',
+        graph,
+        originId,
+        sourceHash: signed.sourceHash,
+        createId: () => this.createId(),
+        now: () => this.now()
+      })
     }
     const sourceHash = pending.signedTransactions[pending.signedTransactions.length - 1].sourceHash
     const submission = await this.options.service.recordTransactionSubmission(
       quoteHandle,
       sourceHash
     )
-    await this.options.scheduleMonitoring()
-    await this.options.service.reportSubmission(quoteHandle).catch(() => {})
-    await this.options.pending.delete(quoteHandle)
-    return Object.freeze({ submission, graph })
+    return completeRheaSwapExecution(this.options, quoteHandle, { submission, graph })
   }
 
   async cancel(quoteHandle: string): Promise<void> {
@@ -608,14 +571,12 @@ export class RheaSwapNearCoordinator {
     await this.options.service.discard(quoteHandle).catch(() => {})
   }
 
-  async recoverSigned(): Promise<number> {
-    const pending = (await this.options.pending.list()).filter(
-      value => value.signedTransactions.length > 0
+  recoverSigned(): Promise<number> {
+    return recoverRheaSwapExecutions(
+      this.options.pending,
+      value => value.signedTransactions.length > 0,
+      (quoteHandle, fingerprint) => this.confirm(quoteHandle, fingerprint)
     )
-    const results = await Promise.allSettled(
-      pending.map(value => this.confirm(value.quoteHandle, value.payloadFingerprint))
-    )
-    return results.filter(result => result.status === 'fulfilled').length
   }
 
   private async requirePending(
@@ -680,85 +641,6 @@ export class RheaSwapNearCoordinator {
       sender: parseNearAccountId(context.chainAccount.identity.value, 'RHEA Swap NEAR sender')
     })
   }
-
-  private async persistSignedGraph(pending: PendingNearExecution): Promise<TransactionGraph> {
-    const transactionId = parseTransactionId(`tx:rhea-near:${pending.graphSuffix}`)
-    const existing = await this.options.repository.get(pending.scope, transactionId)
-    if (existing) {
-      const binding = existing.root.intent?.protocol
-      if (
-        binding?.provider !== 'rhea-cross-chain-dex' ||
-        binding.quoteHandle !== pending.quoteHandle
-      ) {
-        throw new Error('RHEA Swap NEAR transaction ID conflicts with an existing record')
-      }
-      return existing
-    }
-    const suffix = pending.graphSuffix
-    const origins = pending.commands.map((_, index) =>
-      parseTransactionSegmentId(`segment:rhea-near:origin:${index}:${suffix}`)
-    )
-    const graph = createRheaSwapSignedBatchGraph({
-      transactionId,
-      scope: pending.scope,
-      binding: pending.binding,
-      sourceHashes: pending.signedTransactions.map(transaction => transaction.sourceHash),
-      segmentIds: {
-        origins,
-        relay: parseTransactionSegmentId(`segment:rhea-near:relay:${suffix}`),
-        destination: parseTransactionSegmentId(`segment:rhea-near:destination:${suffix}`),
-        refund: parseTransactionSegmentId(`segment:rhea-near:refund:${suffix}`)
-      },
-      now: pending.graphCreatedAt
-    })
-    const created = await writeLocalActivity('create', this.options.repository, graph)
-    if (created.status === 'id-conflict') {
-      throw new Error('RHEA Swap NEAR transaction ID conflicts with an existing record')
-    }
-    return created.graph
-  }
-
-  private async applyBroadcast(
-    graph: TransactionGraph,
-    originId: TransactionSegmentId,
-    sourceHash: string
-  ): Promise<TransactionGraph> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const current =
-        attempt === 0 ? graph : await this.options.repository.get(graph.root.scope, graph.root.id)
-      const origin = current?.segments.find(segment => segment.id === originId)
-      if (!current || !origin) throw new Error('RHEA Swap NEAR graph was not found')
-      if (
-        origin.status === 'broadcast' ||
-        origin.status === 'confirming' ||
-        origin.status === 'final'
-      ) {
-        if (origin.evidence?.transactionHash !== sourceHash) {
-          throw new Error('RHEA Swap NEAR graph has conflicting broadcast evidence')
-        }
-        return current
-      }
-      const result = await writeLocalActivity('applySegmentEvent', this.options.repository, {
-        scope: current.root.scope,
-        transactionId: current.root.id,
-        segmentId: origin.id,
-        event: Object.freeze({
-          id: parseTransactionEventId(`event:rhea-near:broadcast:${this.createId()}`),
-          status: 'broadcast',
-          cause: 'progress',
-          observedAt: this.now(),
-          evidence: Object.freeze({ transactionHash: sourceHash, requiredConfirmations: 1 })
-        }),
-        expectedRootRevision: current.root.revision,
-        expectedSegmentRevision: origin.revision
-      })
-      if (result.status === 'applied' && result.graph) return result.graph
-      if (result.status !== 'revision-conflict') {
-        throw new Error('RHEA Swap NEAR broadcast evidence could not be persisted')
-      }
-    }
-    throw new Error('RHEA Swap NEAR broadcast evidence conflicted during persistence')
-  }
 }
 
 export function createBackgroundRheaSwapNearCoordinator(
@@ -772,7 +654,7 @@ export function createBackgroundRheaSwapNearCoordinator(
     service,
     signer: new NearSigner({ credentials: credentialSession, ledger: nearLedgerSigningBridge }),
     rpc,
-    pending: new ChromeSessionRheaSwapNearStore(),
+    pending: new ChromeSessionRheaSwapPendingStore('near', parsePending),
     repository: new IndexedDbTransactionRepository(),
     loadContext: () => loadActiveNearTransferContext(storage, network.chainId),
     scheduleMonitoring: async () => {

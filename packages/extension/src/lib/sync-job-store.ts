@@ -7,7 +7,7 @@ export interface SyncJob {
   network: Network
   targetHeight: number
   lastPersistedHeight: number
-  status: 'running' | 'interrupted' | 'completed' | 'failed'
+  status: 'running' | 'paused' | 'interrupted' | 'completed' | 'failed'
   updatedAt: number
   startedAt: number
   batchCount: number
@@ -158,9 +158,11 @@ export const syncJobStore = {
     await this.upsert(walletId, network, { persistFailures: failures })
   },
 
-  async getInterrupted(network: Network): Promise<SyncJob[]> {
+  async getResumable(network: Network): Promise<SyncJob[]> {
     const jobs = await loadAll()
-    return Object.values(jobs).filter(j => j.network === network && j.status === 'interrupted')
+    return Object.values(jobs).filter(
+      job => job.network === network && (job.status === 'paused' || job.status === 'interrupted')
+    )
   },
 
   async remove(walletId: string, network: Network): Promise<void> {

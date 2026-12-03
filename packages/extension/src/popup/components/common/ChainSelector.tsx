@@ -151,9 +151,13 @@ export function ChainSelector({
             ))}
           </div>
           {loading && (
-            <p role="status" className="px-4 py-6 text-sm text-muted">
-              Loading networks…
-            </p>
+            <div role="status" aria-label="Loading networks" className="flex justify-center py-4">
+              <Icon
+                icon="lucide:loader-circle"
+                className="size-4 animate-spin text-muted"
+                aria-hidden
+              />
+            </div>
           )}
           {!loading && filtered.length === 0 && (
             <p className="px-4 py-6 text-sm text-muted">No networks found</p>

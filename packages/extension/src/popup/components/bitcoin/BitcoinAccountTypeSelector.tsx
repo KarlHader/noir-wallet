@@ -1,10 +1,7 @@
 import { useState } from 'react'
 import { Icon } from '@iconify/react'
 import type { BitcoinSupportedAddressType } from '@/core/chains/bitcoin'
-import {
-  BITCOIN_ACCOUNT_TYPE_LABELS,
-  BITCOIN_ACCOUNT_TYPE_ORDER
-} from '@/popup/services/bitcoin-address-balances-client'
+import { BITCOIN_ACCOUNT_TYPE_LABELS, BITCOIN_ACCOUNT_TYPE_ORDER } from '@/store/balance'
 import {
   Dialog,
   DialogContent,

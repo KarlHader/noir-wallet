@@ -7,6 +7,7 @@ import {
   parseSessionKeyDomainId,
   type KeyringSessionDescriptor
 } from '@/core/keyring/ports'
+import type { Network } from '@/types'
 import type { RawEncryptedVault } from '../multichain/raw-wallet-engine'
 import {
   parseCredentialSessionUnlockInput,
@@ -24,14 +25,22 @@ export interface CredentialCapsulePort {
   ): Promise<readonly EncryptedCredentialCapsule[]>
 }
 
+interface ZcashCredentialCapsuleInput {
+  readonly keyDomainId: string
+  readonly credentialGenerationId: string
+  readonly globalUnlockEpoch: string
+  readonly masterKey: CryptoKey
+  readonly capsule: EncryptedCredentialCapsule
+}
+
 export interface ZcashCredentialSessionPort {
-  bind(input: {
-    readonly keyDomainId: string
-    readonly credentialGenerationId: string
-    readonly globalUnlockEpoch: string
-    readonly masterKey: CryptoKey
-    readonly capsule: EncryptedCredentialCapsule
-  }): Promise<void>
+  bind(input: ZcashCredentialCapsuleInput): Promise<void>
+  exportViewingKey(
+    input: ZcashCredentialCapsuleInput & {
+      readonly network: Network
+      readonly accountIndex: number
+    }
+  ): Promise<string>
   getState(input: {
     readonly keyDomainId: string
     readonly credentialGenerationId: string
@@ -206,34 +215,14 @@ export class CredentialSessionHost {
 
   bindZcashCredential(expected: unknown, keyDomainId: unknown): Promise<void> {
     return this.enqueue(async () => {
-      const descriptor = parseKeyringSessionDescriptor(expected)
-      const active = this.requireActiveSession()
-      if (!descriptorsMatch(descriptor, active)) {
-        await this.lockInternal()
-        throw new Error('Credential session attestation mismatch')
-      }
-      if (active.expiresAt !== undefined && active.expiresAt <= this.now()) {
-        await this.lockInternal()
-        throw new Error('Credential session expired')
-      }
+      const active = await this.requireAttestedSession(expected)
       try {
-        const target = active.unlockedCredentials.find(
-          item => item.keyDomainId === parseSessionKeyDomainId(keyDomainId)
-        )
-        if (!target) throw new Error('Credential is not part of the active session')
-        const capsule = this.capsules.get(target.keyDomainId)
-        if (!capsule || !this.masterKey) throw new Error('Credential session is locked')
-        await this.options.zcash.bind({
-          keyDomainId: target.keyDomainId,
-          credentialGenerationId: target.credentialGenerationId,
-          globalUnlockEpoch: active.globalUnlockEpoch,
-          masterKey: this.masterKey,
-          capsule
-        })
+        const input = this.requireZcashCapsule(active, keyDomainId)
+        await this.options.zcash.bind(input)
         const state = await this.options.zcash.getState({
-          keyDomainId: target.keyDomainId,
-          credentialGenerationId: target.credentialGenerationId,
-          globalUnlockEpoch: active.globalUnlockEpoch
+          keyDomainId: input.keyDomainId,
+          credentialGenerationId: input.credentialGenerationId,
+          globalUnlockEpoch: input.globalUnlockEpoch
         })
         if (state !== 'unlocked') {
           throw new Error('Zcash credential session attestation failed')
@@ -245,18 +234,25 @@ export class CredentialSessionHost {
     })
   }
 
+  exportZcashViewingKey(
+    expected: unknown,
+    keyDomainId: unknown,
+    network: Network,
+    accountIndex: number
+  ): Promise<string> {
+    return this.enqueue(async () => {
+      const active = await this.requireAttestedSession(expected)
+      return this.options.zcash.exportViewingKey({
+        ...this.requireZcashCapsule(active, keyDomainId),
+        network,
+        accountIndex
+      })
+    })
+  }
+
   getProvisioningPassword(expected: unknown): Promise<string> {
     return this.enqueue(async () => {
-      const descriptor = parseKeyringSessionDescriptor(expected)
-      const active = this.requireActiveSession()
-      if (!descriptorsMatch(descriptor, active)) {
-        await this.lockInternal()
-        throw new Error('Credential session attestation mismatch')
-      }
-      if (active.expiresAt !== undefined && active.expiresAt <= this.now()) {
-        await this.lockInternal()
-        throw new Error('Credential session expired')
-      }
+      const active = await this.requireAttestedSession(expected)
       if (!this.masterKey || !this.provisioningPasswordCapsule) {
         await this.lockInternal()
         throw new Error('Credential provisioning session is locked')
@@ -380,6 +376,38 @@ export class CredentialSessionHost {
       this.options.multichain.forceRestart()
       this.options.zcash.forceRestart()
       throw error
+    }
+  }
+
+  private async requireAttestedSession(expected: unknown): Promise<KeyringSessionDescriptor> {
+    const descriptor = parseKeyringSessionDescriptor(expected)
+    const active = this.requireActiveSession()
+    if (!descriptorsMatch(descriptor, active)) {
+      await this.lockInternal()
+      throw new Error('Credential session attestation mismatch')
+    }
+    if (active.expiresAt !== undefined && active.expiresAt <= this.now()) {
+      await this.lockInternal()
+      throw new Error('Credential session expired')
+    }
+    return active
+  }
+
+  private requireZcashCapsule(
+    active: KeyringSessionDescriptor,
+    keyDomainId: unknown
+  ): ZcashCredentialCapsuleInput {
+    const id = parseSessionKeyDomainId(keyDomainId)
+    const target = active.unlockedCredentials.find(item => item.keyDomainId === id)
+    if (!target) throw new Error('Credential is not part of the active session')
+    const capsule = this.capsules.get(id)
+    if (!capsule || !this.masterKey) throw new Error('Credential session is locked')
+    return {
+      keyDomainId: id,
+      credentialGenerationId: target.credentialGenerationId,
+      globalUnlockEpoch: active.globalUnlockEpoch,
+      masterKey: this.masterKey,
+      capsule
     }
   }
 

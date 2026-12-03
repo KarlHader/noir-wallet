@@ -6,7 +6,7 @@ import { deriveLedgerBitcoinAddress } from '../../../../src/lib/ledger/bitcoin-m
 import {
   BitcoinAddressBalancesClientError,
   createBitcoinAddressBalancesClient
-} from '../../../../src/popup/services/bitcoin-address-balances-client.ts'
+} from '../../../../src/store/balance/bitcoin-addresses.ts'
 
 const chainId = 'bip122:000000000019d6689c085ae165831e93'
 const walletId = 'key-domain:wallet'

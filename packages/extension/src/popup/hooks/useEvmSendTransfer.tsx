@@ -824,7 +824,6 @@ export function useEvmSendTransfer({
   })
   const maximumError =
     route === 'confidential' && maximum.error ? getRheaSwapErrorMessage(maximum.error) : null
-  const displayedError = error ?? tokenFeeBalanceError ?? maximumError
 
   const handleFormFeeSelectionChange = async (nextFeeSelection: EvmFeeSelection) => {
     if (areEvmFeeSelectionsEqual(nextFeeSelection, feeSelection)) return
@@ -1229,7 +1228,6 @@ export function useEvmSendTransfer({
     loadTierPreviews,
     previewFee,
     confirmationTime,
-    displayedError,
     maximumError,
     validAmount,
     handleSelectRecipient,

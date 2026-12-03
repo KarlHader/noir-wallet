@@ -131,6 +131,13 @@ test.describe('EVM send validation', () => {
     route.searchParams.set('fundingSource', 'transparent')
     route.searchParams.set('recipient', `tm${'B'.repeat(33)}`)
     expect(parsePublicPrivateEvmSwapRoute(route.searchParams, scope)).toBeNull()
+    const tex = 'tex16dn6q2he97g552dq5e8ll8p6cnecatcnh8jxqp'
+    const texRoute = new URL(
+      buildPublicPrivateEvmSendPath({ ...scope, recipient: tex.toUpperCase(), amount: '0.1' }),
+      'https://wallet.invalid'
+    )
+    expect(texRoute.searchParams.get('recipient')).toBe(tex)
+    expect(parsePublicPrivateEvmSwapRoute(texRoute.searchParams, scope)?.recipient).toBe(tex)
     expect(() =>
       buildPublicPrivateEvmSendPath({ ...scope, recipient: `u1${'q'.repeat(80)}`, amount: '0.1' })
     ).toThrow()

@@ -1,5 +1,6 @@
 import { hashTypedData, type Hex } from 'viem'
 import type { ChainId } from '@/core/chains/domain'
+import { createEvmPersonalMessageSummary } from '@/core/keyring/domain/evm-personal-message-summary'
 import {
   parseSigningSummary,
   type EvmTypedDataValue,
@@ -11,42 +12,12 @@ export async function digestLedgerPayload(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-function canonicalContent(bytes: Uint8Array) {
-  let encoding: 'utf8' | 'hex' = 'utf8'
-  let value: string
-  try {
-    value = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    if (!new TextEncoder().encode(value).every((byte, index) => byte === bytes[index])) {
-      throw new Error('Non-canonical UTF-8')
-    }
-  } catch {
-    encoding = 'hex'
-    value = `0x${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}`
-  }
-  return digestLedgerPayload(bytes).then(sha256 =>
-    Object.freeze({ encoding, value, byteLength: bytes.length, sha256 })
-  )
-}
-
 export async function ledgerEvmPersonalSummary(
   chainId: ChainId,
   address: string,
   bytes: Uint8Array
 ): Promise<SigningSummary> {
-  const message = await canonicalContent(bytes)
-  return parseSigningSummary(
-    {
-      schema: 'evm.personal-message.v1',
-      chainId,
-      operation: 'message',
-      review:
-        message.encoding === 'utf8'
-          ? { level: 'standard', issues: [] }
-          : { level: 'caution', issues: [{ code: 'opaque-message' }] },
-      fields: { signer: address, message }
-    },
-    { family: 'evm', chainId, operation: 'message' }
-  )
+  return createEvmPersonalMessageSummary(chainId, address, bytes, await digestLedgerPayload(bytes))
 }
 
 type TypedField = { readonly name: string; readonly type: string }

@@ -106,6 +106,70 @@ test.describe('Speed Up replacement lifecycle', () => {
     expect(canSpeedUp(updated.find(tx => tx.id === original.id))).toBe(false)
   })
 
+  test('discards only a claimed send with no broadcast evidence', () => {
+    const original = transaction()
+    const replacement = transaction({
+      id: 'tx_replacement',
+      txHash: '',
+      status: 'pending',
+      failureReason: undefined,
+      replacesTransactionId: original.id
+    })
+    const begin = { kind: 'begin-background-send', id: replacement.id }
+    const discard = { kind: 'discard-unsubmitted-send', id: replacement.id }
+    const initial = [original, replacement]
+    expect(applyLocalZcashActivityWrite(initial, discard).transactions).toBe(initial)
+
+    const claimed = applyLocalZcashActivityWrite(initial, begin).transactions
+    expect(claimed).not.toBe(initial)
+    expect(applyLocalZcashActivityWrite(claimed, begin).transactions).toBe(claimed)
+    const staleFailure = applyLocalZcashActivityWrite(claimed, {
+      kind: 'update',
+      id: replacement.id,
+      updates: { status: 'failed' },
+      onlyIfUnsubmitted: true
+    })
+    expect(staleFailure.transactions).toBe(claimed)
+    const discarded = applyLocalZcashActivityWrite(claimed, discard).transactions
+    expect(discarded).toEqual([original])
+    expect(applyLocalZcashActivityWrite(discarded, begin).transactions).toBe(discarded)
+
+    const hash = 'd'.repeat(64)
+    const broadcast = applyLocalZcashActivityWrite(claimed, {
+      kind: 'broadcast',
+      id: replacement.id,
+      hash,
+      hashes: [hash]
+    }).transactions
+    expect(applyLocalZcashActivityWrite(broadcast, discard).transactions).toBe(broadcast)
+  })
+
+  test('discards a claimed native swap placeholder only without settlement evidence', () => {
+    const swap = transaction({
+      id: 'tx_native_swap',
+      type: 'swap',
+      txHash: '',
+      status: 'pending',
+      failureReason: undefined,
+      depositAddress: 'synthetic-deposit',
+      quoteBinding: { provider: 'near-intents', quoteHandle: 'synthetic-quote' }
+    })
+    const claim = { kind: 'begin-background-send', id: swap.id }
+    const discard = { kind: 'discard-unsubmitted-send', id: swap.id }
+    const claimed = applyLocalZcashActivityWrite([swap], claim).transactions
+    expect(applyLocalZcashActivityWrite(claimed, discard).transactions).toEqual([])
+
+    const hash = 'e'.repeat(64)
+    for (const evidence of [
+      { txHash: hash },
+      { chainHashes: [{ chain: 'Zcash', hash }] },
+      { destinationTxHash: hash }
+    ]) {
+      const referenced = [{ ...claimed[0], ...evidence }]
+      expect(applyLocalZcashActivityWrite(referenced, discard).transactions).toBe(referenced)
+    }
+  })
+
   test('keeps Speed Up available when the replacement never broadcasts', () => {
     const original = transaction()
     const replacement = transaction({

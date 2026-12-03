@@ -6,7 +6,6 @@ import {
   type AccountDataDeletion
 } from '@/lib/account-data-persistence'
 import { useWalletStore } from './wallet-store'
-import { safeBig } from '@/lib/big'
 import { loadTransactions, deleteTransactions, deleteTransparentTxCache } from '@/lib/indexed-db'
 import { formatTokenQuantity } from '@/lib/number-format'
 import { getTransactionStatusCopy } from '@/lib/transaction-status-copy'
@@ -109,7 +108,9 @@ const accountDataPersistence = createAccountDataPersistence(
 export interface SyncState {
   isSyncing: boolean
   syncProgress: number // 0-100
+  progressBaseHeight?: number
   currentHeight: number
+  lastPersistedHeight?: number
   latestHeight: number
   lastSyncTime: number | null
   /** Estimated remaining time in milliseconds, null if not enough data */
@@ -183,7 +184,6 @@ interface AccountDataStore {
 
   // Computed getters (use current wallet/account/network from wallet-store)
   getCurrentBalance: () => ZcashBalance | null
-  getCurrentBalanceUsd: () => number
   getCurrentSyncState: () => SyncState
   getCurrentTransactions: () => Transaction[]
   getTransactions: (accountKey: string) => Transaction[]
@@ -192,7 +192,6 @@ interface AccountDataStore {
   getBalance: (network: Network, walletId: string, accountId: string) => ZcashBalance | null
   getSyncState: (network: Network, walletId: string, accountId: string) => SyncState
   getWalletSyncState: (network: Network, walletId: string) => SyncState
-  getBalanceUsd: (walletId: string, accountId: string) => number
   getPortfolioValue: (
     network: Network,
     walletId: string,
@@ -277,13 +276,6 @@ export const useAccountDataStore = create<AccountDataStore>()(
         return get().balances.get(key) || null
       },
 
-      getCurrentBalanceUsd: () => {
-        const balance = get().getCurrentBalance()
-        if (!balance?.total) return 0
-        const zecPrice = useWalletStore.getState().zecPrice
-        return safeBig(balance.total).times(zecPrice).toNumber()
-      },
-
       getCurrentSyncState: () => {
         const key = (get() as any)._getCurrentWalletKey()
         if (!key) return DEFAULT_SYNC_STATE
@@ -315,14 +307,6 @@ export const useAccountDataStore = create<AccountDataStore>()(
       getWalletSyncState: (network, walletId) => {
         const key = buildWalletKey(network, walletId)
         return get().syncStates.get(key) || DEFAULT_SYNC_STATE
-      },
-
-      getBalanceUsd: (walletId, accountId) => {
-        const { currentNetwork, zecPrice } = useWalletStore.getState()
-        const key = buildAccountKey(currentNetwork, walletId, accountId)
-        const balance = get().balances.get(key)
-        if (!balance?.total) return 0
-        return safeBig(balance.total).times(zecPrice).toNumber()
       },
 
       getPortfolioValue: (network, walletId, accountId) => {
@@ -587,11 +571,15 @@ export const useAccountDataStore = create<AccountDataStore>()(
           persisted && typeof persisted === 'object' && !Array.isArray(persisted)
             ? (persisted as Partial<AccountDataStore>)
             : {}
+        const syncStates = restoreSyncStates(value.syncStates)
+        for (const [key, syncState] of syncStates) {
+          syncState.lastPersistedHeight = current.syncStates.get(key)?.lastPersistedHeight
+        }
         return {
           ...current,
           ...value,
           balances: restoreBalances(value.balances),
-          syncStates: restoreSyncStates(value.syncStates),
+          syncStates,
           portfolioValues: restorePortfolioValues(value.portfolioValues),
           transactionsCache: new Map(),
           transactionsLoaded: new Set()
@@ -600,7 +588,12 @@ export const useAccountDataStore = create<AccountDataStore>()(
       partialize: state =>
         ({
           balances: Object.fromEntries(state.balances),
-          syncStates: Object.fromEntries(state.syncStates),
+          syncStates: Object.fromEntries(
+            [...state.syncStates].map(([key, { lastPersistedHeight: _height, ...sync }]) => [
+              key,
+              sync
+            ])
+          ),
           portfolioValues: Object.fromEntries(state.portfolioValues)
         }) as any,
       onRehydrateStorage: () => state => {

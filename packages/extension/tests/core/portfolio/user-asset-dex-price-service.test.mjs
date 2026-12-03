@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import { expect } from '@playwright/test'
 import { getUserAssetDexPoolDiscoveryPolicy } from '../../../src/config/user-asset-market-policy.ts'
-import { mergeAssetPriceModels } from '../../../src/background/asset-prices.ts'
+import { mergeAssetPriceModels } from '../../../src/store/price/sources.ts'
+import { DEX_SCREENER_PAIR_URL } from '../../../src/services/market/dex-screener.ts'
+import { OneClickAssetPriceService } from '../../../src/store/price/one-click-asset-price-service.ts'
 import {
-  DEX_SCREENER_PAIR_URL,
-  OneClickAssetPriceService,
   preferUserAssetDexPrices,
   UserAssetDexPriceService
-} from '../../../src/infrastructure/prices/index.ts'
+} from '../../../src/store/price/user-asset-dex-price-service.ts'
 
 const NOW = Date.parse('2026-08-15T04:00:00.000Z')
 const DAY_MS = 24 * 60 * 60 * 1000

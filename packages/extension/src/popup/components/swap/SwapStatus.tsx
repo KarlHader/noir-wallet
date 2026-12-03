@@ -53,6 +53,7 @@ interface SwapStatusDisplayProps {
   router?: string
   destinationChain?: string
   internalDestination?: boolean
+  providerSettlesDestination?: boolean
   destinationConfirmations?: number | null
   originChain?: string
   originTxHash?: string
@@ -99,6 +100,7 @@ export function SwapStatusDisplay({
   router,
   destinationChain: destinationChainHint,
   internalDestination = false,
+  providerSettlesDestination = false,
   destinationConfirmations,
   originChain: originChainHint,
   originTxHash,
@@ -123,6 +125,7 @@ export function SwapStatusDisplay({
   const destinationTxHash = status?.swapDetails?.destinationChainTxHashes?.[0]?.hash
   const requiredConfirmations = WALLET_CONFIG.SPENDABILITY_CONFIRMATIONS
   const waitsForZcashDestination =
+    !providerSettlesDestination &&
     !internalDestination &&
     currentStatus === 'SUCCESS' &&
     isZcashDestination({

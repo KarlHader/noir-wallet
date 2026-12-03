@@ -1,12 +1,7 @@
 import { Icon } from '@iconify/react'
 import type { ReactNode } from 'react'
 import Big from '@/lib/big'
-import {
-  formatPercentage,
-  formatBaseUnitDecimalAmount,
-  formatFiatAmount,
-  formatTokenPrice
-} from '@/lib/number-format'
+import { formatBaseUnitDecimalAmount, formatFiatAmount } from '@/lib/number-format'
 
 import { cn } from '@/lib/utils'
 import { formatSymbol } from '@/lib/format'
@@ -21,9 +16,10 @@ import {
   resolvePortfolioAssetIconUrl
 } from '@/popup/services/portfolio-token-swap-icon'
 import { BalanceHelp } from '@/popup/components/transaction/BalanceHelp'
-import { getPortfolioAssetUsdValue } from '@/popup/services/portfolio-prices'
+import { getPortfolioAssetUsdValue } from '@/core/portfolio/portfolio-fiat'
 import { formatDisplayAmount } from '@/popup/services/portfolio-format'
 import { Skeleton } from '@/popup/components/ui/skeleton'
+import { PortfolioUnitPrice } from './PortfolioUnitPrice'
 import {
   getAvailablePortfolioAssetGroupUsdValue,
   getMergedZecProviderBalances,
@@ -35,7 +31,7 @@ import type { AssetDomain } from '@/popup/services/asset-domains'
 import {
   addNearConfidentialZecFiat,
   type NearConfidentialZecRow
-} from '@/popup/services/near-confidential-holdings'
+} from '@/core/portfolio/near-confidential-holdings'
 import { ZcashFundingBadge } from '@/popup/components/zcash/ZcashFundingBadge'
 import { Tooltip } from '@/popup/components/ui/tooltip'
 
@@ -204,50 +200,6 @@ function PendingAssetAmount({ amount, symbol }: { readonly amount: Big; readonly
   )
 }
 
-function UnitPrice({
-  price,
-  percent24h,
-  changeFreshness,
-  loading = false
-}: {
-  readonly price: string | null
-  readonly percent24h?: string | null
-  readonly changeFreshness?: 'fresh' | 'stale' | null
-  readonly loading?: boolean
-}) {
-  const changePercent = percent24h ?? null
-  const change = changePercent === null ? null : new Big(changePercent)
-  const formattedChange =
-    changePercent === null
-      ? null
-      : formatPercentage(changePercent, { maxDigits: 2, showPlus: true })
-  if (price === null && loading) {
-    return <Skeleton className="mt-1 h-3 w-20" />
-  }
-  return (
-    <p
-      data-testid="asset-unit-price"
-      className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-xs text-muted"
-    >
-      <span className="truncate">
-        {price === null ? '—' : formatTokenPrice(price, { showSign: true })}
-      </span>
-      {change && formattedChange && (
-        <span
-          aria-label={`${formattedChange} over 24 hours${changeFreshness === 'stale' ? ', last available data' : ''}`}
-          title={changeFreshness === 'stale' ? 'Last available 24h change' : '24h change'}
-          className={cn(
-            'shrink-0',
-            change.gt(0) ? 'text-success' : change.lt(0) ? 'text-danger' : 'text-muted'
-          )}
-        >
-          {formattedChange}
-        </span>
-      )}
-    </p>
-  )
-}
-
 function PortfolioAssetBalanceRow({
   entry,
   domain,
@@ -311,7 +263,7 @@ function PortfolioAssetBalanceRow({
               )}
             </div>
             {showUnitPrice && (
-              <UnitPrice
+              <PortfolioUnitPrice
                 price={quote?.priceUsd ?? zec?.mergedHolding?.entry.priceUsd ?? null}
                 percent24h={quote?.marketChange?.percent24h}
                 changeFreshness={quote?.marketChange?.freshness}
@@ -442,7 +394,7 @@ export function PortfolioAssetGroupCard({
               </>
             }
             subtitle={
-              <UnitPrice
+              <PortfolioUnitPrice
                 price={unitQuote?.priceUsd ?? zec?.mergedHolding?.entry.priceUsd ?? null}
                 percent24h={unitQuote?.percent24h}
                 changeFreshness={unitQuote?.changeFreshness}

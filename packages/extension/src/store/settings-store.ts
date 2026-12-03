@@ -16,10 +16,8 @@ import {
 import { setActiveBlockExplorerPreferences } from '@/lib/block-explorer-preferences'
 import {
   DEFAULT_RPC_ENDPOINT_PREFERENCES,
-  setActiveRpcEndpointPreferences,
   type RpcEndpointPreferences
 } from '@/infrastructure/chains/rpc-endpoints'
-import type { RpcEndpointChain, RpcEndpointId } from '@/config/rpc-endpoints'
 import {
   SETTINGS_STORAGE_KEY,
   resolvePersistedNetworkChainEndpointSettings
@@ -134,7 +132,6 @@ interface SettingsStore {
   isLoaded: boolean
   setAutoLockMs: (ms: AutoLockMs) => void
   setBlockExplorerPreference: (chain: BlockExplorerChain, explorerId: BlockExplorerId) => void
-  setRpcEndpointPreference: (chain: RpcEndpointChain, endpointId: RpcEndpointId) => void
   setChainEndpointSettings: (settings: ChainEndpointSettings) => void
   setFeeTier: (tier: FeeTier) => void
   setBalancesHidden: (hidden: boolean) => void
@@ -264,15 +261,6 @@ export const useSettingsStore = create<SettingsStore>()(
         setActiveBlockExplorerPreferences(blockExplorerPreferences)
       },
 
-      setRpcEndpointPreference: (chain, endpointId) => {
-        const rpcEndpointPreferences = {
-          ...get().rpcEndpointPreferences,
-          [chain]: endpointId
-        }
-        set({ rpcEndpointPreferences })
-        setActiveRpcEndpointPreferences(rpcEndpointPreferences)
-      },
-
       setChainEndpointSettings: settings => {
         const parsed = setActiveChainEndpointSettings(settings)
         set(state => ({
@@ -287,9 +275,8 @@ export const useSettingsStore = create<SettingsStore>()(
       loadSettings: async () => {
         await ensureSettingsStoreHydrated()
         if (get().isLoaded) return
-        const { blockExplorerPreferences, rpcEndpointPreferences, chainEndpointSettings } = get()
+        const { blockExplorerPreferences, chainEndpointSettings } = get()
         setActiveBlockExplorerPreferences(blockExplorerPreferences)
-        setActiveRpcEndpointPreferences(rpcEndpointPreferences)
         setActiveChainEndpointSettings(chainEndpointSettings)
         try {
           const response = await chrome.runtime.sendMessage({ type: 'GET_CHAIN_ENDPOINT_SETTINGS' })
@@ -339,6 +326,7 @@ export const useSettingsStore = create<SettingsStore>()(
         return {
           ...current,
           ...value,
+          rpcEndpointPreferences: current.rpcEndpointPreferences,
           zeroIndexerEnabled: value.zeroIndexerEnabled !== false,
           balancesHidden:
             typeof value.balancesHidden === 'boolean'
@@ -364,7 +352,6 @@ export const useSettingsStore = create<SettingsStore>()(
       },
       onRehydrateStorage: () => state => {
         setActiveBlockExplorerPreferences(state?.blockExplorerPreferences)
-        setActiveRpcEndpointPreferences(state?.rpcEndpointPreferences)
         setActiveChainEndpointSettings(state?.chainEndpointSettings)
       },
       partialize: state => ({
@@ -372,7 +359,6 @@ export const useSettingsStore = create<SettingsStore>()(
         chainEndpointSettingsByNetwork: state.chainEndpointSettingsByNetwork,
         autoLockMs: state.autoLockMs,
         blockExplorerPreferences: state.blockExplorerPreferences,
-        rpcEndpointPreferences: state.rpcEndpointPreferences,
         chainEndpointSettings: state.chainEndpointSettings,
         zeroIndexerEnabled: state.zeroIndexerEnabled,
         feeTier: state.feeTier,

@@ -1,5 +1,4 @@
 import { Icon } from '@iconify/react'
-import { TransactionNotice } from './TransactionNotice'
 import type { ComponentProps, ReactNode } from 'react'
 import { formatInsufficientBalance } from '@/lib/format'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
@@ -109,6 +108,7 @@ export function SendTransferView({
   const { asset, family, networkName, feeSymbol, review, selectedRecipient, approving } = state
   const titleId = `${family}-send-review-title`
   const balanceKnown = state.balanceKnown ?? true
+  const insufficientBalance = balanceKnown && state.insufficientBalance
 
   return (
     <SendTransferScreen
@@ -119,7 +119,11 @@ export function SendTransferView({
           amount: {
             ariaLabel: `${asset.symbol} amount`,
             value: state.amount,
-            onChange: state.setInputAmount
+            invalid: insufficientBalance,
+            onChange: state.setInputAmount,
+            notice: insufficientBalance
+              ? { message: formatInsufficientBalance(asset.symbol), tone: 'warning' }
+              : null
           },
           asset: { ...asset, networkName },
           balance: { value: balanceKnown ? state.availableDisplay : null },
@@ -136,14 +140,10 @@ export function SendTransferView({
             invalid: state.recipientInvalid,
             network: { name: networkName, ...networkSelection?.trigger },
             onSelectRecipient: () => void state.selectRecipient(),
-            notice: state.recipientInvalid && (
-              <TransactionNotice
-                id={`${family}-send-recipient-error`}
-                message={state.invalidRecipientMessage}
-              />
-            )
+            notice: state.recipientInvalid ? { message: state.invalidRecipientMessage } : null
           }
         },
+        globalNotice: !state.recipientInvalid && state.error ? { message: state.error } : null,
         footer: (
           <SendFormActions
             disabled={state.continueDisabled}
@@ -152,38 +152,22 @@ export function SendTransferView({
           />
         ),
         children: (
-          <>
-            <div>
-              <SendRouteInfoCard
-                networkFee={
-                  <span>
-                    {state.feePreviewLoading && (
-                      <Icon
-                        icon="lucide:loader-circle"
-                        width={14}
-                        height={14}
-                        className="mr-1 inline animate-spin"
-                      />
-                    )}
-                    {state.previewFee === '—'
-                      ? state.previewFee
-                      : `${state.previewFee} ${feeSymbol}`}
-                  </span>
-                }
-                {...routeInfo}
-              />
-            </div>
-            {!state.recipientInvalid && (
-              <TransactionNotice
-                className="mt-3"
-                tone={state.error ? 'error' : 'warning'}
-                message={
-                  state.error ??
-                  (state.insufficientBalance ? formatInsufficientBalance(asset.symbol) : null)
-                }
-              />
-            )}
-          </>
+          <SendRouteInfoCard
+            networkFee={
+              <span>
+                {state.feePreviewLoading && (
+                  <Icon
+                    icon="lucide:loader-circle"
+                    width={14}
+                    height={14}
+                    className="mr-1 inline animate-spin"
+                  />
+                )}
+                {state.previewFee === '—' ? state.previewFee : `${state.previewFee} ${feeSymbol}`}
+              </span>
+            }
+            {...routeInfo}
+          />
         )
       }}
       review={{

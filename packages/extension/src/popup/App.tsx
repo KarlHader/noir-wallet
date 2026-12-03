@@ -46,6 +46,7 @@ import { AddressesList } from './pages/account/AddressesList'
 import { ZcashSettings } from './pages/account/ZcashSettings'
 import { ImportPrivateKey } from './pages/account/ImportPrivateKey'
 import { ExportPrivateKey } from './pages/account/ExportPrivateKey'
+import { ExportViewingKey } from './pages/account/ExportViewingKey'
 
 // Transaction Pages
 import { Send } from './pages/transactions/Send'
@@ -211,6 +212,7 @@ function AppRoutes() {
       <Route path="/import-wallet" element={<ImportWalletEntry />} />
       <Route path="/import-private-key" element={<ImportPrivateKey />} />
       <Route path="/export-private-key" element={<ExportPrivateKey />} />
+      <Route path="/export-viewing-key" element={<ExportViewingKey />} />
       <Route path="/addresses-list" element={<AddressesList />} />
       <Route path="/zcash-settings" element={<ZcashSettings />} />
       <Route

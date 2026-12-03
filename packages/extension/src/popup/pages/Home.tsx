@@ -16,10 +16,12 @@ import { useDAppConnection } from '../hooks/useDAppConnection'
 import { useLocation, useNavigate } from '../provider/Router'
 import { useWalletStore } from '@/store/wallet-store'
 import { buildAccountKey, useAccountDataStore } from '@/store/account-data-store'
+import { useZcashBalances, useZcashSyncReadStatus } from '@/popup/hooks/usePortfolioSnapshot'
 import { getAccountDisplayName } from '@/lib/format'
 import { isZcashHardwareKeySource } from '@/core/wallet/hardware-wallet-data'
 import { useSpeedUp } from '../hooks/useSpeedUp'
 import { useResyncZcash } from '../hooks/useResyncZcash'
+import { useHomeZcashTipProbe } from '../hooks/useHomeZcashTipProbe'
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover'
 import { ExtensionUpdateBanner } from '../components/shell/ExtensionUpdateBanner'
 import { SidebarModeToggle } from '../components/shell/SidebarModeToggle'
@@ -34,8 +36,8 @@ import { useHomeQuickShield } from '../components/portfolio/HomeQuickShield'
 import { MultichainPortfolioPanel } from '../components/portfolio/MultichainPortfolioPanel'
 import { Button } from '../components/ui/button'
 import { HomeShieldProviders } from '../components/portfolio/ShieldProviderGrid'
-import { resolveConfidentialDetailAssetId } from '../services/near-confidential-holdings'
-import { getHomeZcashSyncIssue } from '../services/home-zcash-sync-issue'
+import { resolveConfidentialDetailAssetId } from '@/core/portfolio/near-confidential-holdings'
+import { useHomeZcashSyncIssue } from '../hooks/useHomeZcashSyncIssue'
 import { MultichainActivityPanel } from '../components/transaction/MultichainActivityPanel'
 import { MultichainActivityDetail } from '../components/transaction/MultichainActivityDetail'
 import type { ActivityItem } from '@/core/activity'
@@ -50,19 +52,15 @@ import {
   resolveHomeDefaultTab,
   type HomeAssetDomain
 } from '../services/home-navigation'
-import { assetPriceClient } from '../services/asset-price-client'
-import { parseAssetId } from '@/core/chains/registry'
-import type { AssetPriceReadModel } from '@/core/prices'
-import { summarizePortfolioFiat } from '@/popup/services/portfolio-prices'
+import { summarizePortfolioFiat } from '@/core/portfolio/portfolio-fiat'
+import { isPortfolioModelForScope } from '@/core/portfolio/recovery'
 import { useActiveAccountNetworks } from '../hooks/useActiveAccountNetworks'
-import { useHomePortfolio } from '../hooks/useHomePortfolio'
+import { useWalletAssets } from '../hooks/useWalletAssets'
 import { useShieldBalances } from '../hooks/useShieldBalances'
 import { useHomeScrollPosition } from '../hooks/useHomeScrollPosition'
 import { getAssetDomainRaw } from '../services/asset-domains'
 import { useSettingsStore } from '@/store/settings-store'
-import { getChainEndpointRuntimeKey } from '@/core/chains/chain-endpoint-settings'
 import { ZcashSyncProgress } from '../components/zcash/ZcashSyncProgress'
-import { automaticRefreshSession } from '../services/automatic-refresh-session'
 import { useDAppExecutionMode } from '../hooks/useDAppExecutionMode'
 import { DAppExecutionModeClientError } from '../services/dapp-execution-mode-client'
 import { useDialog } from '../hooks/useDialog'
@@ -71,8 +69,6 @@ import type { DAppExecutionMode } from '@/core/dapp/dapp-execution-mode'
 import { resolveEffectiveActiveAccountIdentity } from '../lib/effective-active-account'
 import {
   getHomeAssetBreakdown,
-  readHomePrices,
-  rememberHomePrices,
   resolveHomeCachedTotal,
   resolveHomeAssetDomainDisplay,
   resolveHomePortfolioTotalStatus
@@ -110,20 +106,15 @@ export function Home() {
   const {
     getCurrentAccount,
     getCurrentWallet,
-    setZecPrice,
     currentNetwork,
     currentWalletId,
     currentAccountId,
     accountDisplayNames
   } = useWalletStore()
-  const { balances, portfolioValues, getCurrentSyncState, setPortfolioValueFor } =
-    useAccountDataStore()
-  const [assetPrices, setAssetPrices] = useState(() => readHomePrices(currentNetwork))
-  const assetPricesRef = useRef(assetPrices)
-  const [assetPriceStatus, setAssetPriceStatus] = useState<'loading' | 'ready' | 'error'>(
-    assetPrices ? 'ready' : 'loading'
-  )
-  const [syncActionPending, setSyncActionPending] = useState(false)
+  const portfolioValues = useAccountDataStore(state => state.portfolioValues)
+  const setPortfolioValueFor = useAccountDataStore(state => state.setPortfolioValueFor)
+  const balances = useZcashBalances()
+  const [syncActionScope, setSyncActionScope] = useState<string | null>(null)
   const [focusTransactionId, setFocusTransactionId] = useState<string | null>(() =>
     new URLSearchParams(location.search).get('transactionId')
   )
@@ -164,6 +155,13 @@ export function Home() {
   })
   const effectiveWalletId = effectiveAccount?.walletId ?? null
   const effectiveAccountId = effectiveAccount?.accountId ?? null
+  const { isSyncing, syncProgress, currentHeight, latestHeight, etaMs, syncReason } =
+    useAccountDataStore(state => state.getWalletSyncState(currentNetwork, effectiveWalletId ?? ''))
+  const syncReadStatus = useZcashSyncReadStatus(
+    currentNetwork,
+    effectiveWalletId,
+    effectiveAccountId
+  )
   const swapSelections = useSwapPreferences(state => state.tokenSelections)
   const swapEnabledChains = storageV2Account?.networks.map(network => network.chain)
   const swapEnabledChainKey = swapEnabledChains?.map(chain => chain.id).join('|')
@@ -206,10 +204,35 @@ export function Home() {
     status: portfolioSnapshotStatus,
     settled: portfolioSettled,
     initialChainBalancesPending,
-    refresh: refreshPortfolio
-  } = useHomePortfolio(effectiveWalletId, effectiveAccountId)
-  const multichainPortfolio = initialChainBalancesPending ? null : portfolioSnapshot
-  const portfolioLoadStatus = initialChainBalancesPending ? 'loading' : portfolioSnapshotStatus
+    refresh: refreshWalletAssets,
+    prices: assetPrices
+  } = useWalletAssets(effectiveWalletId, effectiveAccountId)
+  const refreshPortfolio = useCallback(
+    async (forceDiscovery = false) => {
+      await refreshWalletAssets(forceDiscovery, { forceDiscovery })
+    },
+    [refreshWalletAssets]
+  )
+  const assetPriceStatus = !assetPrices
+    ? 'loading'
+    : assetPrices.status === 'error'
+      ? 'error'
+      : 'ready'
+  const accountResolving = !storageV2Account && (accountNetworksLoading || accountContextChanging)
+  const scopedPortfolio = isPortfolioModelForScope(
+    portfolioSnapshot,
+    effectiveWalletId,
+    effectiveAccountId
+  )
+    ? portfolioSnapshot
+    : null
+  const hasCachedBalances =
+    scopedPortfolio?.chains.some(chain => chain.status === 'ready' || chain.assets.length > 0) ||
+    scopedPortfolio?.confidential?.status === 'ready' ||
+    Boolean(scopedPortfolio?.confidential?.assets.length)
+  const portfolioLoading = !hasCachedBalances && (accountResolving || initialChainBalancesPending)
+  const multichainPortfolio = portfolioLoading ? null : scopedPortfolio
+  const portfolioLoadStatus = portfolioLoading ? 'loading' : portfolioSnapshotStatus
   const supportsEvmDAppExecutionMode =
     storageV2Account?.networks.some(network => network.chain.family === 'evm') ??
     Boolean(evmOperationsEnabled && currentAccount)
@@ -258,6 +281,15 @@ export function Home() {
   const supportsZcash =
     storageV2Account?.networks.some(network => network.chain.family === 'zcash') ??
     Boolean(currentAccount)
+  useHomeZcashTipProbe(
+    storageV2Account?.active &&
+      supportsZcash &&
+      effectiveWalletId &&
+      effectiveAccountId &&
+      !accountContextChanging
+      ? modeScopeKey
+      : null
+  )
   const supportsSwap =
     storageV2Account?.networks.some(network =>
       ['zcash', 'evm', 'bitcoin'].includes(network.chain.family)
@@ -267,17 +299,11 @@ export function Home() {
   const hardwareWallet =
     storageV2Account?.walletSource.kind === 'hardware' ||
     isZcashHardwareKeySource(currentWallet?.keySource)
-  const requestedAssetDomain = resolveHomeAssetDomain(location.search)
-  const routeAssetDomain =
-    hardwareWallet && requestedAssetDomain === 'private' ? 'public' : requestedAssetDomain
   const modeActionsReady =
     !accountContextChanging &&
     (hardwareWallet || !supportsEvmDAppExecutionMode || dappExecutionMode.ready)
   const modeSelectionDisabled = accountContextChanging || (!modeActionsReady && !modeSwitchPending)
   const privateDAppMode = !hardwareWallet && dappExecutionMode.state?.mode === 'private'
-  const assetDomain = routeAssetDomain
-  const walletMode = assetDomain === 'private' ? 'private' : 'public'
-  const isShieldView = assetDomain === 'shield'
   const { region: homeScrollRegion, nextPosition: nextHomeScrollPosition } = useHomeScrollPosition(
     location.key,
     modeScopeKey
@@ -285,15 +311,6 @@ export function Home() {
   const homeTabs = useRef<HTMLDivElement>(null)
   const enabledIncognito = useSettingsStore(state => state.incognitoCardScopes[modeScopeKey])
   const enableIncognitoCard = useSettingsStore(state => state.enableIncognitoCard)
-  const hasIncognitoHoldings = useMemo(
-    () =>
-      multichainPortfolio?.scope.keyDomainId === effectiveWalletId &&
-      multichainPortfolio.scope.accountId === effectiveAccountId &&
-      multichainPortfolio.assets.some(
-        asset => BigInt(getAssetDomainRaw(asset, 'private') ?? '0') > 0n
-      ),
-    [multichainPortfolio, effectiveWalletId, effectiveAccountId]
-  )
   const supportsIncognito = Boolean(
     storageV2Account && supportsEvmPrivateExecution(storageV2Account.walletSource)
   )
@@ -310,7 +327,16 @@ export function Home() {
     effectiveAccountId,
     supportsIncognito && Boolean(hasIncognitoNetwork) && !accountContextChanging
   )
-  const existingIncognito = hasIncognitoHoldings || incognitoSetup.status === 'complete'
+  const existingIncognito = incognitoSetup.status === 'complete'
+  const incognitoEnabled =
+    !accountContextChanging &&
+    supportsIncognito &&
+    Boolean(hasIncognitoNetwork && (enabledIncognito || existingIncognito))
+  const requestedAssetDomain = resolveHomeAssetDomain(location.search)
+  const assetDomain =
+    requestedAssetDomain === 'private' && !incognitoEnabled ? 'public' : requestedAssetDomain
+  const walletMode = assetDomain === 'private' ? 'private' : 'public'
+  const isShieldView = assetDomain === 'shield'
   useEffect(() => {
     if (existingIncognito && effectiveWalletId && effectiveAccountId && !accountContextChanging) {
       enableIncognitoCard(modeScopeKey)
@@ -324,8 +350,6 @@ export function Home() {
     modeScopeKey
   ])
   const selectAssetDomain = (domain: HomeAssetDomain) => {
-    if (domain === 'private' && effectiveAccountId && effectiveWalletId)
-      enableIncognitoCard(modeScopeKey)
     if (domain === assetDomain) return
     setFocusTransactionId(null)
     navigate.replace(homeAssetDomainPath(location.search, domain))
@@ -347,21 +371,17 @@ export function Home() {
   const shieldBalances = useShieldBalances({
     active: isShieldView && shieldBalanceScope !== null,
     enabled: shieldActions.canManageNear,
-    scopeKey: modeScopeKey,
     scope: shieldBalanceScope,
     hardware: hardwareWallet,
-    authorizationPath: '/shield-provider?provider=near-confidential'
+    authorizationPath: '/shield-provider?provider=near-confidential',
+    retryInBackground: true
   })
   const showShieldBalanceLoading = shieldBalances.balances === null && shieldBalances.loading
-  const shieldBalanceAction =
-    shieldBalances.balances === null && !shieldBalances.loading
-      ? shieldBalances.errorCode === 'authorization_required' && hardwareWallet
-        ? 'Sign to load balances'
-        : shieldBalances.errorCode === 'balance_unavailable' ||
-            shieldBalances.errorCode === 'authorization_required'
-          ? 'Retry balances'
-          : null
-      : null
+  const showNearConfidentialSetup =
+    hardwareWallet &&
+    shieldBalances.balances === null &&
+    !shieldBalances.loading &&
+    shieldBalances.errorCode === 'authorization_required'
   const canMoveEvm =
     evmOperationsEnabled &&
     getPrivateTransferChainIds(storageV2Account, currentNetwork === 'mainnet').length > 0
@@ -377,14 +397,8 @@ export function Home() {
     const sendPath = isShieldView ? buildShieldActionPath('send') : '/send?mode=public'
     navigate.navigate(sendPath, {
       state: {
-        initialPortfolio: multichainPortfolio,
-        initialPrices: assetPrices,
         walletId: effectiveWalletId,
-        accountId: effectiveAccountId,
-        network: currentNetwork,
-        endpointRuntimeKey: getChainEndpointRuntimeKey(
-          useSettingsStore.getState().chainEndpointSettings
-        )
+        accountId: effectiveAccountId
       }
     })
   }
@@ -411,9 +425,6 @@ export function Home() {
     navigate.navigate(`/swap?${query.toString()}`)
   }
   const activityFilterAssetId = new URLSearchParams(location.search).get('assetId') || null
-  // Transaction and asset links retain their own Activity domain.
-  const activityDomain =
-    focusTransactionId || activityFilterAssetId ? routeAssetDomain : assetDomain
   const activityFilterAsset = activityFilterAssetId
     ? multichainPortfolio?.assets.find(asset => asset.asset.id === activityFilterAssetId)
     : undefined
@@ -434,8 +445,6 @@ export function Home() {
     location.search,
     navigate
   ])
-  const { isSyncing, syncProgress, currentHeight, latestHeight, etaMs, syncReason } =
-    getCurrentSyncState()
   const network = currentNetwork
   const isTestnet = network === 'testnet'
   const hasLegacyPoolBalance = hasLegacyOrchardBalance(
@@ -446,112 +455,6 @@ export function Home() {
     ) ?? []
   )
   const legacyPoolPrivacyNotice = useLegacyPoolPrivacyNotice(hasLegacyPoolBalance)
-
-  const applyAssetPrices = useCallback(
-    (prices: AssetPriceReadModel | null) => {
-      if (!prices) return
-      const previous = assetPricesRef.current
-      if (prices.status === 'error' && previous && previous.status !== 'error') return
-      rememberHomePrices(network, prices)
-      assetPricesRef.current = prices
-      setAssetPrices(prices)
-      const zec = prices.quotes.find(quote => {
-        const asset = parseAssetId(quote.assetId)
-        return asset.namespace === 'slip44' && asset.reference === '133'
-      })
-      if (zec) setZecPrice(Number(zec.priceUsd))
-    },
-    [network, setZecPrice]
-  )
-
-  const refreshAssetPrices = useCallback(async () => {
-    const refreshScope = `asset-prices:${network}`
-    const claimed = await automaticRefreshSession.claim(refreshScope, ['quotes'])
-    if (claimed.length === 0) return
-    if (!assetPricesRef.current) setAssetPriceStatus('loading')
-    try {
-      const refreshed = await assetPriceClient.getPrices('refresh')
-      applyAssetPrices(refreshed)
-      setAssetPriceStatus(
-        assetPricesRef.current && assetPricesRef.current.status !== 'error' ? 'ready' : 'error'
-      )
-      if (
-        !refreshed ||
-        refreshed.status !== 'ready' ||
-        refreshed.quotes.some(quote => quote.freshness === 'stale')
-      ) {
-        await automaticRefreshSession.release(refreshScope, claimed)
-      }
-    } catch (error) {
-      await automaticRefreshSession.release(refreshScope, claimed)
-      setAssetPriceStatus(
-        assetPricesRef.current && assetPricesRef.current.status !== 'error' ? 'ready' : 'error'
-      )
-      console.error('Failed to fetch asset prices:', error)
-    }
-  }, [applyAssetPrices, network])
-
-  useEffect(() => {
-    let cancelled = false
-    const hydrate = async () => {
-      try {
-        const cached = await assetPriceClient.getPrices('read')
-        if (cancelled) return
-        applyAssetPrices(cached)
-        setAssetPriceStatus(
-          assetPricesRef.current && assetPricesRef.current.status !== 'error' ? 'ready' : 'error'
-        )
-        if (
-          !cached ||
-          cached.status === 'error' ||
-          cached.fetchedAt <= 0 ||
-          Date.now() - cached.fetchedAt >= 60_000
-        ) {
-          await refreshAssetPrices()
-        }
-      } catch (error) {
-        if (cancelled) return
-        setAssetPriceStatus(assetPricesRef.current ? 'ready' : 'error')
-        console.error('Failed to read cached asset prices:', error)
-        await refreshAssetPrices()
-      }
-    }
-    void hydrate()
-    const interval = setInterval(() => void refreshAssetPrices(), 60000)
-    return () => {
-      cancelled = true
-      clearInterval(interval)
-    }
-  }, [applyAssetPrices, refreshAssetPrices])
-
-  useEffect(() => {
-    let cancelled = false
-    let readScheduled = false
-    const unsubscribe = assetPriceClient.onCacheChanged(() => {
-      if (readScheduled) return
-      readScheduled = true
-      queueMicrotask(() => {
-        readScheduled = false
-        if (cancelled) return
-        void assetPriceClient
-          .getPrices('read')
-          .then(cached => {
-            if (cancelled) return
-            applyAssetPrices(cached)
-            setAssetPriceStatus(
-              assetPricesRef.current && assetPricesRef.current.status !== 'error'
-                ? 'ready'
-                : 'error'
-            )
-          })
-          .catch(() => {})
-      })
-    })
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
-  }, [applyAssetPrices])
 
   const multichainFiat = useMemo(
     () => summarizePortfolioFiat(multichainPortfolio, assetPrices),
@@ -756,9 +659,17 @@ export function Home() {
       })
   }
 
-  const showZcashSyncStatus = supportsZcash && walletMode === 'public'
+  const showZcashSyncStatus =
+    supportsZcash &&
+    walletMode === 'public' &&
+    !accountContextChanging &&
+    syncReadStatus === 'available'
   const showInlineSyncProgress = showZcashSyncStatus && isSyncing
-  const syncIssue = showZcashSyncStatus && !isSyncing ? getHomeZcashSyncIssue(syncReason) : null
+  const syncIssue = useHomeZcashSyncIssue(
+    showZcashSyncStatus && !isSyncing ? modeScopeKey : null,
+    syncReason
+  )
+  const syncActionPending = syncActionScope === modeScopeKey
   const quickShield = useHomeQuickShield({
     active: !accountContextChanging,
     activeAccount: storageV2Account,
@@ -770,17 +681,18 @@ export function Home() {
     balancesHidden
   })
   const shieldPortfolioEmpty =
+    !accountContextChanging &&
+    !initialChainBalancesPending &&
     portfolioSettled &&
     !balanceDisplay.loading.shield &&
     multichainPortfolio !== null &&
     multichainPortfolio.assets.every(asset => getAssetDomainRaw(asset, 'shield') === '0') &&
     !multichainPortfolio.confidential?.assets.some(asset => BigInt(asset.availableRaw) > 0n)
-  const showShieldEmpty =
+  const showShieldIntro =
     isShieldView &&
-    quickShield.eligible &&
     shieldPortfolioEmpty &&
-    !showShieldBalanceLoading &&
-    !shieldBalances.errorCode
+    (showNearConfidentialSetup ||
+      (quickShield.eligible && !showShieldBalanceLoading && !shieldBalances.errorCode))
   const showProviders = isShieldView
   const dappModeControl =
     !hardwareWallet && supportsEvmDAppExecutionMode
@@ -793,24 +705,24 @@ export function Home() {
   const darkDAppBar = assetDomain !== 'public'
 
   const retryZcashSync = async () => {
-    if (syncActionPending) return
-    setSyncActionPending(true)
+    if (syncActionPending || latestModeScopeKey.current !== modeScopeKey) return
+    setSyncActionScope(modeScopeKey)
     try {
       const response = await chrome.runtime.sendMessage({ type: 'BACKGROUND_SYNC' })
       if (response?.success !== true) throw new Error('Unable to retry Zcash sync')
     } catch {
-      toast.error('Unable to retry Zcash sync')
+      if (latestModeScopeKey.current === modeScopeKey) toast.error('Unable to retry Zcash sync')
     } finally {
-      setSyncActionPending(false)
+      setSyncActionScope(scope => (scope === modeScopeKey ? null : scope))
     }
   }
 
   const handleSyncIssueAction = async () => {
-    if (syncActionPending) return
+    if (syncActionPending || latestModeScopeKey.current !== modeScopeKey) return
     if (syncIssue?.action === 'retry') {
       void retryZcashSync()
     } else if (syncIssue?.action === 'restore' && currentWalletId && currentAccountId) {
-      setSyncActionPending(true)
+      setSyncActionScope(modeScopeKey)
       try {
         await openResyncZcash(
           currentWalletId,
@@ -821,9 +733,10 @@ export function Home() {
           }
         )
       } catch {
-        toast.error('Unable to open Zcash recovery')
+        if (latestModeScopeKey.current === modeScopeKey)
+          toast.error('Unable to open Zcash recovery')
       } finally {
-        setSyncActionPending(false)
+        setSyncActionScope(scope => (scope === modeScopeKey ? null : scope))
       }
     }
   }
@@ -899,9 +812,7 @@ export function Home() {
               supportsIncognito && Boolean(hasIncognitoNetwork || needsIncognitoNetwork)
             }
             hidden={balancesHidden}
-            incognitoEnabled={Boolean(
-              hasIncognitoNetwork && (enabledIncognito || existingIncognito)
-            )}
+            incognitoEnabled={incognitoEnabled}
             onAddIncognitoNetwork={
               needsIncognitoNetwork && effectiveWalletId && effectiveAccountId
                 ? () =>
@@ -938,7 +849,7 @@ export function Home() {
           data-wallet-palette={assetDomain === 'public' ? 'public' : undefined}
           className="home-mode-content flex min-h-0 flex-1 flex-col bg-background pt-5 text-foreground"
         >
-          {accountNetworksError && !storageV2Account && (
+          {accountNetworksError && !accountResolving && !storageV2Account && (
             <InlineError
               className="mb-4 px-5"
               message="Unable to load account addresses"
@@ -1107,19 +1018,6 @@ export function Home() {
                   )}
                 </div>
               )}
-              {isShieldView &&
-                (activeTab === 'assets' || activeTab === 'providers') &&
-                (showShieldBalanceLoading ? (
-                  <p role="status" className="px-5 pt-3 text-xs text-wallet-secondary">
-                    Loading Shield balances…
-                  </p>
-                ) : shieldBalanceAction ? (
-                  <div className="px-5 pt-3">
-                    <Button size="wallet" onClick={() => void shieldBalances.refreshBalances()}>
-                      {shieldBalanceAction}
-                    </Button>
-                  </div>
-                ) : null)}
               {showProviders ? (
                 <TabsContent value="providers" className="mt-0">
                   {activeTab === 'providers' && (
@@ -1146,26 +1044,39 @@ export function Home() {
                 value="assets"
                 className="mt-0 flex flex-col data-[state=inactive]:hidden"
               >
-                {showShieldEmpty ? (
+                {showShieldIntro ? (
                   <section className="mx-4 mt-12 rounded-lg bg-wallet-surface px-4 py-6 text-center">
                     <p className="text-base font-medium">
-                      {quickShield.label
-                        ? `${quickShield.label} available to shield`
-                        : 'Assets available to shield'}
+                      {showNearConfidentialSetup
+                        ? 'Set up NEAR Confidential'
+                        : quickShield.label
+                          ? `${quickShield.label} available to shield`
+                          : 'Assets available to shield'}
                     </p>
                     <p className="mt-1 text-sm text-wallet-secondary">
-                      Move eligible tokens from Public to Shield.
+                      {showNearConfidentialSetup
+                        ? 'Confirm on your hardware wallet.'
+                        : 'Move eligible tokens from Public to Shield.'}
                     </p>
                     <Button
                       size="wallet"
                       className="mt-4 h-10 gap-1 px-7"
-                      aria-haspopup="dialog"
-                      onClick={event => quickShield.onOpen(event.currentTarget)}
+                      aria-haspopup={showNearConfidentialSetup ? undefined : 'dialog'}
+                      onClick={event => {
+                        if (showNearConfidentialSetup) void shieldBalances.refreshBalances(true)
+                        else quickShield.onOpen(event.currentTarget)
+                      }}
                     >
-                      Shield tokens now{' '}
+                      {showNearConfidentialSetup ? 'Continue' : 'Shield tokens now'}
                       <Icon icon="lucide:arrow-right" width={14} aria-hidden="true" />
                     </Button>
                   </section>
+                ) : !multichainPortfolio && portfolioLoadStatus === 'error' ? (
+                  <InlineError
+                    className="mx-5 my-3"
+                    message="Unable to load portfolio"
+                    onRetry={() => void refreshPortfolio(true)}
+                  />
                 ) : (
                   <MultichainPortfolioPanel
                     domain={assetDomain}
@@ -1174,17 +1085,11 @@ export function Home() {
                     accountId={effectiveAccountId}
                     model={multichainPortfolio}
                     status={portfolioLoadStatus}
-                    accountLoading={
-                      !storageV2Account &&
-                      !accountNetworksError &&
-                      (accountNetworksLoading || accountContextChanging)
-                    }
                     prices={assetPrices}
                     priceStatus={assetPriceStatus}
                     balancesHidden={balancesHidden}
                     onShieldForAsset={quickShield.onShieldForAsset}
                     onRefresh={refreshPortfolio}
-                    onRetryPrices={refreshAssetPrices}
                     onSelectAsset={assetId => {
                       navigate.navigate(
                         `/asset-detail?assetId=${encodeURIComponent(assetId)}&domain=${assetDomain}&mode=${walletMode}`
@@ -1251,10 +1156,10 @@ export function Home() {
                   network={network}
                   portfolio={multichainPortfolio}
                   accountNetworks={storageV2Account?.networks}
-                  accountMode={activityDomain === 'private' ? 'private' : 'main'}
-                  allExecutionModes={activityDomain === 'shield'}
+                  accountMode={assetDomain === 'private' ? 'private' : 'main'}
+                  allExecutionModes={assetDomain === 'shield'}
                   filterAssetId={activityFilterAssetId ?? undefined}
-                  filterDomain={activityDomain}
+                  filterDomain={assetDomain}
                   showToolbar={!activityFilterAssetId}
                   showStatusFilter={isShieldView}
                   focusTransactionId={focusTransactionId}

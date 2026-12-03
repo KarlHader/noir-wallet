@@ -3,7 +3,7 @@ import { it } from 'node:test'
 import {
   normalizeCrossChainToTokenList,
   normalizeFromTokenList
-} from '../../../src/core/services/rhea-swap/rhea-swap-catalog-client.ts'
+} from '../../../src/services/swap/rhea-swap-token-catalog.ts'
 import { serializeQuoteRequest } from '../../../src/core/services/rhea-swap/rhea-swap-protocol.ts'
 import {
   parseRheaSwapQuoteRequest,
@@ -24,7 +24,7 @@ import { resolveSwapTokenSelection } from '../../../src/popup/services/swap-toke
 import {
   MemoryRheaSwapQuoteSessionStore,
   RheaSwapService
-} from '../../../src/core/services/rhea-swap/rhea-swap-service.ts'
+} from '../../../src/background/rhea-swap-service.ts'
 
 const zcashCatalogRow = Object.freeze({
   assetId: 'zec:mainnet:native',
@@ -36,24 +36,20 @@ const zcashCatalogRow = Object.freeze({
 
 it('keeps custom EVM native assets distinct while quoting their native sentinel', () => {
   for (const chain of [4663, 999]) {
-    const [row] = normalizeFromTokenList(
-      {
-        native: {
-          chainId: chain,
-          address: `0x${'0'.repeat(40)}`,
-          symbol: 'NATIVE',
-          decimals: 18,
-          isNative: true
-        }
-      },
-      chain
-    )
+    const native = {
+      chainId: chain,
+      address: `0x${'0'.repeat(40)}`,
+      symbol: 'NATIVE',
+      decimals: 18,
+      isNative: true
+    }
+    const [row] = normalizeFromTokenList({ native }, chain)
     const token = toRheaSwapToken(row)
     assert.equal(token.assetId, `eip155:${chain}/slip44:60`)
     assert.equal(token.rheaAddress, `0x${'0'.repeat(40)}`)
     assert.equal(token.contractAddress, null)
     const [destination] = normalizeCrossChainToTokenList(
-      { tokens: [{ ...row.raw, assetId: 'nep141:hood.omft.near' }] },
+      { tokens: [{ ...native, assetId: 'nep141:hood.omft.near' }] },
       chain
     )
     assert.equal(toRheaSwapToken(destination).assetId, token.assetId)

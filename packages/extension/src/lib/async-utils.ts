@@ -194,6 +194,20 @@ export function waitForDelayOrAbort(ms: number, signal?: AbortSignal): Promise<v
   })
 }
 
+export async function waitForSharedPromise<T>(operation: Promise<T>, signal: AbortSignal) {
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([operation, aborted])
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  }
+}
+
 /**
  * Rejects with {@link TimeoutError} if `operation` does not settle within `ms`.
  *

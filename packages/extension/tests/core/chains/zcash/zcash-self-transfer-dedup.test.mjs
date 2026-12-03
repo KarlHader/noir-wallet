@@ -72,7 +72,7 @@ test('preserves the transparent receive side of an Unshield transaction', () => 
   ])
 })
 
-test('shows a scanned Shield credit from a regular Public ZEC send to the same account', () => {
+test('shows a scanned Shield credit before confirmation for a Public ZEC send to the same account', () => {
   const addresses = { transparent: 't1wallet', shielded: 'u1wallet', fullUnified: 'u1full' }
   const publicSend = transaction({
     to: addresses.fullUnified,
@@ -82,9 +82,10 @@ test('shows a scanned Shield credit from a regular Public ZEC send to the same a
   const shieldCredit = transaction({
     id: 'wasm_self-transfer',
     type: 'shield',
+    status: 'confirming',
     amount: '0.0009',
     to: '',
-    confirmations: 3
+    confirmations: 1
   })
   const scope = { keyDomainId: 'wallet:activity', accountId: 'account:activity' }
   const history = mergeTransactionsWithWasmHistory(
@@ -113,6 +114,7 @@ test('shows a scanned Shield credit from a regular Public ZEC send to the same a
     {
       id: shieldCredit.id,
       kind: 'receive',
+      status: 'confirming',
       snapshot: { direction: 'incoming', primaryAmount: { amountRaw: '90000' } }
     }
   ])
@@ -127,7 +129,7 @@ test('shows a scanned Shield credit from a regular Public ZEC send to the same a
   ).toEqual(['send'])
 })
 
-test('only projects a Public ZEC credit for an owned transparent recipient', () => {
+test('a settled withdrawal alone does not create a public ZEC receipt', () => {
   const chainId = ZCASH_CHAIN_IDS.mainnet
   const amount = { assetId: `${chainId}/slip44:133`, amountRaw: '90000' }
   const publicReceipts = address => {
@@ -156,12 +158,9 @@ test('only projects a Public ZEC credit for an owned transparent recipient', () 
     return filterActivityItems({
       items: [source],
       domain: 'public',
-      selectedChainIds: [chainId],
-      executionAddressModes: new Map([[`${chainId}:${address}`, 'Public']])
+      selectedChainIds: [chainId]
     })
   }
   expect(publicReceipts('u1wallet')).toEqual([])
-  expect(publicReceipts('t1wallet')).toMatchObject([
-    { kind: 'receive', snapshot: { primaryAmount: amount } }
-  ])
+  expect(publicReceipts('t1wallet')).toEqual([])
 })

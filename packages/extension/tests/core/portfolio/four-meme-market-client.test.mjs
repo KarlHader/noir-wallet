@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import { expect } from '@playwright/test'
 
-import { FourMemeMarketClient } from '../../../src/infrastructure/prices/four-meme-market-client.ts'
+import { FourMemeMarketClient } from '../../../src/store/price/four-meme-market-client.ts'
 
 const NOW = 1_794_300_588_000
 const CONTRACT = '0xb4bd2f581630eb5b8e3e827e50d9cfdf5f264444'

@@ -24,12 +24,11 @@ import { EvmTokenDiscoverySchedule } from '@/infrastructure/chains/evm/evm-token
 import { ChromeTokenVisibilityRepository } from '@/infrastructure/portfolio/chrome-token-visibility'
 import { getCachedBackgroundRheaSwapTokens } from './rhea-swap'
 import { resolveSwapTokenAssetIds } from '@/core/services/intents-managed-assets'
-import { ChromeUserAssetDexPoolCacheRepository } from '@/infrastructure/prices'
-import { FourMemeMarketClient } from '@/infrastructure/prices/four-meme-market-client'
+import type { AssetPriceStore } from '@/store/price/background'
 
 const tokenDiscoverySchedule = new EvmTokenDiscoverySchedule(DEFAULT_NETWORK)
 
-export interface BackgroundUserEvmAssetRuntime {
+interface BackgroundUserEvmAssetRuntime {
   readonly coordinator: UserEvmAssetCoordinator
   readonly detectedCoordinator: DetectedEvmAssetCoordinator
   readonly visibility: ChromeTokenVisibilityRepository
@@ -41,7 +40,8 @@ export interface BackgroundUserEvmAssetRuntime {
 
 export async function createBackgroundUserEvmAssetRuntime(
   evmNetworks: readonly EvmNetworkConfig[],
-  customEvmNetworks: readonly EvmNetworkConfig[] = []
+  customEvmNetworks: readonly EvmNetworkConfig[],
+  prices: Pick<AssetPriceStore, 'clearUserAssetPool' | 'getTokenIcon'>
 ): Promise<BackgroundUserEvmAssetRuntime> {
   const chains = createInitialProductChainRegistry(DEFAULT_NETWORK, customEvmNetworks)
   const bundledAssets = createAssetRegistry(
@@ -50,26 +50,26 @@ export async function createBackgroundUserEvmAssetRuntime(
   )
   const repository = new ChromeUserEvmAssetCatalogRepository(DEFAULT_NETWORK, chains)
   const detectedRepository = new ChromeDetectedEvmAssetCatalogRepository(DEFAULT_NETWORK, chains)
-  const fourMeme = new FourMemeMarketClient()
   const rpcByChainId = new Map<string, ReturnType<typeof createConfiguredEvmRpcClient>>(
     evmNetworks.map(network => [
       network.chainId,
       createConfiguredEvmRpcClient(DEFAULT_NETWORK, network)
     ])
   )
+  const resolveRpc = (chainId: string) => {
+    const rpc = rpcByChainId.get(chainId)
+    if (!rpc) throw new Error('The selected EVM network is unavailable')
+    return rpc
+  }
   const coordinator = new UserEvmAssetCoordinator({
     chains,
     bundledAssets,
     repository,
-    poolCache: new ChromeUserAssetDexPoolCacheRepository(),
+    clearPoolMapping: assetId => prices.clearUserAssetPool(assetId),
     resolveIconUrl: async assetId =>
       (await detectedRepository.list().catch(() => [])).find(asset => asset.assetId === assetId)
-        ?.metadata.iconUrl ?? (await fourMeme.getToken(assetId))?.iconUrl,
-    resolveRpc: chainId => {
-      const rpc = rpcByChainId.get(chainId)
-      if (!rpc) throw new Error('The selected EVM network is unavailable')
-      return rpc
-    }
+        ?.metadata.iconUrl ?? (await prices.getTokenIcon(assetId)),
+    resolveRpc
   })
   let swapTokens = getCachedBackgroundRheaSwapTokens()
   let swapAssetIds = resolveSwapTokenAssetIds(swapTokens, DEFAULT_NETWORK, evmNetworks)
@@ -88,12 +88,8 @@ export async function createBackgroundUserEvmAssetRuntime(
       }
       return !swapAssetIds.has(assetId)
     },
-    resolveIconUrl: async assetId => (await fourMeme.getToken(assetId))?.iconUrl,
-    resolveRpc: chainId => {
-      const rpc = rpcByChainId.get(chainId)
-      if (!rpc) throw new Error('The selected EVM network is unavailable')
-      return rpc
-    }
+    resolveIconUrl: assetId => prices.getTokenIcon(assetId),
+    resolveRpc
   })
   let records: readonly UserEvmAssetRecord[] = Object.freeze([])
   let catalogStatus: BackgroundUserEvmAssetRuntime['catalogStatus'] = 'ready'
@@ -111,6 +107,7 @@ export async function createBackgroundUserEvmAssetRuntime(
   if (catalogStatus === 'ready') {
     try {
       records = await coordinator.backfillIcons(
+        records,
         new Map(
           detectedRecords.flatMap(record =>
             record.metadata.iconUrl ? [[record.assetId, record.metadata.iconUrl]] : []

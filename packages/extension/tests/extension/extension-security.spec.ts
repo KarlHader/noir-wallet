@@ -1,5 +1,10 @@
 import type { BrowserContext, CDPSession, Page, Worker } from '@playwright/test'
-import { expect, selectImportedZcashHistory, test } from '../helpers/extension-fixtures'
+import {
+  e2eNetworkMode,
+  expect,
+  selectImportedZcashHistory,
+  test
+} from '../helpers/extension-fixtures'
 
 const TEST_MNEMONIC_12 = `${'abandon '.repeat(11)}about`
 
@@ -121,6 +126,122 @@ async function importTestWallet(popup: Page): Promise<void> {
   })
   await popup.getByRole('button', { name: 'Got it' }).click()
 }
+
+test('exports the account viewing key only after password verification or a fresh site approval', async ({
+  context,
+  extensionId,
+  popup
+}) => {
+  test.setTimeout(120_000)
+  await expect(popup.getByRole('button', { name: 'Import wallet' })).toBeVisible({
+    timeout: 35_000
+  })
+  await importTestWallet(popup)
+  const { walletId, accountId } = await popup.evaluate(async () => {
+    const stored = (await chrome.storage.local.get('wallet_state')).wallet_state
+    const walletState = typeof stored === 'string' ? JSON.parse(stored) : stored
+    return {
+      walletId: walletState?.state?.currentWalletId,
+      accountId: walletState?.state?.currentAccountId
+    }
+  })
+  expect(walletId).toEqual(expect.any(String))
+  expect(accountId).toEqual(expect.any(String))
+  const exportFromWallet = (accountId: string, password: string) =>
+    popup.evaluate(
+      data => chrome.runtime.sendMessage({ type: 'EXPORT_ZCASH_VIEWING_KEY', ...data }),
+      { walletId, accountId, password }
+    )
+  expect(await exportFromWallet(accountId, 'incorrect-test-password')).toEqual({
+    error: 'Incorrect password'
+  })
+  const prefix = e2eNetworkMode === 'testnet' ? 'uviewtest1' : 'uview1'
+  const { result: exported } = await exportFromWallet(accountId, 'approval-replay-password')
+  const isViewingKey = (value: unknown) =>
+    typeof value === 'string' && new RegExp(`^${prefix}[a-z0-9]+$`).test(value)
+  expect(isViewingKey(exported)).toBe(true)
+
+  const dapp = await context.newPage()
+  await openMaliciousPage(dapp, extensionId)
+  const request = (method: string) =>
+    dapp.evaluate(async action => {
+      const provider = Reflect.get(window, 'noirwallet').zcash
+      try {
+        const result: unknown = await provider.request({ method: action })
+        return { result }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    }, method)
+  const approve = () => context.waitForEvent('page', page => page !== popup && page !== dapp)
+  const method = 'zcash_exportViewingKey'
+  expect(await request(method)).toMatchObject({ error: expect.stringMatching(/not authorized/i) })
+
+  const connectWindow = approve()
+  const connecting = request('zcash_requestAccounts')
+  await (await connectWindow).getByRole('button', { name: 'Connect', exact: true }).click()
+  expect(await connecting).toHaveProperty('result')
+
+  const approvalWindow = approve()
+  const sharing = request(method)
+  const review = await approvalWindow
+  const share = review.getByRole('button', { name: 'Share viewing key', exact: true })
+  const confirmation = review.getByRole('dialog', { name: 'Share your viewing key?' })
+  const consent = confirmation.getByRole('checkbox', { name: 'I understand the privacy risk.' })
+  const confirmShare = confirmation.getByRole('button', { name: 'Share viewing key', exact: true })
+  await share.click()
+  await expect(confirmShare).toBeDisabled()
+  await consent.check()
+  await expect(confirmShare).toBeEnabled()
+  await confirmation.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(confirmation).toBeHidden()
+  await share.click()
+  await expect(consent).not.toBeChecked()
+  await expect(confirmShare).toBeDisabled()
+  await consent.check()
+  await confirmShare.click()
+  expect((await sharing).result === exported).toBe(true)
+
+  const rejectionWindow = approve()
+  const rejected = request(method)
+  await (await rejectionWindow).getByRole('button', { name: 'Reject', exact: true }).click()
+  expect(await rejected).toEqual({ error: expect.stringMatching(/rejected/i) })
+
+  const abandonedWindow = approve()
+  const abandoned = request(method).catch(() => null)
+  const abandonedApproval = await abandonedWindow
+  await expect(abandonedApproval.getByRole('button', { name: 'Share viewing key' })).toBeVisible()
+  const closed = abandonedApproval.waitForEvent('close')
+  await dapp.goto('https://security.noir.test/other')
+  await closed
+  expect((await abandoned)?.result === exported).toBe(false)
+
+  const revocationWindow = approve()
+  const revoked = request(method)
+  const revocationApproval = await revocationWindow
+  await expect(revocationApproval.getByRole('button', { name: 'Share viewing key' })).toBeVisible()
+  expect(await request('zcash_disconnect')).toEqual({ result: true })
+  expect(await revoked).toHaveProperty('error')
+  expect(await request(method)).toMatchObject({ error: expect.stringMatching(/not authorized/i) })
+
+  const secondAccount = await popup.evaluate(
+    id =>
+      chrome.runtime.sendMessage({
+        type: 'ADD_ACCOUNT',
+        walletId: id,
+        accountName: 'Second Zcash account',
+        birthdayHeight: 3_000_000,
+        expectedDerivationIndex: 1
+      }),
+    walletId
+  )
+  expect(secondAccount).toMatchObject({ success: true, accountId: expect.any(String) })
+  const { result: secondKey } = await exportFromWallet(
+    secondAccount.accountId,
+    'approval-replay-password'
+  )
+  expect(isViewingKey(secondKey) && secondKey !== exported).toBe(true)
+})
 
 test('keeps the EVM and Bitcoin providers absent in the Zcash regression build', async ({
   context

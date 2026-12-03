@@ -1,8 +1,9 @@
+import { getZcashAddressMemoSupport } from '../core/zcash/address'
 import type { AddressType } from '../types/wallet'
 
 /** Returns whether the recipient is a mainnet or testnet transparent address. */
 export function isTransparentZcashAddress(recipient: string): boolean {
-  return /^(?:t(?:[123]|m)|tex1|textest1)/.test(recipient)
+  return getZcashAddressMemoSupport(recipient) === false
 }
 
 /** Classifies recognized mainnet and testnet Zcash address prefixes for display. */
@@ -12,7 +13,7 @@ export function detectZcashAddressType(address: string): AddressType {
 
 /** Memo-capable formats supported by this wallet; submission still validates the full address. */
 export function supportsZcashMemo(recipient: string): boolean {
-  return /^(?:u1|utest1|zs|ztestsapling)/.test(recipient)
+  return getZcashAddressMemoSupport(recipient) === true
 }
 
 /**

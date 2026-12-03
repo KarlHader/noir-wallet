@@ -1,4 +1,5 @@
 import { classifyError } from '@/lib/errors'
+import type { Network } from '@/types'
 
 export function canRetryPendingApprovalLoad(error: string): boolean {
   if (/not found|expired|invalid|unsupported|unauthorized|changed|no longer|locked/i.test(error))
@@ -12,6 +13,7 @@ const SUPPORTED_APPROVAL_ACTIONS = [
   'sendTransaction',
   'signMessage',
   'shieldFunds',
+  'exportViewingKey',
   'evmConnect',
   'evmNetwork',
   'evmTransaction',
@@ -34,14 +36,32 @@ const SUPPORTED_APPROVAL_ACTIONS = [
 
 export type DAppApprovalAction = (typeof SUPPORTED_APPROVAL_ACTIONS)[number]
 
-export interface DAppApprovalRequest {
+interface DAppApprovalRequestBase {
   readonly id: string
   readonly origin: string
-  readonly action: DAppApprovalAction
-  readonly data: Record<string, unknown>
-  readonly walletId?: string
-  readonly accountId?: string
 }
+
+export interface ViewingKeyApprovalDetails {
+  readonly accountName: string
+  readonly faviconPageUrl?: string
+}
+
+export type DAppApprovalRequest = DAppApprovalRequestBase &
+  (
+    | {
+        readonly action: 'exportViewingKey'
+        readonly data: ViewingKeyApprovalDetails
+        readonly network: Network
+        readonly walletId: string
+        readonly accountId: string
+      }
+    | {
+        readonly action: Exclude<DAppApprovalAction, 'exportViewingKey'>
+        readonly data: Record<string, unknown>
+        readonly walletId?: string
+        readonly accountId?: string
+      }
+  )
 
 export type PendingApprovalResponse =
   | { readonly status: 'ready'; readonly request: DAppApprovalRequest }
@@ -93,15 +113,47 @@ export function parsePendingApprovalResponse(
     return { status: 'error', error: 'Invalid or unsupported approval request.' }
   }
 
+  const { id, origin, action, walletId, accountId } = request
+  if (action === 'exportViewingKey') {
+    const { network } = request
+    const { accountName, faviconPageUrl } = request.data
+    if (
+      typeof accountName !== 'string' ||
+      !accountName.trim() ||
+      (network !== 'mainnet' && network !== 'testnet') ||
+      typeof walletId !== 'string' ||
+      !walletId.trim() ||
+      typeof accountId !== 'string' ||
+      !accountId.trim()
+    ) {
+      return { status: 'error', error: 'Invalid Zcash viewing key approval request.' }
+    }
+    return {
+      status: 'ready',
+      request: {
+        id,
+        origin,
+        action,
+        walletId,
+        accountId,
+        network,
+        data: {
+          accountName,
+          ...(typeof faviconPageUrl === 'string' ? { faviconPageUrl } : {})
+        }
+      }
+    }
+  }
+
   return {
     status: 'ready',
     request: {
-      id: request.id,
-      origin: request.origin,
-      action: request.action,
+      id,
+      origin,
+      action,
       data: request.data,
-      ...(typeof request.walletId === 'string' ? { walletId: request.walletId } : {}),
-      ...(typeof request.accountId === 'string' ? { accountId: request.accountId } : {})
+      ...(typeof walletId === 'string' ? { walletId } : {}),
+      ...(typeof accountId === 'string' ? { accountId } : {})
     }
   }
 }

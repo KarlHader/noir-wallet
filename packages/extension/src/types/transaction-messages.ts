@@ -1,4 +1,15 @@
 import type { TxFailureReason } from './wallet.ts'
+import type { ZcashPreBroadcastError } from '../core/zcash/transfer-result'
+
+export interface ZcashTxCompletedMessage {
+  type: 'ZCASH_TX_COMPLETED'
+  accountKey: string
+  transactionId: string
+  txHash?: string
+  error?: string
+  errorCode?: ZcashPreBroadcastError['code']
+  completionPending?: boolean
+}
 
 export interface TransactionStatusUpdatedMessage {
   type: 'TRANSACTION_STATUS_UPDATED'

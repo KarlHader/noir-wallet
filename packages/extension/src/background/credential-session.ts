@@ -9,6 +9,7 @@ import { forwardKeyringRpcToOffscreen } from '@/core/worker/client'
 import { SETTINGS_STORAGE_KEY, resolvePersistedAutoLockMs } from '@/lib/wallet-settings-storage'
 import { credentialLifecycle } from './credential-lifecycle'
 import { CREDENTIAL_SESSION_DESCRIPTOR_KEY } from '@/core/wallet/credential-session-state'
+import type { Network } from '@/types'
 
 const MAX_PROVISIONING_PASSWORD_BYTES = 1024 * 1024
 
@@ -121,6 +122,23 @@ export class CredentialSessionCoordinator {
         await this.clearPersistedDescriptor()
         return false
       }
+    })
+  }
+
+  exportZcashViewingKey(
+    keyDomainId: string,
+    network: Network,
+    accountIndex: number
+  ): Promise<string> {
+    return this.enqueue(async () => {
+      const descriptor = await this.attestDescriptor()
+      if (!descriptor) throw new Error('Wallet is locked')
+      return forwardKeyringRpcToOffscreen<string>('session.export-zcash-viewing-key', {
+        descriptor,
+        keyDomainId,
+        network,
+        accountIndex
+      })
     })
   }
 

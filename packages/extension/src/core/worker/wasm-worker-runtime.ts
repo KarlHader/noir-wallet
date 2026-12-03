@@ -1,3 +1,7 @@
+import { createStreamingFetch } from '@/lib/fetch-utils'
+
+const WASM_REQUEST_TIMEOUT_MS = 90_000
+
 interface WasmWorkerRuntime {
   Window?: unknown
   window?: unknown
@@ -20,13 +24,15 @@ export function installWasmWorkerWindowCompatibility(runtime: WasmWorkerRuntime)
   }
 
   const WasmWorkerWindow = function WasmWorkerWindow() {}
+  const wasmFetch = createStreamingFetch(runtime.fetch.bind(runtime), WASM_REQUEST_TIMEOUT_MS)
+  runtime.fetch = wasmFetch
   let compatibilityWindow: object
   Object.defineProperty(WasmWorkerWindow, Symbol.hasInstance, {
     value: (candidate: unknown) => candidate === runtime || candidate === compatibilityWindow
   })
   compatibilityWindow = Object.freeze(
     Object.assign(Object.create(WasmWorkerWindow.prototype), {
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => runtime.fetch(input, init),
+      fetch: wasmFetch,
       setTimeout: (...args: Parameters<WasmWorkerRuntime['setTimeout']>) =>
         runtime.setTimeout(...args),
       clearTimeout: (handle: number | undefined) => runtime.clearTimeout(handle),

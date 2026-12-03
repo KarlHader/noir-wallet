@@ -10,6 +10,7 @@ import { Switch } from '../ui/switch'
 import { ChainIcon } from '../common/ChainIcon'
 import { AmountDisplay } from '../common/AmountDisplay'
 import { BalanceSkeleton } from '../ui/skeleton'
+import { TransactionNotice, type TransactionNoticeContent } from './TransactionNotice'
 
 export interface TransferMaximumControl {
   readonly onClick?: () => void
@@ -49,7 +50,19 @@ export function TransferMaximumButton({
 }
 
 export interface SendFormAdapter {
-  readonly amount: ComponentProps<typeof SendAmountInput>
+  readonly amount: ComponentProps<typeof SendAmountInput> & {
+    readonly notice?: TransactionNoticeContent | null
+  }
+  readonly memo?: {
+    readonly id: string
+    readonly value: string
+    readonly byteLength: number
+    readonly maxBytes: number
+    readonly supported: boolean
+    readonly invalid: boolean
+    readonly onChange: (value: string) => void
+    readonly notice?: TransactionNoticeContent | null
+  }
   readonly asset: ComponentProps<typeof SendAssetHeader>
   readonly balance: {
     readonly value: string | null
@@ -70,26 +83,29 @@ export interface SendFormAdapter {
       readonly selectorLabel?: string
     }
     readonly feedback?: ReactNode
-    readonly notice?: ReactNode
+    readonly notice?: TransactionNoticeContent | null
   }
 }
 
 export function SendFormView({
   adapter,
   children,
-  footer
+  footer,
+  globalNotice
 }: {
   readonly adapter: SendFormAdapter
   readonly children?: ReactNode
   readonly footer: ReactNode
+  readonly globalNotice?: TransactionNoticeContent | null
 }) {
   return (
     <>
       <div className="page-content min-h-0 space-y-4 !px-4 pt-4">
         <SendRecipientSection {...adapter.recipient} />
         <SendAmountRow {...adapter} />
+        {adapter.memo && <SendMemoSection {...adapter.memo} />}
         {children}
-        {adapter.recipient.notice}
+        {globalNotice && <TransactionNotice {...globalNotice} />}
       </div>
       <div className="page-footer">{footer}</div>
     </>
@@ -155,6 +171,7 @@ function SendRecipientSection({
   describedBy,
   ...field
 }: SendFormAdapter['recipient']) {
+  const noticeId = notice ? `${field.id}-error` : undefined
   const networkLabel = (
     <>
       {network.icon && (
@@ -190,21 +207,23 @@ function SendRecipientSection({
       </div>
       <SendRecipientInputCard
         {...field}
-        describedBy={notice ? `${field.id}-error` : describedBy}
+        describedBy={[describedBy, noticeId].filter(Boolean).join(' ') || undefined}
         hideLabel
         variant="filled"
       />
+      {notice && <TransactionNotice {...notice} presentation="field" id={noticeId} />}
       {feedback}
     </div>
   )
 }
 
 function SendAmountRow({
-  amount,
+  amount: { notice, ...amount },
   asset,
   balance,
   maximum
 }: Pick<SendFormAdapter, 'amount' | 'asset' | 'balance' | 'maximum'>) {
+  const noticeId = notice ? `${amount.testId ?? 'send-amount-card'}-error` : undefined
   return (
     <div className="space-y-2">
       <div className="flex min-w-0 items-center justify-between gap-2 text-sm">
@@ -232,12 +251,62 @@ function SendAmountRow({
       </div>
       <div className="flex min-h-14 min-w-0 items-center gap-2 rounded-[10px] border border-white/10 bg-wallet-surface px-4 focus-within:border-white/35">
         <div className="min-w-0 flex-1">
-          <SendAmountInput {...amount} />
+          <SendAmountInput
+            {...amount}
+            describedBy={[amount.describedBy, noticeId].filter(Boolean).join(' ') || undefined}
+          />
         </div>
         <div className="min-w-0 max-w-[55%] shrink-0">
           <SendAssetHeader {...asset} />
         </div>
       </div>
+      {notice && <TransactionNotice {...notice} presentation="field" id={noticeId} />}
+    </div>
+  )
+}
+
+function SendMemoSection({
+  id,
+  value,
+  byteLength,
+  maxBytes,
+  supported,
+  invalid,
+  onChange,
+  notice
+}: NonNullable<SendFormAdapter['memo']>) {
+  const noticeId = notice ? `${id}-error` : undefined
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between px-1">
+        <label htmlFor={id} className="text-xs text-muted">
+          Memo (optional)
+        </label>
+        {invalid && (
+          <button type="button" onClick={() => onChange('')} className="text-xs text-primary">
+            Clear
+          </button>
+        )}
+      </div>
+      <textarea
+        id={id}
+        value={value}
+        disabled={!supported}
+        aria-invalid={invalid || undefined}
+        aria-describedby={noticeId}
+        onChange={event => onChange(event.target.value)}
+        placeholder="Add a private memo"
+        rows={2}
+        className="w-full resize-none rounded-xl border border-border/60 bg-card/50 px-4 py-3 text-sm placeholder:text-muted/50 focus:border-primary/50 focus:outline-none disabled:opacity-40"
+      />
+      {notice && (
+        <TransactionNotice {...notice} id={noticeId} className="mt-1" presentation="field" />
+      )}
+      {value && (
+        <p className="mt-1 px-1 text-right text-xs text-muted">
+          {byteLength}/{maxBytes} bytes
+        </p>
+      )}
     </div>
   )
 }
@@ -246,6 +315,7 @@ export function SendRouteInfoCard({
   provider,
   fee,
   networkFee,
+  networkFeeNotice,
   time,
   extra,
   estimatedReceive
@@ -253,6 +323,7 @@ export function SendRouteInfoCard({
   readonly provider?: ReactNode
   readonly fee?: ReactNode
   readonly networkFee?: ReactNode
+  readonly networkFeeNotice?: TransactionNoticeContent | null
   readonly time?: ReactNode
   readonly extra?: ReactNode
   readonly estimatedReceive?: { readonly value: string; readonly symbol: string }
@@ -277,6 +348,7 @@ export function SendRouteInfoCard({
           <div className="min-w-0 text-right">{networkFee}</div>
         </div>
       )}
+      {networkFeeNotice && <TransactionNotice {...networkFeeNotice} presentation="field" />}
       {time !== undefined && (
         <div className="flex min-h-5 items-center justify-between gap-3">
           <span className="text-muted">Est. time</span>

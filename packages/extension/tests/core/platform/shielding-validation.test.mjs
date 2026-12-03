@@ -19,9 +19,6 @@ const readSource = path => readFileSync(new URL(path, import.meta.url), 'utf-8')
 
 const walletConfigSource = readSource('../../../src/config/wallet.ts')
 const shieldingSource = readSource('../../../src/core/zcash/shielding.ts')
-const shieldSheetSource = readSource('../../../src/popup/components/zcash/ShieldConfirmSheet.tsx')
-const shieldBannerSource = readSource('../../../src/popup/components/zcash/ShieldFundsBanner.tsx')
-const shieldHookSource = readSource('../../../src/popup/hooks/useShieldFunds.tsx')
 const zcashTransferHookSource = readSource('../../../src/popup/hooks/useZcashTransfer.ts')
 const approvalSource = readSource('../../../src/popup/pages/dapp/Approval.tsx')
 const backgroundSource = readSource('../../../src/background/index.ts')
@@ -53,7 +50,6 @@ describe('Shielding minimum balance regressions', () => {
     assert.equal(balance.shieldable, '0')
     assert.equal(canShieldTransparentFunds(balance), false)
     assert.match(zcashTransferHookSource, /getShieldableTransparentBalance\(balance\)/)
-    assert.match(shieldBannerSource, /!hasEnoughTransparentBalanceToShield\(transparentBalance\)/)
   })
 
   it('uses the inputs selected by the broadcast shield transaction', () => {
@@ -90,18 +86,6 @@ describe('Shielding minimum balance regressions', () => {
       /SHIELDING_THRESHOLD:\s*SHIELDING_THRESHOLD_ZATOSHIS\s*\/\s*10\s*\*\*\s*ZEC_DECIMALS/
     )
     assert.match(shieldingSource, /safeBig\(balance\)\.gte\(WALLET_CONFIG\.SHIELDING_THRESHOLD\)/)
-  })
-
-  it('blocks the built-in shield action and fee estimate below the minimum', () => {
-    assert.match(shieldSheetSource, /enabled:\s*open && hasEnoughBalance/)
-    assert.match(shieldSheetSource, /disabled=\{!hasEnoughBalance \|\| !feeReady\}/)
-    assert.match(shieldSheetSource, /MIN_SHIELDING_BALANCE_MESSAGE/)
-
-    const validation = shieldHookSource.indexOf(
-      '!hasEnoughTransparentBalanceToShield(transparentBalance)'
-    )
-    const transactionCreation = shieldHookSource.indexOf("type: 'ADD_TRANSACTION'")
-    assert.ok(validation !== -1 && validation < transactionCreation)
   })
 
   it('blocks dApp approval and both background execution paths below the minimum', () => {

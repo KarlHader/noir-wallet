@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { expect } from '@playwright/test'
 
 import { ConfidentialFundingCoordinator } from '../../../src/background/confidential-funding-coordinator.ts'
-import { ConfidentialFundingApiError } from '../../../src/background/confidential-funding-api.ts'
+import { ConfidentialFundingApiError } from '../../../src/services/confidential/confidential-funding-api.ts'
 import { serializeConfidentialFundingPlan } from '../../../src/background/confidential-funding-store.ts'
 import {
   createConfidentialFundingGraph,
@@ -842,6 +842,24 @@ test.describe('confidential funding persisted recovery', () => {
             'mainnet'
           )
         ).toBe(legacy)
+        h.state.settlementStatus = {
+          status: 'SUCCESS',
+          transactionHash: '1'.repeat(64),
+          settledAmountOutRaw: '11000'
+        }
+        await expect(h.restart().continuePlan(review.planId)).resolves.toMatchObject({
+          phase: 'ready'
+        })
+        const settled = await h.repository.get(scope, review.transactionId)
+        expect(settled.root.status).toBe('final')
+        expect(settled.segments.find(segment => segment.role === 'destination')).toMatchObject({
+          status: 'final',
+          evidence: {
+            transactionHash: '1'.repeat(64),
+            settledAmount: { assetId: h.zcashAssetId, amountRaw: '11000' }
+          }
+        })
+        h.state.settlementStatus = undefined
       } else {
         await h.coordinator.cancel(review.planId)
         expect(h.state.signatures).toBe(0)
@@ -2747,6 +2765,16 @@ test.describe('confidential funding persisted recovery', () => {
     expect(h.state.submissions).toHaveLength(2)
     expect(h.state.intentSignatures).toBe(0)
     expect(h.state.monitoring).toBeGreaterThan(0)
+    await expect
+      .poll(() => h.state.refreshTargets)
+      .toContainEqual(
+        expect.objectContaining({
+          keyDomainId: scope.keyDomainId,
+          accountId: scope.accountId,
+          domain: 'confidential',
+          balanceUpdated: true
+        })
+      )
     await expect(coordinator.checkSubmission(pending.planId)).rejects.toThrow(
       'does not need a submission check'
     )

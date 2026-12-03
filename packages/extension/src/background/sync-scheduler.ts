@@ -5,6 +5,7 @@ import { logger } from '@/lib/logger'
 import { syncJobStore } from '@/lib/sync-job-store'
 import { getWalletPersistenceQuarantine, hasWalletDb } from '@/lib/indexed-db'
 import { clearSyncAbort, signalSyncAbort } from '@/lib/sync-abort'
+import { waitForSharedPromise } from '@/lib/async-utils'
 import { isRetryableWalletRpcError } from '@/core/zcash/wallet-core'
 import { getWorkerClient } from '@/core/worker/client'
 import { WALLET_CONFIG } from '@/config/wallet'
@@ -12,8 +13,7 @@ import { prepareWalletStoreForUse, useWalletStore } from '@/store/wallet-store'
 import { useAccountDataStore } from '@/store/account-data-store'
 import type { SyncOutcome } from './zcash-wallet-runtime'
 import { hasPendingZcashTxForWallet } from '../core/wallet/pending-zcash-tx'
-import { recordRpcFailure, recordRpcSuccess } from '@/infrastructure/chains/rpc-failover'
-import { shouldResumeInterruptedSync, shouldSchedulePassiveSync } from './passive-sync-policy'
+import { shouldResumeInterruptedSync } from './passive-sync-policy'
 import { isRpcEndpointError } from '@/lib/errors'
 import type { Network, SyncReason, ZcashBalance } from '@/types'
 import { isAccountNetworkEnabled } from '@/core/wallet/account-network-selection'
@@ -23,6 +23,7 @@ export type SyncStateSnapshot = {
   isSyncing: boolean
   syncProgress: number
   currentHeight?: number
+  lastPersistedHeight?: number | null
   latestHeight?: number
   walletId?: string
   accountId?: string
@@ -33,6 +34,7 @@ export type SyncStateSnapshot = {
 }
 
 export const SYNC_KEEPALIVE_ALARM = 'sync-keepalive'
+const SETTLEMENT_SYNC_BUDGET_MS = 15_000
 
 function getWalletSyncKey(walletId?: string): string {
   return walletId || '_'
@@ -52,25 +54,38 @@ function isZcashSyncEnabled(walletId: string, accountId?: string | null): boolea
 }
 
 export class SyncScheduler {
-  onPassiveSyncOutcome?: (status: SyncOutcome['status']) => void
+  onPassiveSyncOutcome?: (status: SyncOutcome['status'], network: Network, walletId: string) => void
+  onRoutineYielded?: () => void
   private syncStates = new Map<string, SyncStateSnapshot>()
   private syncAbortFlags = new Map<string, boolean>()
   private syncAbortControllers = new Map<string, AbortController>()
   private cancelledPreflightWalletIds = new Set<string>()
   private preflightWalletIds = new Set<string>()
   private activeSyncPromises = new Map<string, Promise<SyncOutcome['status']>>()
-  private transactionCatchUps = new Map<
-    string,
-    { promise: Promise<SyncOutcome['status']>; rerunRequested: boolean }
-  >()
+  private checkpointQueue: Array<{
+    walletId: string
+    settlement: boolean
+    execute: (signal: AbortSignal) => Promise<void>
+  }> = []
+  private activeCheckpointWalletId: string | null = null
+  private activeCheckpointAbort: AbortController | null = null
+  private activeSettlement = false
+  private transactionCatchUps = new Map<string, Promise<SyncOutcome['status']>>()
+  private settlementCatchUps = new Map<string, Promise<SyncOutcome['status']>>()
   private running = false
   private pendingRetrigger = false
   private foregroundWalletId: string | null = null
   private runningWalletId: string | null = null
   private removedWalletIds = new Set<string>()
   private txPauseDepth = 0
-  private pendingPassiveRun = false
-  private pendingRpcReload: { network: Network; reason: 'failover' | 'recovery' } | null = null
+  private pendingPassiveRun: {
+    reason: 'routine'
+    network: Network
+    walletId: string
+    accountId: string
+  } | null = null
+  private activeRoutineWalletId: string | null = null
+  private routineYieldedToTransaction = false
 
   constructor() {
     backgroundZcashWalletRuntime.onSyncRequested = () => this.onRequestSync()
@@ -86,7 +101,7 @@ export class SyncScheduler {
   }
 
   isRunning(): boolean {
-    return this.running
+    return this.running || this.activeCheckpointWalletId !== null || this.checkpointQueue.length > 0
   }
 
   getForegroundWalletId(): string | null {
@@ -103,6 +118,7 @@ export class SyncScheduler {
         isSyncing: false,
         syncProgress: 0,
         currentHeight: 0,
+        lastPersistedHeight: null,
         latestHeight: 0,
         etaMs: null,
         syncReason: null,
@@ -112,20 +128,20 @@ export class SyncScheduler {
       }
     }
     const key = getWalletSyncKey(targetWalletId ?? undefined)
-    const cached = this.syncStates.get(key) || { isSyncing: false, syncProgress: 0 }
+    const network = backgroundZcashWalletRuntime.getNetwork()
+    const stored = targetWalletId
+      ? useAccountDataStore.getState().getWalletSyncState(network, targetWalletId)
+      : undefined
+    const cached = this.syncStates.get(key) ?? stored
     return {
-      isSyncing: cached.isSyncing ?? false,
-      network: backgroundZcashWalletRuntime.getNetwork(),
-      syncProgress: cached.syncProgress ?? 0,
-      currentHeight: cached.currentHeight ?? 0,
-      latestHeight: cached.latestHeight ?? 0,
-      etaMs: cached.etaMs ?? null,
-      syncReason: targetWalletId
-        ? useAccountDataStore
-            .getState()
-            .getWalletSyncState(backgroundZcashWalletRuntime.getNetwork(), targetWalletId)
-            .syncReason
-        : null,
+      isSyncing: cached?.isSyncing ?? false,
+      network,
+      syncProgress: cached?.syncProgress ?? 0,
+      currentHeight: cached?.currentHeight ?? 0,
+      lastPersistedHeight: stored?.lastPersistedHeight ?? null,
+      latestHeight: cached?.latestHeight ?? 0,
+      etaMs: cached?.etaMs ?? null,
+      syncReason: stored?.syncReason ?? null,
       transactionHistoryRefreshFailed:
         targetWalletId && targetAccountId
           ? backgroundZcashWalletRuntime.hasTransactionHistoryRefreshFailure(
@@ -139,11 +155,7 @@ export class SyncScheduler {
         ? {
             balance: useAccountDataStore
               .getState()
-              .getBalance(
-                backgroundZcashWalletRuntime.getNetwork(),
-                targetWalletId,
-                targetAccountId
-              )
+              .getBalance(network, targetWalletId, targetAccountId)
           }
         : {})
     }
@@ -166,6 +178,9 @@ export class SyncScheduler {
   }
 
   abortSync(walletId?: string): void {
+    if (this.activeSettlement && (!walletId || this.activeCheckpointWalletId === walletId)) {
+      this.activeCheckpointAbort?.abort()
+    }
     const foregroundWalletId = this.getForegroundWalletId()
     if (!walletId || walletId === foregroundWalletId) {
       this.pendingRetrigger = false
@@ -255,15 +270,40 @@ export class SyncScheduler {
 
   pauseForTx(): void {
     this.txPauseDepth++
+    this.activeCheckpointAbort?.abort()
+    this.yieldToPriorityWork()
+    if (this.activeCheckpointWalletId !== null) {
+      for (const controller of this.syncAbortControllers.values()) controller.abort()
+    }
+  }
+
+  private yieldToPriorityWork(): void {
+    if (this.activeCheckpointWalletId !== null) return
+    if (this.activeRoutineWalletId) this.routineYieldedToTransaction = true
+    else if (this.running) this.pendingRetrigger = true
+    for (const controller of this.syncAbortControllers.values()) controller.abort()
   }
 
   resumeAfterTx(): void {
     if (this.txPauseDepth > 0) {
       this.txPauseDepth--
     }
-    if (this.txPauseDepth === 0 && this.pendingRetrigger) {
-      this.scheduleRun()
-    }
+    if (!this.checkpointQueue.length && this.pendingRetrigger) this.scheduleRun()
+    else this.dispatchNext()
+    this.reconsiderYieldedRoutine()
+  }
+
+  private reconsiderYieldedRoutine(): void {
+    if (
+      this.txPauseDepth ||
+      this.running ||
+      this.activeCheckpointWalletId !== null ||
+      this.checkpointQueue.length > 0 ||
+      !this.routineYieldedToTransaction
+    )
+      return
+    this.routineYieldedToTransaction = false
+    this.onRoutineYielded?.()
   }
 
   isTxPaused(): boolean {
@@ -273,7 +313,12 @@ export class SyncScheduler {
   async waitForActiveSyncIdle(timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
-      if (this.activeSyncPromises.size === 0 && !this.running) return true
+      if (
+        this.activeSyncPromises.size === 0 &&
+        !this.running &&
+        this.activeCheckpointWalletId === null
+      )
+        return true
       await sleep(200)
     }
     logger.warn('Timed out waiting for active sync to idle before tx')
@@ -286,7 +331,8 @@ export class SyncScheduler {
     while (Date.now() < deadline) {
       const schedulerActive = this.activeSyncPromises.has(key)
       const accountSyncing = backgroundZcashWalletRuntime.isWalletSyncing(walletId)
-      if (!schedulerActive && !accountSyncing) return true
+      if (!schedulerActive && !accountSyncing && this.activeCheckpointWalletId !== walletId)
+        return true
       await sleep(200)
     }
     logger.warn('Timed out waiting for wallet sync to idle before tx', walletId)
@@ -307,7 +353,7 @@ export class SyncScheduler {
       this.onZcashAccountUnavailable()
       return
     }
-    this.pendingPassiveRun = false
+    this.pendingPassiveRun = null
     if (this.foregroundWalletId && this.foregroundWalletId !== walletId) {
       backgroundZcashWalletRuntime.finishSyncPreflight(this.foregroundWalletId)
     }
@@ -332,7 +378,7 @@ export class SyncScheduler {
   }
 
   onRequestSync(): void {
-    this.pendingPassiveRun = false
+    this.pendingPassiveRun = null
     const { currentWalletId } = useWalletStore.getState()
     if (
       currentWalletId &&
@@ -344,31 +390,25 @@ export class SyncScheduler {
     this.scheduleRun()
   }
 
-  requestPassiveSync(maxAgeMs: number): boolean {
-    const { currentWalletId, currentNetwork } = useWalletStore.getState()
+  requestPassiveSync(): boolean {
+    const { currentWalletId, currentNetwork, currentAccountId } = useWalletStore.getState()
     if (
       !currentWalletId ||
+      !currentAccountId ||
+      this.isTxPaused() ||
+      this.isRunning() ||
       this.removedWalletIds.has(currentWalletId) ||
-      !isZcashSyncEnabled(currentWalletId, useWalletStore.getState().currentAccountId)
+      !isZcashSyncEnabled(currentWalletId, currentAccountId)
     )
       return false
 
-    const syncState = useAccountDataStore
-      .getState()
-      .getWalletSyncState(currentNetwork, currentWalletId)
-    if (
-      !shouldSchedulePassiveSync({
-        now: Date.now(),
-        lastSyncTime: syncState.lastSyncTime,
-        maxAgeMs,
-        isSchedulerRunning: this.running
-      })
-    ) {
-      return false
-    }
-
     this.foregroundWalletId = currentWalletId
-    this.pendingPassiveRun = true
+    this.pendingPassiveRun = {
+      reason: 'routine',
+      network: currentNetwork,
+      walletId: currentWalletId,
+      accountId: currentAccountId
+    }
     this.scheduleRun()
     return true
   }
@@ -395,18 +435,18 @@ export class SyncScheduler {
     }
     await chrome.storage.local.set({ sync_jobs: jobs })
 
-    const interruptedJobs = await syncJobStore.getInterrupted(network)
-    if (interruptedJobs.length === 0) return
+    const resumableJobs = await syncJobStore.getResumable(network)
+    if (resumableJobs.length === 0) return
 
     const activeWalletIds = new Set(wallets.map(w => w.id))
-    for (const job of interruptedJobs) {
+    for (const job of resumableJobs) {
       if (!activeWalletIds.has(job.walletId)) {
         await syncJobStore.remove(job.walletId, network).catch(() => {})
         logger.log(`Removed orphaned sync job for deleted wallet`, job.walletId)
       }
     }
 
-    const remaining = (await syncJobStore.getInterrupted(network)).filter(
+    const remaining = resumableJobs.filter(
       j => activeWalletIds.has(j.walletId) && isZcashSyncEnabled(j.walletId)
     )
     if (remaining.length === 0) return
@@ -452,58 +492,88 @@ export class SyncScheduler {
   }
 
   private scheduleRun(): void {
-    if (this.txPauseDepth > 0) {
-      this.pendingRetrigger = true
+    this.pendingRetrigger = true
+    if (this.activeSettlement) this.activeCheckpointAbort?.abort()
+    this.dispatchNext()
+  }
+
+  private hasPriorityCheckpoint(): boolean {
+    return this.checkpointQueue.some(step => !step.settlement)
+  }
+
+  private dispatchNext(): void {
+    if (this.isTxPaused() || this.running || this.activeCheckpointWalletId !== null) return
+    const priorityIndex = this.checkpointQueue.findIndex(step => !step.settlement)
+    if (priorityIndex === -1 && this.pendingRetrigger) {
+      this.run().catch(err => {
+        console.warn('[SyncScheduler] run failed:', err)
+      })
       return
     }
-    if (this.running) {
-      this.pendingRetrigger = true
+    const [step] = this.checkpointQueue.splice(Math.max(priorityIndex, 0), 1)
+    if (step) {
+      const controller = new AbortController()
+      this.activeCheckpointWalletId = step.walletId
+      this.activeCheckpointAbort = controller
+      this.activeSettlement = step.settlement
+      chrome.alarms.create(SYNC_KEEPALIVE_ALARM, { periodInMinutes: 0.4 })
+      void step.execute(controller.signal).finally(() => {
+        chrome.alarms.clear(SYNC_KEEPALIVE_ALARM)
+        this.activeCheckpointWalletId = null
+        this.activeCheckpointAbort = null
+        this.activeSettlement = false
+        this.dispatchNext()
+        this.reconsiderYieldedRoutine()
+      })
       return
     }
-    this.run().catch(err => {
-      console.warn('[SyncScheduler] run failed:', err)
+  }
+
+  runRecoveryStep<T>(walletId: string, execute: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    return this.enqueueCheckpoint(walletId, execute, false)
+  }
+
+  private enqueueCheckpoint<T>(
+    walletId: string,
+    execute: (signal: AbortSignal) => Promise<T>,
+    settlement: boolean
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.checkpointQueue.push({
+        walletId,
+        settlement,
+        execute: async signal => {
+          try {
+            resolve(await execute(signal))
+          } catch (error) {
+            reject(error)
+          }
+        }
+      })
+      if (!settlement) {
+        if (this.activeSettlement) this.activeCheckpointAbort?.abort()
+        this.yieldToPriorityWork()
+      }
+      this.dispatchNext()
     })
   }
 
-  private yieldToTxPause(): boolean {
-    if (this.txPauseDepth === 0) return false
-    this.pendingRetrigger = true
-    return true
-  }
-
-  private currentPendingRpcReload() {
+  private yieldToTxPause(routine = false): boolean {
     if (
-      this.pendingRpcReload &&
-      this.pendingRpcReload.network !== backgroundZcashWalletRuntime.getNetwork()
-    ) {
-      this.pendingRpcReload = null
-    }
-    return this.pendingRpcReload
-  }
-
-  private async applyPendingRpcReload(): Promise<boolean> {
-    const pending = this.currentPendingRpcReload()
-    if (!pending) return true
-    try {
-      await backgroundZcashWalletRuntime.applyAutomaticRpcEndpointChange(pending.reason)
-      if (this.pendingRpcReload === pending) this.pendingRpcReload = null
-      return true
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      logger.error(
-        `[RPC FAILOVER] deferred runtime reload failed: ${message}`,
-        undefined,
-        undefined,
-        error
-      )
+      this.txPauseDepth === 0 &&
+      (this.activeCheckpointWalletId !== null || !this.hasPriorityCheckpoint())
+    )
       return false
-    }
+    if (routine) this.routineYieldedToTransaction = true
+    else this.pendingRetrigger = true
+    return true
   }
 
   private async blockQuarantinedSync(walletId: string): Promise<boolean> {
     const network = backgroundZcashWalletRuntime.getNetwork()
     const quarantine = await getWalletPersistenceQuarantine(`${network}_${walletId}`)
     if (!quarantine?.snapshotQuarantined && !quarantine?.journalQuarantined) return false
+    if (backgroundZcashWalletRuntime.canRecoverSyncJournal(quarantine)) return false
 
     backgroundZcashWalletRuntime.finishSyncPreflight(walletId)
     this.preflightWalletIds.delete(walletId)
@@ -516,6 +586,7 @@ export class SyncScheduler {
     useAccountDataStore.getState().setWalletSyncStateFor(network, walletId, {
       isSyncing: false,
       syncProgress: 0,
+      lastPersistedHeight: undefined,
       etaMs: null,
       syncReason: 'wallet_state_error'
     })
@@ -526,6 +597,7 @@ export class SyncScheduler {
         walletId,
         isSyncing: false,
         syncProgress: 0,
+        lastPersistedHeight: null,
         etaMs: null,
         syncReason: 'wallet_state_error'
       })
@@ -534,7 +606,7 @@ export class SyncScheduler {
   }
 
   async run(): Promise<void> {
-    if (this.running) {
+    if (this.running || this.activeCheckpointWalletId !== null || this.hasPriorityCheckpoint()) {
       this.pendingRetrigger = true
       return
     }
@@ -545,8 +617,22 @@ export class SyncScheduler {
       do {
         if (this.yieldToTxPause()) return
         this.pendingRetrigger = false
+        const passiveRun = this.pendingPassiveRun
+        this.pendingPassiveRun = null
+        const routine = passiveRun?.reason === 'routine'
+        const hasCurrentScope = () => {
+          if (!passiveRun) return true
+          const { currentNetwork, currentWalletId, currentAccountId } = useWalletStore.getState()
+          return (
+            currentNetwork === passiveRun.network &&
+            currentWalletId === passiveRun.walletId &&
+            currentAccountId === passiveRun.accountId
+          )
+        }
 
         await prepareWalletStoreForUse()
+        if (this.yieldToTxPause(routine)) return
+        if (!hasCurrentScope()) continue
         const { currentWalletId: scheduledWalletId } = useWalletStore.getState()
         if (
           scheduledWalletId &&
@@ -562,13 +648,12 @@ export class SyncScheduler {
         }
 
         await backgroundZcashWalletRuntime.initialize()
-        if (this.yieldToTxPause()) return
-        if (!(await this.applyPendingRpcReload())) return
-        if (this.yieldToTxPause()) return
+        if (this.yieldToTxPause(routine)) return
+        if (!hasCurrentScope()) continue
 
-        const passiveRun = this.pendingPassiveRun
-        this.pendingPassiveRun = false
         const hasUnlockSession = await credentialSession.hasUnlockSession()
+        if (this.yieldToTxPause(routine)) return
+        if (!hasCurrentScope()) continue
         if (!hasUnlockSession) {
           if (!backgroundZcashWalletRuntime.isLocked()) await backgroundZcashWalletRuntime.lock()
           if (!passiveRun) return
@@ -593,7 +678,7 @@ export class SyncScheduler {
             return
           }
         }
-        if (this.yieldToTxPause()) return
+        if (this.yieldToTxPause(routine)) return
 
         const { currentWalletId, currentAccountId, wallets } = useWalletStore.getState()
         const fgWalletId = this.foregroundWalletId || currentWalletId
@@ -615,6 +700,7 @@ export class SyncScheduler {
             WALLET_CONFIG.SYNC.INIT_READY_TIMEOUT_MS
           )
           if (!ready) {
+            if (routine) return
             logger.warn('Wallet not ready yet, scheduling sync retry', syncTarget)
             this.running = false
             chrome.alarms.clear(SYNC_KEEPALIVE_ALARM)
@@ -622,7 +708,7 @@ export class SyncScheduler {
             return
           }
         }
-        if (this.yieldToTxPause()) return
+        if (this.yieldToTxPause(routine)) return
 
         if (syncTarget) {
           if (
@@ -632,6 +718,7 @@ export class SyncScheduler {
             continue
           }
           if (await this.blockQuarantinedSync(syncTarget)) continue
+          if (!hasCurrentScope()) continue
           const wallet = wallets.find(w => w.id === syncTarget)
           if (wallet && wallet.accounts.length > 0) {
             const accountId =
@@ -645,8 +732,16 @@ export class SyncScheduler {
               syncTarget,
               accountId
             )
-            const status = await this.runSyncForWallet(syncTarget, accountId, passiveRun)
-            if (passiveRun) this.onPassiveSyncOutcome?.(status)
+            const status = await this.runSyncForWallet(
+              syncTarget,
+              accountId,
+              !!passiveRun,
+              false,
+              routine
+            )
+            if (passiveRun) {
+              this.onPassiveSyncOutcome?.(status, passiveRun.network, passiveRun.walletId)
+            }
           }
         }
       } while (this.pendingRetrigger)
@@ -657,76 +752,119 @@ export class SyncScheduler {
       this.preflightWalletIds.clear()
       this.running = false
       chrome.alarms.clear(SYNC_KEEPALIVE_ALARM)
+      this.dispatchNext()
+      this.reconsiderYieldedRoutine()
     }
   }
 
-  async runTransactionCatchUp(walletId: string, accountId: string): Promise<SyncOutcome['status']> {
-    if (
-      this.removedWalletIds.has(walletId) ||
-      this.txPauseDepth > 0 ||
-      !isZcashSyncEnabled(walletId, accountId)
-    )
-      return 'skipped'
-    const key = getWalletSyncKey(walletId)
+  async runTransactionCatchUp(
+    network: Network,
+    walletId: string,
+    accountId: string
+  ): Promise<SyncOutcome['status']> {
+    if (this.isTxPaused()) return 'skipped'
+    const key = JSON.stringify([network, walletId, accountId])
     const existing = this.transactionCatchUps.get(key)
-    if (existing) {
-      existing.rerunRequested = true
-      return existing.promise
+    if (existing) return existing
+    const catchUp = this.runRecoveryStep(walletId, async () => {
+      if (
+        this.removedWalletIds.has(walletId) ||
+        network !== backgroundZcashWalletRuntime.getNetwork() ||
+        !isZcashSyncEnabled(walletId, accountId)
+      )
+        return 'skipped' as const
+      return this.runSyncForWallet(walletId, accountId, false, true)
+    }).finally(() => this.transactionCatchUps.delete(key))
+    this.transactionCatchUps.set(key, catchUp)
+    return catchUp
+  }
+
+  async runTransactionSettlement(
+    network: Network,
+    walletId: string,
+    accountId: string,
+    requiredHeight: number | null
+  ): Promise<SyncOutcome['status']> {
+    const canSettle = () =>
+      !this.removedWalletIds.has(walletId) &&
+      network === backgroundZcashWalletRuntime.getNetwork() &&
+      isZcashSyncEnabled(walletId, accountId)
+    if (this.isTxPaused() || !canSettle()) return 'skipped'
+
+    const key = JSON.stringify([network, walletId])
+    let catchUp = this.settlementCatchUps.get(key)
+    if (!catchUp) {
+      catchUp = this.enqueueCheckpoint(
+        walletId,
+        async signal => {
+          if (signal.aborted || !canSettle() || (await this.blockQuarantinedSync(walletId)))
+            return 'skipped' as const
+          if (signal.aborted || !canSettle()) return 'skipped' as const
+          const status = await this.runSyncForWallet(
+            walletId,
+            accountId,
+            walletId !== this.getForegroundWalletId(),
+            true,
+            false,
+            requiredHeight,
+            signal
+          )
+          return signal.aborted && status === 'completed' ? 'aborted' : status
+        },
+        true
+      ).finally(() => this.settlementCatchUps.delete(key))
+      this.settlementCatchUps.set(key, catchUp)
     }
-    const entry = {
-      promise: Promise.resolve('skipped' as SyncOutcome['status']),
-      rerunRequested: false
-    }
-    const catchUp = (async () => {
-      // An in-flight scan may have started before confirmation; run once more
-      // after it finishes so the confirmed transaction is included.
-      await this.activeSyncPromises.get(key)?.catch(() => {})
-      let status: SyncOutcome['status'] = 'skipped'
-      do {
-        entry.rerunRequested = false
-        if (this.removedWalletIds.has(walletId) || this.txPauseDepth > 0) return 'skipped'
-        status = await this.runSyncForWallet(walletId, accountId, false, true)
-      } while (entry.rerunRequested)
-      return status
-    })()
-    entry.promise = catchUp
-    this.transactionCatchUps.set(key, entry)
-    try {
-      return await catchUp
-    } finally {
-      if (this.transactionCatchUps.get(key) === entry) this.transactionCatchUps.delete(key)
-    }
+
+    const status = await catchUp
+    if (status !== 'completed' || !canSettle()) return status === 'completed' ? 'skipped' : status
+    return requiredHeight != null &&
+      backgroundZcashWalletRuntime.getWalletScannedHeight(walletId) < requiredHeight
+      ? 'partial'
+      : 'completed'
   }
 
   private async runSyncForWallet(
     walletId: string,
     accountId: string,
     passive = false,
-    transaction = false
+    transaction = false,
+    routine = false,
+    settlementHeight?: number | null,
+    checkpointSignal?: AbortSignal
   ): Promise<SyncOutcome['status']> {
     if (!isZcashSyncEnabled(walletId, accountId)) return 'skipped'
     const key = getWalletSyncKey(walletId)
     if (this.activeSyncPromises.has(key)) {
       return this.activeSyncPromises.get(key)!
     }
-    if (this.currentPendingRpcReload()) {
-      this.scheduleRun()
-      return 'skipped'
-    }
-    if (this.yieldToTxPause()) return 'skipped'
+    if (this.yieldToTxPause(routine)) return 'skipped'
 
     const abortController = new AbortController()
+    const signal = checkpointSignal
+      ? AbortSignal.any([abortController.signal, checkpointSignal])
+      : abortController.signal
     this.syncAbortFlags.set(key, false)
     this.syncAbortControllers.set(key, abortController)
+    if (routine) this.activeRoutineWalletId = walletId
     const promise = (async () => {
       await clearSyncAbort(walletId).catch(() => {})
-      if (this.yieldToTxPause()) return 'skipped' as const
+      if (this.yieldToTxPause(routine) || signal.aborted) return 'skipped' as const
       if (this.syncAbortFlags.get(key)) {
         await signalSyncAbort(walletId).catch(() => {})
         return 'aborted' as const
       }
-      return this.executeSync(walletId, accountId, passive, transaction, abortController.signal)
+      return this.executeSync(
+        walletId,
+        accountId,
+        passive,
+        transaction,
+        signal,
+        routine,
+        settlementHeight
+      )
     })().finally(() => {
+      if (routine && this.activeRoutineWalletId === walletId) this.activeRoutineWalletId = null
       this.activeSyncPromises.delete(key)
       if (this.syncAbortControllers.get(key) === abortController) {
         this.syncAbortControllers.delete(key)
@@ -742,7 +880,9 @@ export class SyncScheduler {
     accountId: string,
     passive: boolean,
     transaction: boolean,
-    signal: AbortSignal
+    signal: AbortSignal,
+    routine = false,
+    settlementHeight?: number | null
   ): Promise<SyncOutcome['status']> {
     if (!isZcashSyncEnabled(walletId, accountId)) return 'skipped'
     this.runningWalletId = walletId
@@ -752,49 +892,65 @@ export class SyncScheduler {
         accountId,
         this.preflightWalletIds.has(walletId)
       )
-      if (this.yieldToTxPause()) return 'skipped'
+      if (this.yieldToTxPause(routine) || signal.aborted) return 'skipped'
 
-      const ready = await backgroundZcashWalletRuntime.waitForWalletReady(
-        walletId,
-        WALLET_CONFIG.SYNC.INIT_READY_TIMEOUT_MS
-      )
-      if (this.yieldToTxPause()) return 'skipped'
+      const ready = await waitForSharedPromise(
+        backgroundZcashWalletRuntime.waitForWalletReady(
+          walletId,
+          WALLET_CONFIG.SYNC.INIT_READY_TIMEOUT_MS
+        ),
+        signal
+      ).catch(error => {
+        if (signal.aborted) return false
+        throw error
+      })
+      if (this.yieldToTxPause(routine) || signal.aborted) return 'skipped'
       if (!ready) {
         logger.warn('Sync skipped: wallet WASM not ready', walletId, accountId)
         return 'skipped'
       }
 
       const syncKey = getWalletSyncKey(walletId)
-      const pendingOnChainTx = await hasPendingZcashTxForWallet(walletId)
-      if (this.yieldToTxPause()) return 'skipped'
+      const pendingOnChainTx = !routine && (await hasPendingZcashTxForWallet(walletId))
+      if (this.yieldToTxPause(routine) || signal.aborted) return 'skipped'
       const syncResult = await backgroundZcashWalletRuntime.syncBlocks(
-        () => this.syncAbortFlags.get(syncKey) === true,
+        () => signal.aborted || this.syncAbortFlags.get(syncKey) === true,
         walletId,
         accountId,
         {
           force: true,
           priority: passive ? 'background' : 'foreground',
           waitForTipAdvance: pendingOnChainTx || transaction,
+          settlementHeight,
           signal,
-          ...(passive ? { maxDurationMs: WALLET_CONFIG.SYNC.BACKGROUND_SYNC_BUDGET_MS } : {})
+          ...(routine ? { routine: true } : {}),
+          ...(passive
+            ? {
+                maxDurationMs: transaction
+                  ? SETTLEMENT_SYNC_BUDGET_MS
+                  : WALLET_CONFIG.SYNC.BACKGROUND_SYNC_BUDGET_MS
+              }
+            : {})
         }
       )
 
       if (syncResult.status === 'completed' || syncResult.status === 'partial') {
-        if (this.yieldToTxPause() || signal.aborted) return syncResult.status
+        if (this.yieldToTxPause(routine) || signal.aborted) return syncResult.status
         const { currentWalletId } = useWalletStore.getState()
         const fgWalletId = this.foregroundWalletId || currentWalletId
         if (walletId === fgWalletId) {
-          await backgroundZcashWalletRuntime.refreshBalances(walletId, true).catch(() => {})
-          if (this.yieldToTxPause() || signal.aborted) return syncResult.status
           await backgroundZcashWalletRuntime
-            .refreshWalletTransactionHistoriesFromWasm(walletId)
+            .refreshBalances(walletId, true, {
+              ...(routine ? { localOnly: true } : {}),
+              signal,
+              canApply: () => !signal.aborted
+            })
+            .catch(() => {})
+          if (this.yieldToTxPause(routine) || signal.aborted) return syncResult.status
+          await backgroundZcashWalletRuntime
+            .refreshWalletTransactionHistoriesFromWasm(walletId, { signal, localOnly: routine })
             .catch(() => {})
         }
-      }
-
-      if (!this.yieldToTxPause() && !signal.aborted) {
-        await this.handleRpcEndpointHealth(syncResult, signal)
       }
 
       return syncResult.status
@@ -811,17 +967,6 @@ export class SyncScheduler {
           accountId,
           error
         )
-        if (!this.yieldToTxPause() && !signal.aborted) {
-          await this.handleRpcEndpointHealth(
-            {
-              status: 'failed',
-              error: msg,
-              reason: 'network_error',
-              rpcFailureCount: 1
-            },
-            signal
-          )
-        }
         return 'failed'
       }
       logger.error('Sync failed:', walletId, accountId, error)
@@ -830,47 +975,6 @@ export class SyncScheduler {
       if (this.runningWalletId === walletId) {
         this.runningWalletId = null
       }
-    }
-  }
-
-  private async handleRpcEndpointHealth(
-    syncResult: SyncOutcome,
-    signal: AbortSignal
-  ): Promise<void> {
-    const network = backgroundZcashWalletRuntime.getNetwork()
-    if (network !== 'mainnet') return
-
-    const isNetworkFailure =
-      (syncResult.status === 'failed' || syncResult.status === 'partial') &&
-      syncResult.reason === 'network_error' &&
-      (syncResult.rpcFailureCount ?? 0) > 0
-    const isNetworkSuccess =
-      syncResult.status === 'completed' ||
-      (syncResult.status === 'partial' && syncResult.reason !== 'network_error')
-
-    if (!isNetworkFailure && !isNetworkSuccess) return
-
-    const transition = isNetworkFailure ? await recordRpcFailure() : await recordRpcSuccess()
-    if (!transition) return
-
-    if (this.yieldToTxPause() || signal.aborted) {
-      this.pendingRpcReload = {
-        network,
-        reason: transition.reason
-      }
-      this.pendingRetrigger = true
-      return
-    }
-
-    logger.warn(
-      `[RPC FAILOVER] ${transition.reason}: ${transition.fromEndpointId} -> ${transition.toEndpointId}`
-    )
-    try {
-      await backgroundZcashWalletRuntime.applyAutomaticRpcEndpointChange(transition.reason)
-      this.pendingRetrigger = true
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      logger.error(`[RPC FAILOVER] runtime reload failed: ${message}`, undefined, undefined, error)
     }
   }
 }
@@ -888,12 +992,18 @@ export async function withTxSyncPause<T>(
   operation: () => Promise<T>,
   timeoutMs = WALLET_CONFIG.SYNC.MAX_BLOCKING_WAIT_MS
 ): Promise<T> {
-  syncScheduler.pauseForTx()
-  try {
+  return withSyncPriority(async () => {
     const idle = walletId
       ? await syncScheduler.waitForWalletSyncIdle(walletId, timeoutMs)
       : await syncScheduler.waitForActiveSyncIdle(timeoutMs)
     if (!idle) throw new WalletSyncNotIdleError()
+    return operation()
+  })
+}
+
+export async function withSyncPriority<T>(operation: () => Promise<T>): Promise<T> {
+  syncScheduler.pauseForTx()
+  try {
     return await operation()
   } finally {
     syncScheduler.resumeAfterTx()

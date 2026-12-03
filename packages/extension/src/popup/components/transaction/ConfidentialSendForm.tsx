@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PortfolioReadModel, PortfolioAssetView } from '@/core/portfolio'
-import type { AssetPriceReadModel } from '@/core/prices'
 import nearLogo from '@/images/figma-near-confidential.svg'
 import { resolveEvmChainIconAlias } from '@/config/icons'
 import type { IntentsManagedAsset } from '@/core/services/intents-managed-assets'
-import { getCachedTokens, type SwapToken } from '@/core/services/intents-api'
 import type { ConfidentialFundingReview } from '@/core/services/confidential-funding'
 import { formatBaseUnitAmount, formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import { classifyError } from '@/lib/errors'
@@ -17,8 +15,7 @@ import { useConfidentialFundingPreview } from '@/popup/hooks/useConfidentialFund
 import { useQuoteReview, useQuoteReviewTimer } from '@/popup/hooks/useQuoteReview'
 import { useShieldBalances } from '@/popup/hooks/useShieldBalances'
 import { resolveEffectiveActiveAccountIdentity } from '@/popup/lib/effective-active-account'
-import { assetPriceClient } from '@/popup/services/asset-price-client'
-import { withConfidentialAssetPrices } from '@/popup/services/portfolio-prices'
+import { useAssetPrices } from '@/popup/hooks/useAssetPrices'
 import { findAssetPrice } from '@/core/prices'
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
 import { useNavigate } from '@/popup/provider/Router'
@@ -41,7 +38,10 @@ import { formatSendFiatValue } from '@/popup/services/send-transfer-model'
 import { TransactionReviewParty } from '@/popup/components/transaction/TransactionReviewParty'
 import { QuoteReviewChanges } from '@/popup/components/transaction/QuoteReviewChanges'
 import { openConfidentialActivity } from '@/popup/components/transaction/ConfidentialActivitySheet'
-import { TransactionNotice } from '@/popup/components/transaction/TransactionNotice'
+import {
+  TransactionNotice,
+  type TransactionNoticeContent
+} from '@/popup/components/transaction/TransactionNotice'
 import { ShieldHardwareTabNotice } from '@/popup/components/transaction/ShieldHardwareTabNotice'
 import { needsShieldHardwareTab } from '@/popup/services/shield-hardware-tab'
 import { buildShieldActionPath } from '@/popup/services/shield-action-selection'
@@ -162,15 +162,11 @@ export function ConfidentialSendForm({
   activeRef.current = active
   const formRef = useRef<HTMLDivElement>(null)
   const mounted = useRef(false)
-  const [catalogTokens, setCatalogTokens] = useState<readonly SwapToken[]>(getCachedTokens)
+  const [catalogTokens, setCatalogTokens] = useState(swapTokenCatalogClient.getCachedTokens)
   const [managedAssets, setManagedAssets] = useState<readonly IntentsManagedAsset[]>(() =>
-    resolveManagedIntentsCatalog(getCachedTokens())
+    resolveManagedIntentsCatalog(swapTokenCatalogClient.getCachedTokens())
   )
   const [catalogSettled, setCatalogSettled] = useState(false)
-  const [priceSnapshot, setPriceSnapshot] = useState<{
-    scopeKey: string
-    value: AssetPriceReadModel
-  } | null>(null)
   const [routeSelection, setRouteSelection] = useState({
     sourceId: routeAssetId,
     destinationNetworkId: routeNetworkId,
@@ -188,6 +184,7 @@ export function ConfidentialSendForm({
     source: ShieldFundingAsset
     destination: ShieldFundingAsset
     amount: string
+    sourcePriceUsd: string | undefined
   }> | null>(null)
   const quoteReview = useQuoteReview()
   const preparedRef = useRef(prepared)
@@ -222,7 +219,6 @@ export function ConfidentialSendForm({
     hardware: activeAccount?.walletSource.kind === 'hardware',
     active,
     enabled: canManageNear,
-    scopeKey,
     scope: account ? { network, keyDomainId: account.walletId, accountId: account.accountId } : null
   })
 
@@ -329,20 +325,6 @@ export function ConfidentialSendForm({
     }
   }, [active, sourceSelectorActive, network, routeAssetId])
 
-  useEffect(() => {
-    if (!active) return
-    let current = true
-    void assetPriceClient
-      .getPrices('read')
-      .then(value => {
-        if (current && value && value.status !== 'error') setPriceSnapshot({ scopeKey, value })
-      })
-      .catch(() => {})
-    return () => {
-      current = false
-    }
-  }, [active, scopeKey])
-
   const options = useMemo(
     () => listShieldFundingAssets(model, managedAssets, catalogTokens, network),
     [model, managedAssets, catalogTokens, network]
@@ -353,12 +335,7 @@ export function ConfidentialSendForm({
     () => shieldFundingSources(options, displayBalances),
     [options, displayBalances]
   )
-  const prices = priceSnapshot?.scopeKey === scopeKey ? priceSnapshot.value : null
-  const pickerPrices = useMemo(() => withConfidentialAssetPrices(model, prices), [model, prices])
-  const catalogPrices = useMemo(
-    () => new Map(catalogTokens.map(token => [token.assetId, token.price])),
-    [catalogTokens]
-  )
+  const pickerPrices = useAssetPrices(network, active || sourceSelectorActive)
   const sources = useMemo(() => {
     const fundedAssetIds = new Set(fundedSources.map(item => item.asset.asset.id))
     return [...fundedSources, ...options.filter(item => !fundedAssetIds.has(item.asset.asset.id))]
@@ -372,10 +349,7 @@ export function ConfidentialSendForm({
           shieldFundingAvailableRaw(item, displayBalances),
           item.asset.metadata.decimals
         ),
-        priceUsd:
-          findAssetPrice(pickerPrices, item.asset.asset.id)?.priceUsd ??
-          catalogPrices.get(item.managed.protocolAssetId) ??
-          null,
+        priceUsd: findAssetPrice(pickerPrices, item.asset.asset.id)?.priceUsd ?? null,
         item
       }))
     ).map(row => ({
@@ -398,7 +372,7 @@ export function ConfidentialSendForm({
       decimals: row.item.asset.metadata.decimals,
       priceUsd: row.priceUsd
     }))
-  }, [sourceSelectorActive, displayBalances, pickerPrices, catalogPrices, sources])
+  }, [sourceSelectorActive, displayBalances, pickerPrices, sources])
   const routedPublicAsset = model?.assets.find(item => item.asset.id === sourceId)
   const routedManaged = routedPublicAsset
     ? resolveShieldManagedAsset(routedPublicAsset, managedAssets, catalogTokens, network)
@@ -407,7 +381,7 @@ export function ConfidentialSendForm({
     ? (sources.find(item => item.asset.asset.id === sourceId) ??
       sources.find(item => item.managed.protocolAssetId === routedManaged?.protocolAssetId) ??
       null)
-    : selectDefaultShieldWithdrawSource(options, displayBalances, model, prices, network)
+    : selectDefaultShieldWithdrawSource(options, displayBalances, pickerPrices, network)
   const selectedSourceAssetId = source?.asset.asset.id
   const routes = useMemo(() => createShieldSendRoutes(options, network), [options, network])
   const selectedDestinationNetworkId = destinationNetworkId ?? source?.chain.chain.id ?? null
@@ -487,10 +461,9 @@ export function ConfidentialSendForm({
           icon: withdrawChainIconAlias(chain),
           disabled: !supported,
           priority: supported ? 0 : checkingRoute ? 1 : 2,
-          note: supported
-            ? undefined
-            : checkingRoute
-              ? 'Checking route'
+          note:
+            supported || checkingRoute
+              ? undefined
               : chain.family === 'evm' || chain.family === 'zcash'
                 ? 'No route available'
                 : 'Shield Send unavailable'
@@ -521,6 +494,10 @@ export function ConfidentialSendForm({
         })
       : null
   const recipientValid = isShieldWithdrawRecipient(recipient.trim(), destination, network)
+  const recipientError =
+    recipient && destination && !recipientValid
+      ? `Enter a valid ${destinationNetwork?.family === 'zcash' ? 'Zcash' : 'EVM'} address`
+      : null
   useEffect(() => {
     if (handledPublicModeRequest.current === publicModeRequest) return
     handledPublicModeRequest.current = publicModeRequest
@@ -617,7 +594,7 @@ export function ConfidentialSendForm({
   }
   const openActivity = (transactionId: string) => {
     if (!scopeStillCurrent() || !account) return
-    void loadBalances(true, false)
+    void loadBalances(false)
     preparedRef.current = null
     setPrepared(null)
     quoteReview.reset()
@@ -727,7 +704,14 @@ export function ConfidentialSendForm({
         return
       }
       cancelledPlanId.current = null
-      const pending = { review, request, source, destination, amount }
+      const pending = {
+        review,
+        request,
+        source,
+        destination,
+        amount,
+        sourcePriceUsd: findAssetPrice(pickerPrices, source.asset.asset.id)?.priceUsd
+      }
       preparedRef.current = pending
       setPrepared(pending)
     } catch (cause) {
@@ -736,7 +720,7 @@ export function ConfidentialSendForm({
         setRecoveryPending(true)
         setError(cause instanceof Error ? cause.message : `${actionLabel} quote unavailable`)
         setPreviewGeneration(value => value + 1)
-        await loadBalances(true, false).catch(() => false)
+        await loadBalances(false).catch(() => false)
         if (scopeStillCurrent() && latestDraftKey.current === submittedDraftKey)
           setRecoveryPending(false)
       }
@@ -1026,11 +1010,7 @@ export function ConfidentialSendForm({
           }}
           amount={prepared.amount}
           amountPrefix="-"
-          fiatValue={formatSendFiatValue(
-            prepared.amount,
-            findAssetPrice(pickerPrices, prepared.source.asset.asset.id)?.priceUsd ??
-              catalogPrices.get(prepared.source.managed.protocolAssetId)
-          )}
+          fiatValue={formatSendFiatValue(prepared.amount, prepared.sourcePriceUsd)}
           network={prepared.destination.chain.chain.displayName}
           rows={[
             {
@@ -1153,80 +1133,67 @@ export function ConfidentialSendForm({
   }
 
   const routeDetails = (
-    <>
-      <div>
-        <SendRouteInfoCard
-          fee={
-            preview && previewRequest && !previewLoading && !previewError ? (
-              source && previewRequest && (previewFee || preview.appFeeBps) ? (
-                <QuoteFeeAmount
-                  sourceAmountRaw={previewRequest.source.amountRaw}
-                  decimals={source.asset.metadata.decimals}
-                  symbol={source.asset.metadata.symbol}
-                  bps={preview.appFeeBps}
-                  fallbackAmount={
-                    previewFee && formatBaseUnitDecimalAmount(previewFee.raw, previewFee.decimals)
-                  }
-                />
-              ) : (
-                'Unavailable'
-              )
-            ) : undefined
-          }
-          provider={
-            <span className="inline-flex items-center gap-2">
-              <img src={nearLogo} alt="" className="size-5 rounded" />
-              Confidential
-            </span>
-          }
-          time={
-            previewRequest && destination && !previewError && preview?.timeEstimateSeconds ? (
-              <span>{estimateConfidentialSendTime(preview?.timeEstimateSeconds, undefined)}</span>
-            ) : undefined
-          }
-        />
-      </div>
-      {balanceErrorCode ? (
-        <TransactionNotice
-          message={balanceErrorMessage}
-          tone="warning"
-          onRetry={() => void refreshBalances()}
-          retrying={connecting || recoveryPending}
-          retryLabel={balanceAuthorizationRequired ? 'Connect' : 'Refresh balances'}
-        />
-      ) : recipient && !recipientValid ? (
-        <TransactionNotice
-          message={`Enter a valid ${destinationNetwork?.family === 'zcash' ? 'Zcash' : 'EVM'} address`}
-        />
-      ) : amountState?.error ? (
-        <TransactionNotice message={amountState.error} tone="warning" />
-      ) : error ? (
-        <TransactionNotice
-          message={classifyError(error).userMessage}
-          onRetry={() => void refreshBalances()}
-          retrying={connecting || recoveryPending}
-        />
-      ) : !previewLoading && previewError ? (
-        <TransactionNotice
-          message={
-            previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
-              ? 'Shield balances need to be updated.'
-              : (previewNotice ?? classifyError(previewError).userMessage)
-          }
-          tone={previewNotice ? 'muted' : 'warning'}
-          onRetry={
-            previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
-              ? () => void refreshBalances()
-              : retryPreview
-          }
-          retrying={connecting || recoveryPending}
-          retryLabel={
-            previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR ? 'Refresh balances' : undefined
-          }
-        />
-      ) : null}
-    </>
+    <SendRouteInfoCard
+      fee={
+        preview && previewRequest && !previewLoading && !previewError ? (
+          source && previewRequest && (previewFee || preview.appFeeBps) ? (
+            <QuoteFeeAmount
+              sourceAmountRaw={previewRequest.source.amountRaw}
+              decimals={source.asset.metadata.decimals}
+              symbol={source.asset.metadata.symbol}
+              bps={preview.appFeeBps}
+              fallbackAmount={
+                previewFee && formatBaseUnitDecimalAmount(previewFee.raw, previewFee.decimals)
+              }
+            />
+          ) : (
+            'Unavailable'
+          )
+        ) : undefined
+      }
+      provider={
+        <span className="inline-flex items-center gap-2">
+          <img src={nearLogo} alt="" className="size-5 rounded" />
+          Confidential
+        </span>
+      }
+      time={
+        previewRequest && destination && !previewError && preview?.timeEstimateSeconds ? (
+          <span>{estimateConfidentialSendTime(preview?.timeEstimateSeconds, undefined)}</span>
+        ) : undefined
+      }
+    />
   )
+  const retryingBalance = connecting || recoveryPending
+  let globalNotice: TransactionNoticeContent | null = null
+  if (balanceErrorCode) {
+    globalNotice = {
+      message: balanceErrorMessage,
+      tone: 'warning',
+      onRetry: () => void refreshBalances(),
+      retrying: retryingBalance,
+      retryLabel: balanceAuthorizationRequired ? 'Connect' : 'Refresh balances'
+    }
+  } else if (!recipientError && !amountState?.error) {
+    if (error) {
+      globalNotice = {
+        message: classifyError(error).userMessage,
+        onRetry: () => void refreshBalances(),
+        retrying: retryingBalance
+      }
+    } else if (!previewLoading && previewError) {
+      const needsBalanceRefresh = previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
+      globalNotice = {
+        message: needsBalanceRefresh
+          ? 'Shield balances need to be updated.'
+          : (previewNotice ?? classifyError(previewError).userMessage),
+        tone: previewNotice ? 'muted' : 'warning',
+        onRetry: needsBalanceRefresh ? () => void refreshBalances() : retryPreview,
+        retrying: retryingBalance,
+        retryLabel: needsBalanceRefresh ? 'Refresh balances' : undefined
+      }
+    }
+  }
   return (
     <div ref={formRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <SendFormView
@@ -1241,6 +1208,8 @@ export function ConfidentialSendForm({
             },
             placeholder: 'Enter address',
             disabled: busy || !destination,
+            invalid: Boolean(recipientError),
+            notice: recipientError ? { message: recipientError } : null,
             onSelectRecipient:
               busy || !destination
                 ? undefined
@@ -1263,13 +1232,15 @@ export function ConfidentialSendForm({
             ariaLabel: 'Send amount',
             disabled: busy,
             value: amount,
+            invalid: Boolean(amountState?.error),
             onChange: value => {
               const next = normalizePrivateBalanceTransferInput(value)
               if (next !== null) {
                 keepSelectedSource()
                 setAmount(next)
               }
-            }
+            },
+            notice: amountState?.error ? { message: amountState.error, tone: 'warning' } : null
           },
           asset: {
             assetId: displayedAsset?.asset.id,
@@ -1309,6 +1280,7 @@ export function ConfidentialSendForm({
             }
           }
         }}
+        globalNotice={globalNotice}
         footer={
           <SendFormActions
             loading={busy || previewLoading}
@@ -1364,8 +1336,7 @@ export function ConfidentialSendForm({
             : selectDefaultShieldWithdrawSource(
                 routes.getSources(id),
                 displayBalances,
-                model,
-                prices,
+                pickerPrices,
                 network
               )
           if (nextSource) applyRouteSelection(nextSource.asset.asset.id, id)

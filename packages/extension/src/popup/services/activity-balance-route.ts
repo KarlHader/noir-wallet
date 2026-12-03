@@ -1,12 +1,7 @@
-import { isActivityReceive, type ActivityItem } from '@/core/activity'
-import {
-  getActivityBalanceDomains,
-  type ActivityBalanceDomain
-} from '@/core/activity/activity-balance-domains'
-import { parseAssetId } from '@/core/chains/registry'
-import { ZCASH_CHAIN_IDS } from '@/core/chains/registry/chain-ids'
+import type { ActivityItem } from '@/core/activity'
 import type { TransactionAssetAmount } from '@/core/transactions/domain'
-import { supportsZcashMemo } from '@/lib/zcash-memo'
+import { getActivityBalanceDomains } from '@/core/activity/activity-balance-domains'
+import { parseAssetId } from '@/core/chains/registry'
 
 export type ActivityExecutionAddressModes = ReadonlyMap<string, 'Public' | 'Confidential'>
 export {
@@ -80,209 +75,70 @@ export function resolveOwnedActivitySettlement(
   }
 }
 
-function receiptIdentity(
-  item: ActivityItem,
-  domain: ActivityBalanceDomain,
-  amount: TransactionAssetAmount,
-  hash: string
-): string {
-  const chainId = parseAssetId(amount.assetId).chainId
-  return JSON.stringify([
-    item.scope.keyDomainId,
-    item.scope.accountId,
-    domain,
-    amount.assetId,
-    amount.amountRaw,
-    chainId.startsWith('eip155:') ? hash.toLowerCase() : hash
-  ])
-}
-
-function zcashReceiptIdentity(item: ActivityItem, hash: string): string | null {
-  const recipient = item.snapshot?.recipient
-  if (
-    !recipient ||
-    (recipient.chainId !== ZCASH_CHAIN_IDS.mainnet && recipient.chainId !== ZCASH_CHAIN_IDS.testnet)
-  )
-    return null
-  return JSON.stringify([
-    item.scope.keyDomainId,
-    item.scope.accountId,
-    recipient.chainId,
-    recipient.address,
-    hash.toLowerCase()
-  ])
-}
-
-export function resolveActivityReceipts(
-  items: readonly ActivityItem[],
-  domain: ActivityBalanceDomain,
-  modes?: ActivityExecutionAddressModes
-): {
-  readonly projected: readonly ActivityItem[]
-  readonly depositReceiptIds: ReadonlySet<string>
-} {
-  const receipts = new Map<string, string | null>()
-  const observedZcashReceipts = new Set<string>()
-  const depositReceiptIds = new Set<string>()
-  for (const item of items) {
-    if (
-      domain === 'public' &&
-      isActivityReceive(item) &&
-      getActivityBalanceDomains(item).includes(domain) &&
-      (item.status === 'final' || item.status === 'confirming')
-    ) {
-      const observation = item.segments.find(
-        segment => segment.role === 'origin' && segment.target.kind === 'onchain'
-      )?.evidence?.transactionHash
-      const key = observation && zcashReceiptIdentity(item, observation)
-      if (key) observedZcashReceipts.add(key)
-    }
-    if (
-      item.status !== 'final' ||
-      item.reconfirming ||
-      !isActivityReceive(item) ||
-      !getActivityBalanceDomains(item).includes(domain)
-    )
-      continue
-    const hash = item.segments.find(
-      segment =>
-        segment.role === 'origin' && segment.target.kind === 'onchain' && segment.status === 'final'
-    )?.evidence?.transactionHash
-    if (!hash) continue
-    const primary = item.snapshot?.primaryAmount
-    if (primary) {
-      const key = receiptIdentity(item, domain, primary, hash)
-      receipts.set(key, receipts.has(key) ? null : item.id)
-    }
-  }
-
-  const projected: ActivityItem[] = []
+export function getConfidentialProtocolReceipts(items: readonly ActivityItem[]): ActivityItem[] {
+  const receipts: ActivityItem[] = []
   for (const item of items) {
     const snapshot = item.snapshot
     const recipient = snapshot?.recipient
+    const assetId = snapshot?.counterAmount?.assetId
     if (
       item.status !== 'final' ||
       item.reconfirming ||
-      !snapshot ||
       !recipient ||
-      getActivityBalanceDomains(item).includes(domain)
+      !assetId ||
+      snapshot.direction !== 'self' ||
+      snapshot.shield?.destinationDomain !== 'shield' ||
+      getActivityBalanceDomains(item).includes('shield')
     )
       continue
-    const shield = snapshot.shield
-    const incognitoDeposit =
-      domain === 'private' &&
-      snapshot.direction === 'self' &&
-      ((shield?.operation === 'withdraw' && shield.sourceDomain === 'shield') ||
-        (shield?.operation === 'cluster' && shield.sourceDomain === 'public'))
-    if (
-      shield &&
-      domain === 'public' &&
-      (recipient.chainId === ZCASH_CHAIN_IDS.mainnet ||
-        recipient.chainId === ZCASH_CHAIN_IDS.testnet) &&
-      supportsZcashMemo(recipient.address)
-    )
-      continue
-    const settlement = shield ? undefined : resolveOwnedActivitySettlement(item, modes)
-    const ownedMode = getActivityAddressMode(modes, recipient.chainId, recipient.address)
-    const recipientIsOwned =
-      snapshot.direction === 'self' ||
-      (domain === 'public' && ownedMode === 'Public') ||
-      (domain === 'private' && ownedMode === 'Confidential')
-    if (
-      shield
-        ? shield.destinationDomain !== domain || !recipientIsOwned
-        : settlement?.domain !== domain
-    )
-      continue
-    const assetId = settlement?.assetId ?? snapshot.counterAmount?.assetId
-    if (!assetId) continue
-
     for (const segment of item.segments) {
       const evidence = segment.evidence
-      const hash = evidence?.transactionHash
-      const shieldCredit =
-        domain === 'shield' &&
-        segment.target.kind === 'protocol' &&
-        segment.target.provider === 'Confidential Intents' &&
-        segment.target.account === recipient.address
-      const onchainCredit =
-        segment.target.kind === 'onchain' && segment.target.chainId === recipient.chainId && hash
-      const amount: TransactionAssetAmount | undefined =
-        evidence?.settledAmount ??
-        evidence?.assetEffects?.changes.find(
-          change => change.assetId === assetId && change.direction === 'incoming'
-        )
       if (
         segment.role !== 'destination' ||
         segment.status !== 'final' ||
         segment.reconfirming ||
         evidence?.replacementTransactionHash ||
-        (!shieldCredit && !onchainCredit) ||
-        !amount ||
-        amount.assetId !== assetId ||
-        !/^[1-9]\d*$/.test(amount.amountRaw)
+        segment.target.kind !== 'protocol' ||
+        segment.target.provider !== 'Confidential Intents' ||
+        segment.target.account !== recipient.address
       )
         continue
-      if (onchainCredit) {
-        const zcashReceipt =
-          shield && domain === 'public' && zcashReceiptIdentity(item, onchainCredit)
-        if (zcashReceipt && observedZcashReceipts.has(zcashReceipt)) continue
-        const key = receiptIdentity(item, domain, amount, onchainCredit)
-        const observedReceiptId = receipts.get(key)
-        if (incognitoDeposit && observedReceiptId) depositReceiptIds.add(observedReceiptId)
-        if (receipts.has(key)) continue
-      }
-      const fundingAccount =
-        shieldCredit && shield?.operation === 'deposit'
-          ? item.segments.find(segment => segment.role === 'relay')?.target
+      const amount: TransactionAssetAmount | undefined =
+        evidence?.settledAmount ??
+        evidence?.assetEffects?.changes.find(
+          change => change.assetId === assetId && change.direction === 'incoming'
+        )
+      if (amount?.assetId !== assetId || !/^[1-9]\d*$/.test(amount.amountRaw)) continue
+      const funding =
+        snapshot.shield.operation === 'deposit'
+          ? item.segments.find(entry => entry.role === 'relay')?.target
           : undefined
       const sender =
-        fundingAccount?.kind === 'protocol' &&
-        fundingAccount.provider === 'Confidential Intents' &&
-        fundingAccount.account &&
+        funding?.kind === 'protocol' &&
+        funding.provider === 'Confidential Intents' &&
+        funding.account &&
         snapshot.sender
-          ? { chainId: snapshot.sender.chainId, address: fundingAccount.account }
+          ? { chainId: snapshot.sender.chainId, address: funding.account }
           : undefined
-      projected.push({
+      receipts.push({
         id: `receive:${segment.id}`,
         source: item.source,
         scope: item.scope,
         kind: 'receive',
-        ...(incognitoDeposit ? { incognitoDeposit: true as const } : {}),
-        ...(domain === 'private' ? { accountMode: 'private' as const } : {}),
-        ...(domain === 'shield' ? { assetDomains: ['shield'] as const } : {}),
+        assetDomains: ['shield'],
         status: 'final',
         completeness: 'complete',
         snapshot: {
           schemaVersion: 1,
           direction: 'incoming',
           primaryAmount: { assetId: amount.assetId, amountRaw: amount.amountRaw },
-          ...(sender ? { sender } : {}),
-          ...(shieldCredit ? {} : { recipient })
+          ...(sender ? { sender } : {})
         },
-        segments: [
-          {
-            id: segment.id,
-            role: 'origin',
-            status: 'final',
-            target: segment.target,
-            ...(onchainCredit
-              ? {
-                  evidence: {
-                    transactionHash: onchainCredit,
-                    ...(evidence?.blockHeight !== undefined
-                      ? { blockHeight: evidence.blockHeight }
-                      : {}),
-                    ...(evidence?.blockHash !== undefined ? { blockHash: evidence.blockHash } : {})
-                  }
-                }
-              : {})
-          }
-        ],
+        segments: [{ id: segment.id, role: 'origin', status: 'final', target: segment.target }],
         createdAt: item.updatedAt,
         updatedAt: item.updatedAt
       })
     }
   }
-  return { projected, depositReceiptIds }
+  return receipts
 }

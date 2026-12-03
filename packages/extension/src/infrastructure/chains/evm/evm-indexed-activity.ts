@@ -1,4 +1,4 @@
-import type { ActivityItem, ActivityScope } from '@/core/activity'
+import { isActivityReceive, type ActivityItem, type ActivityScope } from '@/core/activity'
 import { parseAssetId, parseChainId } from '@/core/chains/registry'
 import type { TransactionAssetEffects } from '@/core/transactions/domain'
 import { EvmRpcError } from './evm-rpc-client'
@@ -18,6 +18,7 @@ export interface ReadEvmAddressActivityInput {
   readonly address: string
   readonly fromBlock?: number
   readonly historyPageCount?: number
+  readonly receiptTransactionHash?: string
   readonly signal?: AbortSignal
 }
 
@@ -87,6 +88,25 @@ export function indexedTransferLogIndex(value: unknown): number | undefined {
 
 export function isIndexedBaseAcrossReceipt(item: ActivityItem): boolean {
   return item.id.startsWith('rpc:evm:eip155:8453:') && item.id.includes(':native-receive:across:')
+}
+
+export function hasObservedEvmReceipt(items: readonly ActivityItem[], hash: string): boolean {
+  if (!/^0x[0-9a-f]{64}$/i.test(hash)) return false
+  const normalizedHash = hash.toLowerCase()
+  return items.some(
+    item =>
+      isActivityReceive(item) &&
+      (item.status === 'final' || item.status === 'confirming') &&
+      item.segments.some(
+        segment =>
+          segment.role === 'origin' &&
+          segment.target.kind === 'onchain' &&
+          segment.target.chainId.startsWith('eip155:') &&
+          (segment.status === 'final' || segment.status === 'confirming') &&
+          segment.evidence?.transactionHash?.toLowerCase() === normalizedHash &&
+          (segment.evidence.blockHeight !== undefined || segment.evidence.blockHash !== undefined)
+      )
+  )
 }
 
 export function isZeroValueEvmTokenActivity(item: ActivityItem): boolean {

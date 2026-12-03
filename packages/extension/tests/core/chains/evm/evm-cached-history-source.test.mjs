@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import { expect } from '@playwright/test'
 
+import { hasObservedEvmReceipt } from '../../../../src/infrastructure/chains/evm/evm-indexed-activity.ts'
 import { EvmRpcError } from '../../../../src/infrastructure/chains/evm/evm-rpc-client.ts'
 import {
   createCachedEvmActivityHistorySource,
@@ -37,8 +38,7 @@ function source(readAddressActivity) {
   }
 }
 
-function activityItem(overrides = {}) {
-  const transactionHash = `0x${'a'.repeat(64)}`
+function activityItem(overrides = {}, transactionHash = `0x${'a'.repeat(64)}`) {
   return Object.freeze({
     id: `rpc:evm:${transactionHash}:native`,
     source: 'rpc',
@@ -73,6 +73,104 @@ function activityItem(overrides = {}) {
 }
 
 test.describe('cached EVM history source', () => {
+  test('recognizes only a mined incoming EVM origin for the requested hash', () => {
+    const receipt = activityItem({ completeness: 'partial' })
+    const [origin] = receipt.segments
+    const hash = origin.evidence.transactionHash.toUpperCase()
+    const confirming = activityItem({
+      kind: 'receive',
+      status: 'confirming',
+      segments: [{ ...origin, status: 'confirming' }]
+    })
+    const nonReceipts = [
+      activityItem({ snapshot: { ...receipt.snapshot, direction: 'outgoing' } }),
+      activityItem({ status: 'failed' }),
+      activityItem({ segments: [{ ...origin, status: 'failed' }] }),
+      activityItem({ segments: [{ ...origin, role: 'destination' }] }),
+      activityItem({ segments: [{ ...origin, target: { kind: 'relay', provider: 'relay' } }] }),
+      activityItem({ segments: [{ ...origin, evidence: { transactionHash: hash } }] })
+    ]
+
+    expect(hasObservedEvmReceipt([receipt], hash)).toBe(true)
+    expect(hasObservedEvmReceipt([confirming], hash)).toBe(true)
+    expect(hasObservedEvmReceipt(nonReceipts, hash)).toBe(false)
+    expect(hasObservedEvmReceipt([receipt], `0x${'c'.repeat(64)}`)).toBe(false)
+  })
+
+  test('returns an observed receipt regardless of TTL and coalesces misses into a persisted refresh', async () => {
+    const cachedItem = activityItem()
+    const observedHash = cachedItem.segments[0].evidence.transactionHash
+    const missingHash = `0x${'c'.repeat(64)}`
+    const otherMissingHash = `0x${'d'.repeat(64)}`
+    const fresh = activityItem({ completeness: 'partial', createdAt: 2_000 }, missingHash)
+    const cache = memoryCache({
+      schemaVersion: 1,
+      chainId,
+      address,
+      scope,
+      lastAttemptAt: 1_000,
+      successfulSyncAt: 1_000,
+      retryAfter: 2_000,
+      items: [cachedItem]
+    })
+    let currentTime = 1_500
+    let calls = 0
+    let releaseSource
+    let markSourceStarted
+    const sourceGate = new Promise(resolve => {
+      releaseSource = resolve
+    })
+    const sourceStarted = new Promise(resolve => {
+      markSourceStarted = resolve
+    })
+    const cachedSource = createCachedEvmActivityHistorySource({
+      chainId,
+      cache: cache.repository,
+      now: () => currentTime,
+      pendingTtlMs: 100,
+      source: source(async () => {
+        calls += 1
+        markSourceStarted()
+        await sourceGate
+        return [fresh]
+      })
+    })
+
+    await expect(
+      cachedSource.readAddressActivity({ scope, address, receiptTransactionHash: observedHash })
+    ).resolves.toEqual([cachedItem])
+    expect(calls).toBe(0)
+
+    const first = cachedSource.readAddressActivity({
+      scope,
+      address,
+      receiptTransactionHash: missingHash
+    })
+    await sourceStarted
+    const second = cachedSource.readAddressActivity({
+      scope,
+      address,
+      receiptTransactionHash: otherMissingHash
+    })
+    releaseSource()
+    expect(await Promise.all([first, second])).toEqual([
+      [fresh, cachedItem],
+      [fresh, cachedItem]
+    ])
+    expect(calls).toBe(1)
+    expect(cache.record()).toMatchObject({
+      successfulSyncAt: 1_500,
+      retryAfter: 1_600,
+      items: [fresh, cachedItem]
+    })
+
+    currentTime = 5_000
+    await expect(
+      cachedSource.readAddressActivity({ scope, address, receiptTransactionHash: missingHash })
+    ).resolves.toEqual([fresh, cachedItem])
+    expect(calls).toBe(1)
+  })
+
   test('degrades inferred legacy protocol amounts and refreshes their evidence from full history', async () => {
     const hash = `0x${'a'.repeat(64)}`
     const tokenAssetId = `eip155:1/erc20:0x${'3'.repeat(40)}`
@@ -412,7 +510,7 @@ test.describe('cached EVM history source', () => {
       scope,
       lastAttemptAt: 1_000,
       successfulSyncAt: 1_000,
-      retryAfter: 2_000,
+      retryAfter: 120_000,
       items: [cachedItem]
     })
     let calls = 0
@@ -427,12 +525,20 @@ test.describe('cached EVM history source', () => {
       })
     })
 
+    await expect(
+      cachedSource.readAddressActivity({
+        scope,
+        address,
+        receiptTransactionHash: `0x${'c'.repeat(64)}`
+      })
+    ).resolves.toEqual([cachedItem])
+    expect(calls).toBe(1)
+    expect(cache.record()?.retryAfter).toBe(160_000)
+    expect(cache.record()).toMatchObject({ successfulSyncAt: 1_000, items: [cachedItem] })
     await expect(cachedSource.readAddressActivity({ scope, address })).resolves.toEqual([
       cachedItem
     ])
     expect(calls).toBe(1)
-    expect(cache.record()?.retryAfter).toBe(160_000)
-    expect(cache.record()).toMatchObject({ successfulSyncAt: 1_000, items: [cachedItem] })
   })
 
   test('does not share an in-flight address refresh across Account scopes', async () => {

@@ -283,7 +283,3 @@ export class BitcoinAddressBalancesCoordinator {
     return this.readActive()
   }
 }
-
-export function createBackgroundBitcoinAddressBalancesCoordinator() {
-  return new BitcoinAddressBalancesCoordinator()
-}

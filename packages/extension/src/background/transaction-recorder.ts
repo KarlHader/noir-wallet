@@ -36,6 +36,15 @@ export class TransactionRecorder {
     if (result.changed) this.broadcastTransactionUpdated(accountKey, transactionId)
   }
 
+  async discardUnsubmittedSend(accountKey: string, transactionId: string): Promise<boolean> {
+    const result = await writeLocalActivity('legacy-zcash', accountKey, {
+      kind: 'discard-unsubmitted-send',
+      id: transactionId
+    })
+    if (result.changed) this.broadcastTransactionUpdated(accountKey, transactionId)
+    return !result.transactions.some(transaction => transaction.id === transactionId)
+  }
+
   async updateTerminalTransaction(
     accountKey: string,
     transactionId: string,

@@ -24,6 +24,20 @@ export interface WalletPersistenceQuarantineRecord {
   readonly reasons: readonly WalletPersistenceQuarantineReason[]
 }
 
+export function isRecoverableSyncJournal(
+  record: WalletPersistenceQuarantineRecord | null
+): record is WalletPersistenceQuarantineRecord & {
+  snapshotQuarantined: false
+  journalQuarantined: true
+} {
+  return (
+    record?.journalQuarantined === true &&
+    !record.snapshotQuarantined &&
+    record.reasons.length === 1 &&
+    record.reasons[0] === 'journal-replay-failed'
+  )
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

@@ -66,14 +66,50 @@ export function parseSwapTokenCatalogSnapshot(
 }
 
 export class ChromeSwapTokenCatalogCacheRepository {
-  async readFresh(now = Date.now()): Promise<SwapTokenCatalogSnapshot | null> {
+  readFresh(now = Date.now()): Promise<SwapTokenCatalogSnapshot | null> {
+    return this.read(now, false)
+  }
+
+  readAndCompactRetiredRheaIcons(now = Date.now()): Promise<SwapTokenCatalogSnapshot | null> {
+    return this.read(now, true)
+  }
+
+  private async read(
+    now: number,
+    removeLegacyRheaIcons: boolean
+  ): Promise<SwapTokenCatalogSnapshot | null> {
     try {
       const stored = await chrome.storage.local.get(SWAP_TOKEN_CATALOG_CACHE_STORAGE_KEY)
-      const snapshot = parseSwapTokenCatalogSnapshot(
+      let snapshot = parseSwapTokenCatalogSnapshot(
         stored[SWAP_TOKEN_CATALOG_CACHE_STORAGE_KEY],
         now
       )
-      if (!snapshot || now - snapshot.fetchedAt > MAX_CACHE_AGE_MS) return null
+      if (!snapshot) return null
+      if (removeLegacyRheaIcons) {
+        const { iconRefreshState = {} } = snapshot
+        const retiredKeys = new Set(
+          Object.keys(iconRefreshState).filter(key => key.startsWith('rhea:'))
+        )
+        if (retiredKeys.size > 0) {
+          snapshot = Object.freeze({
+            ...snapshot,
+            tokens: Object.freeze(
+              snapshot.tokens.map(token =>
+                retiredKeys.has(`rhea:${token.blockchain}`) ? { ...token, icon: null } : token
+              )
+            ),
+            iconRefreshState: Object.freeze(
+              Object.fromEntries(
+                Object.entries(iconRefreshState).filter(([key]) => !retiredKeys.has(key))
+              )
+            )
+          })
+          await chrome.storage.local
+            .set({ [SWAP_TOKEN_CATALOG_CACHE_STORAGE_KEY]: snapshot })
+            .catch(() => {})
+        }
+      }
+      if (now - snapshot.fetchedAt > MAX_CACHE_AGE_MS) return null
       return snapshot
     } catch (error) {
       console.warn('[Swap token cache] Ignoring invalid persisted catalog', error)

@@ -37,6 +37,7 @@ import { BITCOIN_TRANSACTION_MONITOR_ALARM } from './bitcoin-transaction-monitor
 import { NEAR_INTENTS_TRANSACTION_MONITOR_ALARM } from './near-intents-transaction-monitor'
 import { BackgroundBitcoinTransferController } from './bitcoin-transfer-controller'
 import { getBitcoinAccountPreferences } from './bitcoin-account-preferences'
+import { notifyBalanceChanged } from '@/store/balance/updates'
 import { credentialSession } from './credential-session'
 import { recordRheaSwapGraphBroadcast } from './rhea-swap'
 import { reportBackgroundSendBroadcast } from './analytics/send-broadcast'
@@ -91,22 +92,11 @@ function createBackgroundBitcoinRuntime(customRpcUrl?: string): BackgroundBitcoi
   })
   const rpc = createConfiguredBitcoinEsploraClient(DEFAULT_NETWORK, customRpcUrl)
   const discoveryRefresher = new BitcoinDiscoveryRefresher({ rpc, concurrency: 1 })
-  const notifyPortfolioUpdated = (scope: {
-    readonly keyDomainId: string
-    readonly accountId: string
-  }) =>
-    chrome.runtime
-      .sendMessage({
-        type: 'PORTFOLIO_UPDATED',
-        walletId: scope.keyDomainId,
-        accountId: scope.accountId
-      })
-      .catch(() => {})
   const balanceUpdater = new BitcoinOwnedTransactionBalanceUpdater({
     storageRepository,
     discoveryRepository,
     chainId: network.chainId,
-    onUpdated: notifyPortfolioUpdated
+    onUpdated: scope => notifyBalanceChanged(scope, 'bitcoin')
   })
   const discovery = new BitcoinDiscoveryCoordinator({
     storageRepository,
@@ -116,7 +106,7 @@ function createBackgroundBitcoinRuntime(customRpcUrl?: string): BackgroundBitcoi
     chainId: network.chainId,
     onProgress: (context, observation) => {
       if (!observation.activity.used && observation.utxos.length === 0) return
-      void notifyPortfolioUpdated(context.chainAccount.scope)
+      void notifyBalanceChanged(context.chainAccount.scope, 'bitcoin')
     }
   })
   const changeReservations = new BitcoinChangeReservationCoordinator({

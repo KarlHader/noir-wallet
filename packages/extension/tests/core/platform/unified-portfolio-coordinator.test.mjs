@@ -14,7 +14,7 @@ import {
   PortfolioCoordinatorError,
   UnifiedPortfolioCoordinator
 } from '../../../src/infrastructure/portfolio/index.ts'
-import { isPortfolioModelForScope } from '../../../src/popup/services/portfolio-cache.ts'
+import { isPortfolioModelForScope } from '../../../src/core/portfolio/recovery.ts'
 import { parsePortfolioReadModel } from '../../../src/core/portfolio/index.ts'
 import { getChainEndpointRuntimeKey } from '../../../src/core/chains/chain-endpoint-settings.ts'
 
@@ -299,7 +299,11 @@ test.describe('Unified active Portfolio coordinator', () => {
     const previousChrome = globalThis.chrome
     const storage = { get: async () => ({}) }
     globalThis.chrome = {
-      storage: { local: storage, session: storage },
+      storage: {
+        local: storage,
+        session: storage,
+        onChanged: { addListener() {}, removeListener() {} }
+      },
       runtime: {
         sendMessage: async message => {
           if (message.action === 'refresh') {
@@ -319,7 +323,7 @@ test.describe('Unified active Portfolio coordinator', () => {
         portfolioSnapshotKey,
         readPortfolioSnapshot,
         refreshPortfolioSnapshot
-      } = await import('../../../src/popup/services/portfolio-snapshot-store.ts')
+      } = await import('../../../src/store/balance/index.ts')
       const scope = {
         network: 'mainnet',
         walletId: keyDomainId,

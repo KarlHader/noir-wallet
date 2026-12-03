@@ -1,7 +1,15 @@
 import { InlineError } from '@/popup/components/common/InlineError'
+import { LabeledCheckbox } from '@/popup/components/common/LabeledCheckbox'
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Button } from '../../components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger
+} from '../../components/ui/dialog'
 import { Switch } from '../../components/ui/switch'
 import { WarningBox } from '../../components/ui/WarningBox'
 import { useWalletStore } from '@/store/wallet-store'
@@ -13,6 +21,7 @@ import { ExecutionAccountBadge } from '@/popup/components/account/ExecutionAccou
 import { formatAccountName, getAccountDisplayName, formatSortAddress } from '@/lib/format'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
 import { StandardTransactionResult } from '../../components/transaction/StandardTransactionResult'
+import { TransactionNotice } from '../../components/transaction/TransactionNotice'
 import { useFeeEstimate } from '../../hooks/useFeeEstimate'
 import { useSettingsStore } from '@/store/settings-store'
 import { marginalFeeForTier } from '@/core/zcash/fee-policy'
@@ -36,6 +45,7 @@ import {
 import { EvmAddNetworkDetails } from '@/popup/components/dapp/EvmAddNetworkDetails'
 import {
   ApprovalCheckIcon,
+  ApprovalContextCard,
   ApprovalDetailCard,
   ConnectionPermissionSummary,
   DAppConnectionHeader,
@@ -46,7 +56,8 @@ import { SigningSummaryReview } from '@/popup/components/signing/SigningSummaryR
 import { Skeleton } from '@/popup/components/ui/skeleton'
 import {
   canRetryPendingApprovalLoad,
-  parsePendingApprovalResponse
+  parsePendingApprovalResponse,
+  type DAppApprovalRequest
 } from '@/popup/services/dapp-approval-request'
 import { useActiveAccountNetworks } from '@/popup/hooks/useActiveAccountNetworks'
 import { EvmGasFundingApproval } from '@/popup/components/dapp/EvmGasFundingApproval'
@@ -112,6 +123,63 @@ function ApprovalBackIcon() {
   )
 }
 
+function ViewingKeyShareConfirmation({
+  isLoading,
+  onConfirm
+}: {
+  readonly isLoading: boolean
+  readonly onConfirm: () => void
+}) {
+  const [acknowledged, setAcknowledged] = useState(false)
+
+  return (
+    <Dialog onOpenChange={open => !open && setAcknowledged(false)}>
+      <DialogTrigger asChild>
+        <Button
+          type="button"
+          variant="destructive"
+          className="flex-1"
+          size="lg"
+          disabled={isLoading}
+        >
+          Share viewing key
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="rounded-2xl bg-card px-5 pb-5 pt-10 sm:max-w-sm">
+        <div className="space-y-3 text-center">
+          <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-danger/10 text-danger">
+            <Icon icon="lucide:triangle-alert" className="size-7" aria-hidden="true" />
+          </div>
+          <DialogTitle className="leading-snug">Share your viewing key?</DialogTitle>
+          <DialogDescription className="leading-relaxed text-danger">
+            This site can see past and future shielded transactions, amounts, and readable memos for
+            this account. It can keep using the key after you disconnect.
+          </DialogDescription>
+        </div>
+        <LabeledCheckbox
+          checked={acknowledged}
+          onChange={checked => setAcknowledged(checked === true)}
+          label="I understand the privacy risk."
+          className="mt-2 min-h-11 gap-3 px-1 [&_[role=checkbox]]:size-5 [&>span]:text-foreground"
+          disabled={isLoading}
+        />
+        <Button
+          type="button"
+          variant="destructive"
+          size="lg"
+          disabled={!acknowledged}
+          isLoading={isLoading}
+          onClick={() => {
+            if (acknowledged) onConfirm()
+          }}
+        >
+          Share viewing key
+        </Button>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function Approval() {
   const { navigate } = useNavigate()
   const [searchParams] = useSearchParams()
@@ -150,13 +218,16 @@ export function Approval() {
   const requestId = searchParams.get('requestId')
   const fundingComplete = searchParams.get('fundingComplete') === '1'
 
-  const [origin, setOrigin] = useState('')
-  const [action, setAction] = useState('unknown')
+  const [loadedRequest, setLoadedRequest] = useState<DAppApprovalRequest | null>(null)
+  const request = loadedRequest?.id === requestId ? loadedRequest : null
+  const requestLoaded = request !== null
+  const origin = request?.origin ?? ''
+  const action = request?.action ?? 'unknown'
+  const viewingKeyReview = request?.action === 'exportViewingKey' ? request : null
   const [data, setData] = useState<any>({})
   const [error, setError] = useState(requestId ? '' : 'Invalid request')
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [canRetryLoad, setCanRetryLoad] = useState(false)
-  const [requestLoaded, setRequestLoaded] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [privacyUpdateError, setPrivacyUpdateError] = useState('')
   const [privacyRetryEnabled, setPrivacyRetryEnabled] = useState<boolean | null>(null)
@@ -466,7 +537,7 @@ export function Approval() {
     if (fetchedRequestId.current === requestId) return
 
     fetchedRequestId.current = requestId
-    setRequestLoaded(false)
+    setLoadedRequest(null)
     setError('')
     setCanRetryLoad(false)
     let cancelled = false
@@ -487,12 +558,10 @@ export function Approval() {
         return
       }
 
-      const requestData = parsed.request.data
+      const requestData: Record<string, unknown> = { ...parsed.request.data }
       const preselectedIds = Array.isArray(requestData.preselectedIds)
         ? requestData.preselectedIds.filter((id): id is string => typeof id === 'string')
         : []
-      setOrigin(parsed.request.origin)
-      setAction(parsed.request.action)
       setData(requestData)
       if (
         [
@@ -531,7 +600,7 @@ export function Approval() {
         }
       }
       setSelectedScopes(scopeSelections)
-      setRequestLoaded(true)
+      setLoadedRequest(parsed.request)
     })
 
     return () => {
@@ -575,9 +644,10 @@ export function Approval() {
     })
   }
 
-  const handleDecision = async (approved: boolean) => {
+  const handleDecision = async (approved: boolean, viewingKeyAcknowledged = false) => {
     setCanRetryLoad(false)
     if (approved && !requestLoaded) return
+    if (approved && viewingKeyReview && !viewingKeyAcknowledged) return
     if (
       approved &&
       (isLoading ||
@@ -709,8 +779,12 @@ export function Approval() {
         chrome.runtime.onMessage.removeListener(resultListenerRef.current)
         resultListenerRef.current = null
       }
-      console.error('Failed to send decision:', err)
-      setError(classifyError(err).userMessage)
+      if (action === 'exportViewingKey') {
+        setError('Could not share the Zcash viewing key. Ask the site to try again.')
+      } else {
+        console.error('Failed to send decision:', err)
+        setError(classifyError(err).userMessage)
+      }
       setIsLoading(false)
       decisionInFlight.current = false
     }
@@ -1277,6 +1351,26 @@ export function Approval() {
           </div>
         )
 
+      case 'exportViewingKey':
+        if (!viewingKeyReview) return null
+        return (
+          <div className="space-y-4">
+            <DAppRequestHeader
+              domain={dappDomain}
+              pageUrl={dappPageUrl}
+              action="Zcash viewing key"
+            />
+            <ApprovalContextCard
+              rows={[
+                { label: 'Origin', value: origin },
+                { label: 'Account', value: viewingKeyReview.data.accountName },
+                { label: 'Network', value: NETWORKS[viewingKeyReview.network].name }
+              ]}
+            />
+            <TransactionNotice message="This site can use the viewing key to see past and future shielded transactions for this account, including amounts and readable memos, even after you disconnect." />
+          </div>
+        )
+
       case 'signMessage':
         return (
           <div className="space-y-5">
@@ -1772,6 +1866,27 @@ export function Approval() {
     )
   }
 
+  let confirmLabel = 'Approve'
+  if (isMultichainConnect) {
+    confirmLabel = 'Connect'
+  } else if (MULTI_ACCOUNT_CONNECT_ACTIONS.has(action)) {
+    confirmLabel = connectLabel
+  } else if (
+    action === 'connect' ||
+    isEvmConnect ||
+    isBitcoinConnect ||
+    isSolanaConnect ||
+    isNearConnect
+  ) {
+    confirmLabel = 'Connect'
+  } else if (isEvmNetwork) {
+    confirmLabel = data.action === 'add' ? 'Add Network' : 'Switch Network'
+  } else if (isEvmMessage || isSolanaMessage || isNearMessage || action === 'signMessage') {
+    confirmLabel = 'Sign message'
+  } else if (isEvmTransaction || isSend || isShield) {
+    confirmLabel = 'Confirm'
+  }
+
   return (
     <ApprovalWindowLayout
       footer={
@@ -1785,58 +1900,40 @@ export function Approval() {
           >
             {isMultichainConnect || MULTI_ACCOUNT_CONNECT_ACTIONS.has(action) ? 'Cancel' : 'Reject'}
           </Button>
-          <Button
-            className="flex-1 bg-primary hover:bg-primary/90"
-            onClick={() => handleDecision(true)}
-            isLoading={isLoading}
-            disabled={
-              isLoading ||
-              !hasEnoughShieldingBalance ||
-              ((isSend || isShield) && !feeReady) ||
-              (isEvmTransaction && evmTransactionSummary === null) ||
-              (isEvmNetwork && data.action === 'add' && evmAddNetwork === null) ||
-              (isEvmMessage && evmMessageSummary === null) ||
-              ((isBitcoinTransaction || isBitcoinMessage) && bitcoinSigningSummary === null) ||
-              ((isSolanaTransaction || isSolanaMessage || isNearTransaction || isNearMessage) &&
-                nativeSigningSummary === null) ||
-              (MULTI_ACCOUNT_CONNECT_ACTIONS.has(action) &&
-                (data.accounts?.length ?? 0) > 0 &&
-                selectedIds.length === 0) ||
-              (isMultichainConnect &&
-                (!Array.isArray(data.scopes) ||
-                  data.scopes.length === 0 ||
-                  !Object.values(selectedScopes).some(ids => ids.length > 0)))
-            }
-            size="lg"
-          >
-            {isMultichainConnect
-              ? 'Connect'
-              : MULTI_ACCOUNT_CONNECT_ACTIONS.has(action)
-                ? connectLabel
-                : action === 'connect'
-                  ? 'Connect'
-                  : isEvmConnect
-                    ? 'Connect'
-                    : isEvmNetwork
-                      ? data.action === 'add'
-                        ? 'Add Network'
-                        : 'Switch Network'
-                      : isBitcoinConnect
-                        ? 'Connect'
-                        : isSolanaConnect || isNearConnect
-                          ? 'Connect'
-                          : isEvmTransaction
-                            ? 'Confirm'
-                            : isEvmMessage
-                              ? 'Sign message'
-                              : isSolanaMessage || isNearMessage
-                                ? 'Sign message'
-                                : action === 'signMessage'
-                                  ? 'Sign message'
-                                  : action === 'sendTransaction' || action === 'shieldFunds'
-                                    ? 'Confirm'
-                                    : 'Approve'}
-          </Button>
+          {viewingKeyReview ? (
+            <ViewingKeyShareConfirmation
+              key={viewingKeyReview.id}
+              isLoading={isLoading}
+              onConfirm={() => void handleDecision(true, true)}
+            />
+          ) : (
+            <Button
+              className="flex-1 bg-primary hover:bg-primary/90"
+              onClick={() => handleDecision(true)}
+              isLoading={isLoading}
+              disabled={
+                isLoading ||
+                !hasEnoughShieldingBalance ||
+                ((isSend || isShield) && !feeReady) ||
+                (isEvmTransaction && evmTransactionSummary === null) ||
+                (isEvmNetwork && data.action === 'add' && evmAddNetwork === null) ||
+                (isEvmMessage && evmMessageSummary === null) ||
+                ((isBitcoinTransaction || isBitcoinMessage) && bitcoinSigningSummary === null) ||
+                ((isSolanaTransaction || isSolanaMessage || isNearTransaction || isNearMessage) &&
+                  nativeSigningSummary === null) ||
+                (MULTI_ACCOUNT_CONNECT_ACTIONS.has(action) &&
+                  (data.accounts?.length ?? 0) > 0 &&
+                  selectedIds.length === 0) ||
+                (isMultichainConnect &&
+                  (!Array.isArray(data.scopes) ||
+                    data.scopes.length === 0 ||
+                    !Object.values(selectedScopes).some(ids => ids.length > 0)))
+              }
+              size="lg"
+            >
+              {confirmLabel}
+            </Button>
+          )}
         </div>
       }
     >

@@ -1,5 +1,5 @@
 import { writeLocalActivity } from '@/infrastructure/persistence/repositories/local-activity'
-import type { RheaSwapService } from '@/core/services/rhea-swap'
+import type { RheaSwapService } from './rhea-swap-service'
 import type { SwapStatus } from '@/core/services/intents-api'
 import {
   isRheaIntentsRoute,
@@ -456,26 +456,31 @@ export class RheaSwapTransactionMonitor {
     }
     if (!this.pending.has(value.quoteHandle)) return
     if (status === 'completed') {
-      if (
-        value.destinationAsset &&
-        parseAssetId(value.destinationAsset).chainId === getZcashChainId('mainnet')
-      ) {
-        await this.options.prepareZcashDestinationCatchUp?.({
-          keyDomainId: value.walletId,
-          accountId: value.accountId
-        })
+      const scope = { keyDomainId: value.walletId, accountId: value.accountId }
+      const destinationChainId = value.destinationAsset
+        ? parseAssetId(value.destinationAsset).chainId
+        : undefined
+      const isZcashDestination = destinationChainId === getZcashChainId('mainnet')
+      if (isZcashDestination && !isTransfer) {
+        await this.options.prepareZcashDestinationCatchUp?.(scope)
       }
       await this.updateZcashTransaction(value.accountKey, value.transactionId, {
         status: 'success',
         ...(destinationHash ? { destinationTxHash: destinationHash } : {}),
         notified: true
       })
+      if (isZcashDestination && isTransfer) {
+        try {
+          await this.options.prepareZcashDestinationCatchUp?.(scope)
+        } catch (error) {
+          console.warn('[RHEA Swap Monitor] Zcash transfer catch-up could not be prepared', {
+            errorName: error instanceof Error ? error.name : 'UnknownError'
+          })
+        }
+      }
       if (!isTransfer && value.destinationAsset)
         await this.revealDestinationAsset(value.destinationAsset)
-      await this.refreshPortfolio(
-        { keyDomainId: value.walletId, accountId: value.accountId },
-        value.destinationAsset ? [parseAssetId(value.destinationAsset).chainId] : []
-      )
+      await this.refreshPortfolio(scope, destinationChainId ? [destinationChainId] : [])
     } else {
       await this.updateZcashTransaction(value.accountKey, value.transactionId, {
         status: 'failed',

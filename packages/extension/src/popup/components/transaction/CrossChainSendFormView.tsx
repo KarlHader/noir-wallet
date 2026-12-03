@@ -1,10 +1,8 @@
 import { useState } from 'react'
 import { QuoteFeeAmount } from './QuoteFeeAmount'
-import { Icon } from '@iconify/react'
 import type { RheaSwapToken } from '@/core/services/rhea-swap'
 import { formatChainName, formatInsufficientBalance, formatSymbol } from '@/lib/format'
 import { ChainSelector, type ChainSelectorOption } from '@/popup/components/common/ChainSelector'
-import { TransactionNotice } from '@/popup/components/transaction/TransactionNotice'
 import { getSwapQuoteNotice } from '@/popup/services/swap-quote-error-message'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
 import { RouteProviderLabel } from './RouteProviderLabel'
@@ -42,6 +40,7 @@ interface CrossChainSendFormViewProps {
   readonly canGetQuote: boolean
   readonly actionLoading: boolean
   readonly providerName?: string
+  readonly routerName?: string
   readonly onAmountChange: (value: string) => void
   readonly onMaxClick?: () => void
   readonly onRecipientChange: (value: string) => void
@@ -82,6 +81,7 @@ export function CrossChainSendFormView({
   canGetQuote,
   actionLoading,
   providerName,
+  routerName,
   onAmountChange,
   onMaxClick,
   onRecipientChange,
@@ -113,9 +113,7 @@ export function CrossChainSendFormView({
             readOnly: initializing,
             invalid: Boolean(recipientError),
             onSelectRecipient,
-            notice: recipientError && (
-              <TransactionNotice id="cross-chain-send-recipient-error" message={recipientError} />
-            ),
+            notice: recipientError ? { message: recipientError } : null,
             network: {
               name: destinationName,
               icon: destination?.icon ?? tokenOut?.blockchain ?? destinationNameFallback,
@@ -128,7 +126,11 @@ export function CrossChainSendFormView({
             ariaLabel: `${sourceSymbol} amount`,
             value: amount,
             onChange: onAmountChange,
-            disabled: initializing || sourceAssetsLoading
+            disabled: initializing || sourceAssetsLoading,
+            invalid: hasInsufficientFunds,
+            notice: hasInsufficientFunds
+              ? { message: formatInsufficientBalance(tokenIn?.symbol), tone: 'warning' }
+              : null
           },
           asset: {
             assetId: tokenIn?.assetId,
@@ -147,6 +149,17 @@ export function CrossChainSendFormView({
             title: maxDisabled ? maxDisabledReason : 'Max'
           }
         }}
+        globalNotice={
+          catalogError
+            ? { message: 'Unable to load assets', onRetry: onRetryCatalog }
+            : !recipientError && !hasInsufficientFunds && !isQuoting && quoteError
+              ? {
+                  message: quoteNotice ?? quoteError,
+                  tone: quoteNotice ? 'muted' : onRetryQuote ? 'warning' : 'error',
+                  onRetry: onRetryQuote
+                }
+              : null
+        }
         footer={
           <SendFormActions
             onContinue={onReview}
@@ -157,13 +170,8 @@ export function CrossChainSendFormView({
       >
         <SendRouteInfoCard
           provider={
-            isQuoting ? (
-              <span role="status" className="inline-flex items-center gap-1.5 text-muted">
-                <Icon icon="lucide:loader-circle" className="size-3.5 animate-spin" aria-hidden />
-                Calculating quote…
-              </span>
-            ) : providerName ? (
-              <RouteProviderLabel router={providerName} />
+            !isQuoting && providerName ? (
+              <RouteProviderLabel router={providerName} routerName={routerName} />
             ) : (
               '—'
             )
@@ -190,17 +198,6 @@ export function CrossChainSendFormView({
               : undefined
           }
         />
-        {recipientError ? null : catalogError ? (
-          <TransactionNotice message="Unable to load assets" onRetry={onRetryCatalog} />
-        ) : hasInsufficientFunds ? (
-          <TransactionNotice message={formatInsufficientBalance(tokenIn?.symbol)} tone="warning" />
-        ) : !isQuoting && quoteError ? (
-          <TransactionNotice
-            message={quoteNotice ?? quoteError}
-            tone={quoteNotice ? 'muted' : onRetryQuote ? 'warning' : 'error'}
-            onRetry={onRetryQuote}
-          />
-        ) : null}
       </SendFormSlot>
       <ChainSelector
         open={networkPickerOpen}

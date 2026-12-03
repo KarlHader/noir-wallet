@@ -1,10 +1,6 @@
-import {
-  getCachedTokens,
-  parseSwapStatusResponse,
-  refreshSwapTokenCatalog,
-  evaluateIntentsStatusQuoteBinding,
-  type SwapStatus
-} from '@/core/services/intents-api'
+import { evaluateIntentsStatusQuoteBinding, type SwapStatus } from '@/core/services/intents-api'
+import { parseSwapStatusResponse } from '@/services/swap/one-click-swap-response'
+import { backgroundSwapTokenCatalog } from './swap-token-catalog'
 import { transactionRecorder } from './transaction-recorder'
 import { zcashTxMonitor } from './zcash-tx-monitor'
 import { formatChainName } from '@/lib/format'
@@ -55,9 +51,18 @@ export class TransactionMonitor {
       accountId: string
     }>
   ) => Promise<unknown>
+  private swapReceiptRefresher?: (
+    scope: AccountScope,
+    binding: QuoteBinding,
+    hash: string
+  ) => Promise<void>
 
   setConfidentialBalanceRefresher(refresh: typeof this.confidentialBalanceRefresher): void {
     this.confidentialBalanceRefresher = refresh
+  }
+
+  setSwapReceiptRefresher(refresh: typeof this.swapReceiptRefresher): void {
+    this.swapReceiptRefresher = refresh
   }
 
   async init() {
@@ -162,9 +167,9 @@ export class TransactionMonitor {
               ? nativeQuote
               : null
           const destinationToken = nativeSwap
-            ? getCachedTokens().find(
-                token => token.assetId === transaction.quoteBinding?.destinationAsset
-              )
+            ? backgroundSwapTokenCatalog
+                .getCachedTokens()
+                .find(token => token.assetId === transaction.quoteBinding?.destinationAsset)
             : undefined
           const restored = registerIntentsProgress(
             {
@@ -253,11 +258,6 @@ export class TransactionMonitor {
     await this.loadFromStorage()
     if (this.pendingTransactions.size === 0) return
     await this.runCheck()
-  }
-
-  async hasPendingTransactions(): Promise<boolean> {
-    await this.loadFromStorage()
-    return this.pendingTransactions.size > 0
   }
 
   async handleAlarm() {
@@ -497,6 +497,24 @@ export class TransactionMonitor {
       }
 
       await transactionRecorder.updateTransaction(accountKey, transactionId, updates)
+      const binding = tx.quoteBinding
+      const refreshReceipt = this.swapReceiptRefresher
+      if (
+        status.status === 'SUCCESS' &&
+        tx.type === 'swap' &&
+        binding &&
+        binding.provider !== 'rhea-cross-chain-dex' &&
+        binding.recipientType !== 'CONFIDENTIAL_INTENTS' &&
+        refreshReceipt
+      ) {
+        const scope = resolveAccountScope(pendingTx, useWalletStore.getState().wallets)
+        if (scope) {
+          const hashes = new Set(
+            status.swapDetails?.destinationChainTxHashes?.map(transaction => transaction.hash)
+          )
+          for (const hash of hashes) void refreshReceipt(scope, binding, hash).catch(() => {})
+        }
+      }
       if (
         tx.quoteBinding?.recipientType === 'CONFIDENTIAL_INTENTS' &&
         (status.status === 'SUCCESS' || status.status === 'REFUNDED' || status.status === 'FAILED')
@@ -583,16 +601,16 @@ export class TransactionMonitor {
     if (binding.recipientType === 'CONFIDENTIAL_INTENTS' && !actualAmount) return 'unknown'
     if (binding.minAmountOut && actualAmount) {
       const nativeQuote = await readNativeZecIntentsSwapMetadata(binding).catch(() => null)
-      let destinationToken = getCachedTokens().find(
-        token => token.assetId === binding.destinationAsset
-      )
+      let destinationToken = backgroundSwapTokenCatalog
+        .getCachedTokens()
+        .find(token => token.assetId === binding.destinationAsset)
       if (
         !nativeQuote &&
         !destinationToken &&
         binding.provider === 'near-intents' &&
         binding.quoteHandle
       ) {
-        destinationToken = (await refreshSwapTokenCatalog().catch(() => [])).find(
+        destinationToken = (await backgroundSwapTokenCatalog.refresh(true).catch(() => [])).find(
           token => token.assetId === binding.destinationAsset
         )
       }

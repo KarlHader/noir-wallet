@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { createHash } from 'node:crypto'
 import { expect } from '@playwright/test'
 
 import { adaptPreparedSigning } from '../../../../src/infrastructure/keyring/multichain/signing-adapter.ts'
@@ -55,6 +56,44 @@ const payload = {
 }
 
 test.describe('EVM signing adapter address binding', () => {
+  test('prepares the real review content from the exact personal signing bytes', async () => {
+    const readable = 'Wallet login\r\n\tReview test'
+    const samples = [
+      { text: readable, encoding: 'utf8', value: readable },
+      { text: '\uFEFFHello', encoding: 'hex', value: '0xefbbbf48656c6c6f' },
+      { text: 'Hello\u200B', encoding: 'hex', value: '0x48656c6c6fe2808b' }
+    ]
+    for (const { text, encoding, value } of samples) {
+      const message = new TextEncoder().encode(text)
+      const digest = createHash('sha256').update(message).digest('hex')
+      const { prepared } = await adaptPreparedSigning(
+        {
+          requestId: 1,
+          account,
+          summary: {
+            chainId: 'eip155:1',
+            from: account.address,
+            byteLength: message.byteLength,
+            utf8Preview: text,
+            previewTruncated: false
+          }
+        },
+        { kind: 'evm-personal-message', chainId: 'eip155:1', addressIndex: 0, message },
+        'signing-command:personal',
+        1_800_000_000_000
+      )
+      expect(prepared.summary).toMatchObject({
+        schema: 'evm.personal-message.v1',
+        review:
+          encoding === 'hex'
+            ? { level: 'caution', issues: [{ code: 'opaque-message' }] }
+            : { level: 'standard', issues: [] },
+        fields: { message: { encoding, value, byteLength: message.byteLength, sha256: digest } }
+      })
+      expect(prepared.payloadFingerprint).toEqual({ algorithm: 'sha256', digestHex: digest })
+    }
+  })
+
   test('accepts checksum normalization without weakening byte-equivalent address binding', async () => {
     const adapted = await adaptPreparedSigning(
       rawPrepared(),

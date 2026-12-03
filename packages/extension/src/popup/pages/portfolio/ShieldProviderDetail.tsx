@@ -2,19 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { Icon } from '@iconify/react'
 import type { ActivityItem } from '@/core/activity'
-import type { AssetPriceReadModel } from '@/core/prices'
 import { useWalletStore } from '@/store/wallet-store'
 import { useAccountDataStore } from '@/store/account-data-store'
 import Big from '@/lib/big'
 import { useSettingsStore } from '@/store/settings-store'
 import { useActiveAccountNetworks } from '@/popup/hooks/useActiveAccountNetworks'
-import { useHomePortfolio } from '@/popup/hooks/useHomePortfolio'
+import { useWalletAssets } from '@/popup/hooks/useWalletAssets'
 import { useShieldBalances } from '@/popup/hooks/useShieldBalances'
 import { resolveEffectiveActiveAccountIdentity } from '@/popup/lib/effective-active-account'
 import { useNavigate } from '@/popup/provider/Router'
 import { WalletActionIcon } from '@/popup/components/portfolio/WalletActionIcon'
 import { WalletActionButton } from '@/popup/components/portfolio/WalletActionButton'
-import { assetPriceClient } from '@/popup/services/asset-price-client'
 import { useSwapTokenCatalog } from '@/popup/hooks/useSwapTokenCatalog'
 import { resolveManagedIntentsCatalog } from '@/popup/services/intents-asset-manager-client'
 import {
@@ -24,7 +22,7 @@ import {
 import {
   getConfidentialWalletDetailAssetId,
   summarizeNearConfidentialHoldings
-} from '@/popup/services/near-confidential-holdings'
+} from '@/core/portfolio/near-confidential-holdings'
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
 import { buildShieldProviderGroups, type ShieldProvider } from '@/popup/services/asset-domains'
 import { NearConfidentialHoldingRow } from '@/popup/components/portfolio/NearConfidentialHoldingRow'
@@ -97,9 +95,11 @@ function ShieldProviderContent() {
       }
     : undefined
   const scopeKey = `${currentNetwork}:${account?.walletId ?? ''}:${account?.accountId ?? ''}`
-  const { model, status } = useHomePortfolio(account?.walletId ?? null, account?.accountId ?? null)
-  const [prices, setPrices] = useState<AssetPriceReadModel | null>(null)
-  const [pricesLoading, setPricesLoading] = useState(true)
+  const { model, status, prices } = useWalletAssets(
+    account?.walletId ?? null,
+    account?.accountId ?? null
+  )
+  const pricesLoading = prices === null
   const directoryTokens = useSwapTokenCatalog(provider === 'near-confidential')
   const [detailTab, setDetailTab] = useState<'assets' | 'activity'>('assets')
   const appliedAssetSelection = useRef<string | null>(null)
@@ -111,25 +111,6 @@ function ShieldProviderContent() {
   const hasZcashAccount =
     activeAccount?.networks.some(network => network.chain.family === 'zcash') ?? false
 
-  useEffect(() => {
-    let active = true
-    const load = async () => {
-      try {
-        const cached = await assetPriceClient.getPrices('read')
-        if (active && cached) setPrices(cached)
-      } catch {}
-      try {
-        const refreshed = await assetPriceClient.getPrices('refresh')
-        if (active && refreshed) setPrices(refreshed)
-      } catch {}
-      if (active) setPricesLoading(false)
-    }
-    void load()
-    return () => {
-      active = false
-    }
-  }, [])
-
   const near = useMemo(() => summarizeNearConfidentialHoldings(model, prices), [model, prices])
   const managedAssets = useMemo(
     () => resolveManagedIntentsCatalog(directoryTokens ?? []),
@@ -140,17 +121,16 @@ function ShieldProviderContent() {
   const {
     connecting,
     loading: loadingShieldBalances,
-    error: connectionError,
-    errorCode: connectionErrorCode,
+    needsHardwareAuthorization,
     refreshBalances: refreshShieldBalances
   } = useShieldBalances({
     hardware: activeAccount?.walletSource.kind === 'hardware',
     active: provider === 'near-confidential',
     enabled: canManageNear,
-    scopeKey,
     scope: account
       ? { network: currentNetwork, keyDomainId: account.walletId, accountId: account.accountId }
-      : null
+      : null,
+    retryInBackground: true
   })
   const zcashVaultEntry = resolveShieldZcashVaultEntry({
     network: currentNetwork,
@@ -189,11 +169,7 @@ function ShieldProviderContent() {
     appliedAssetSelection.current = selectionKey
     openAssetDetail(assetId, true)
   }, [model, near.entries, openAssetDetail, provider, requestedAssetId, scopeKey])
-  const nearBalanceEmpty =
-    provider === 'near-confidential' &&
-    near.status === 'ready' &&
-    near.entries.every(entry => Big(entry.asset.availableRaw).eq(0))
-  const showNearEmptyState = nearBalanceEmpty && !connecting && !connectionError
+  const hasNearHoldings = near.entries.some(entry => !Big(entry.asset.availableRaw).eq(0))
   const networks = model?.chains.filter(chain => chain.chain.family === 'zcash') ?? []
   const nearSupport = useMemo(
     () => nearConfidentialVaultSupport(directoryTokens),
@@ -374,48 +350,21 @@ function ShieldProviderContent() {
                     formatShieldProviderFiat(providerFiat, balancesHidden)
                   )}
                 </div>
-                <div className="mt-0.5 flex items-center justify-center gap-1.5 text-sm text-[var(--color-wallet-secondary)]">
-                  <span>
-                    {provider === 'near-confidential' ? 'Total balance' : 'Shield balance'}
-                  </span>
-                  {provider === 'near-confidential' && near.status === 'ready' && canManageNear && (
-                    <button
-                      type="button"
-                      title="Refresh Shield balance"
-                      aria-label="Refresh Shield balance"
-                      onClick={() => void refreshShieldBalances()}
-                      disabled={connecting}
-                      className="wallet-interactive rounded-md text-primary enabled:hover:bg-primary/10 enabled:active:bg-primary/15 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 disabled:opacity-50"
-                    >
-                      <Icon
-                        icon="lucide:refresh-cw"
-                        width={14}
-                        height={14}
-                        className={connecting ? 'animate-spin' : undefined}
-                      />
-                    </button>
-                  )}
+                <div className="mt-0.5 text-sm text-[var(--color-wallet-secondary)]">
+                  {provider === 'near-confidential' ? 'Total balance' : 'Shield balance'}
                 </div>
-                {provider === 'near-confidential' &&
-                  connectionError &&
-                  canManageNear &&
-                  !connecting && (
-                    <button
-                      type="button"
-                      onClick={() => void refreshShieldBalances()}
-                      disabled={connecting}
-                      className="wallet-interactive mt-2 rounded-md text-sm font-medium text-primary enabled:hover:bg-primary/10 enabled:active:bg-primary/15 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 disabled:opacity-50"
-                    >
-                      {connectionErrorCode === 'authorization_required' ? 'Connect' : 'Retry'}
-                    </button>
-                  )}
-                {connectionError && (
-                  <p role="alert" className="px-4 pt-2 text-xs text-warning">
-                    {connectionError}
-                  </p>
+                {needsHardwareAuthorization && (
+                  <button
+                    type="button"
+                    onClick={() => void refreshShieldBalances(true)}
+                    disabled={connecting}
+                    className="wallet-interactive mt-2 rounded-md text-sm font-medium text-primary enabled:hover:bg-primary/10 enabled:active:bg-primary/15 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 disabled:opacity-50"
+                  >
+                    Connect
+                  </button>
                 )}
               </div>
-              {provider === 'near-confidential' && near.entries.length > 0 && !nearBalanceEmpty ? (
+              {provider === 'near-confidential' && hasNearHoldings ? (
                 <div className="py-1">
                   {near.entries.map(entry => {
                     const matchedAsset = managedAssets.find(
@@ -456,16 +405,11 @@ function ShieldProviderContent() {
                     />
                   ))}
                 </div>
-              ) : nearBalanceEmpty ||
-                providerLoading ||
-                (provider === 'zcash-shield' && group?.fiat === '0') ? null : (
-                <p className="px-4 py-5 text-center text-sm text-muted">Balance unavailable</p>
-              )}
-              {showNearEmptyState && (
+              ) : !providerLoading && !needsHardwareAuthorization ? (
                 <p className="px-4 pb-6 pt-7 text-center text-sm text-muted">
                   No shielded assets yet.
                 </p>
-              )}
+              ) : null}
               {provider === 'zcash-shield' &&
                 !hasZcashAccount &&
                 zcashVaultEntry.canEnableZcash &&

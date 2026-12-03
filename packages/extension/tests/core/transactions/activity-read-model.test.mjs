@@ -698,9 +698,7 @@ test.describe('Activity read model', () => {
     expect(publicActivity([send, pending])).toEqual([pending])
     expect(publicActivity([send, receive])).toEqual([receive])
     expect(publicActivity([send, receive, separate])).toEqual([receive, separate])
-    expect(publicActivity([send])).toMatchObject([
-      { kind: 'receive', snapshot: { primaryAmount: { amountRaw: '95' } } }
-    ])
+    expect(publicActivity([send])).toEqual([])
     expect(filterActivityItems({ ...selection, items: [send, receive], domain: 'shield' })).toEqual(
       [send]
     )

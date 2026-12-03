@@ -26,6 +26,7 @@ import { isDiagnosticContextId } from './diagnostic-log'
 import type { ZcashTransactionContext } from '@/core/worker/types'
 import { parseSelectedNetworkFamilies } from '@/core/wallet/account-network-selection'
 import { parseEvmFeeSelection } from '@/infrastructure/chains/evm/evm-fee-tier'
+import { isBalanceChannel } from '@/store/balance/updates'
 
 export interface RuntimeMessageSenderLike {
   readonly id?: string
@@ -51,6 +52,7 @@ export const ZCASH_DAPP_RUNTIME_METHODS = Object.freeze([
   'zcash_getAddresses',
   'zcash_sendTransaction',
   'zcash_signMessage',
+  'zcash_exportViewingKey',
   'zcash_shieldFunds',
   'zcash_switchNetwork',
   'zcash_checkLendingMcaAccount',
@@ -196,10 +198,6 @@ const isWalletBackupVerification: RuntimeFieldValidator = value => {
 }
 const isEvmAddress: RuntimeFieldValidator = value =>
   typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value)
-const isEvmChainId: RuntimeFieldValidator = value =>
-  typeof value === 'string' && /^eip155:(0|[1-9][0-9]{0,19})$/.test(value)
-const isScopedAccountId: RuntimeFieldValidator = value =>
-  typeof value === 'string' && value.length > 0 && value.length <= 256
 const isNativeZecIntentsQuoteId: RuntimeFieldValidator = value =>
   typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
 const isNativeZecIntentsSwapRequest: RuntimeFieldValidator = value => {
@@ -425,7 +423,16 @@ const isDiagnosticLogDraft: RuntimeFieldValidator = value =>
   (value.sequence as number) >= 0
 
 const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = Object.freeze({
-  PORTFOLIO_UPDATED: { required: { walletId: isShortString, accountId: isShortString } },
+  PORTFOLIO_UPDATED: {
+    required: {
+      walletId: isShortString,
+      accountId: isShortString,
+      network: isNetworkMode,
+      channel: isBalanceChannel,
+      epoch: value => isFiniteNumber(value) && Number(value) >= 0,
+      revision: isPositiveSafeInteger
+    }
+  },
   SYNC_PROGRESS: {
     optional: {
       network: isNetworkMode,
@@ -564,6 +571,13 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
     },
     optional: { bitcoinAddressType: isBitcoinAddressType }
   },
+  EXPORT_ZCASH_VIEWING_KEY: {
+    required: {
+      walletId: isShortString,
+      accountId: isShortString,
+      password: isLegacyPasswordString
+    }
+  },
   RESYNC_ZCASH_WALLET: {
     required: {
       walletId: isShortString,
@@ -660,9 +674,13 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
   },
   GET_BITCOIN_ACTIVITY: { optional: { action: isPortfolioAction } },
   GET_BITCOIN_WALLET_IDENTITY: {},
-  GET_ASSET_PRICES: {
-    required: { action: isPortfolioAction },
-    optional: { assetId: isShortString }
+  REFRESH_ASSET_PRICES: {
+    required: { network: value => value === 'mainnet' || value === 'testnet' },
+    optional: {
+      assetId: isShortString,
+      swapTokenDecimals: value =>
+        typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 255
+    }
   },
   GET_TOKEN_CONTRACT_ICON: {
     required: {
@@ -674,7 +692,8 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
     required: {
       direction: isRheaSwapDirection,
       tokenListChainIds: isRheaSwapTokenListChainIdArray
-    }
+    },
+    optional: { refresh: isBoolean }
   },
   QUOTE_RHEA_SWAP: {
     required: { request: isRheaSwapQuoteRequest },
@@ -749,10 +768,6 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
   GET_CONFIDENTIAL_FUNDING: { required: { planId: isShortString } },
   CHECK_CONFIDENTIAL_FUNDING_SUBMISSION: { required: { planId: isShortString } },
   CANCEL_CONFIDENTIAL_FUNDING: { required: { planId: isShortString } },
-  REFRESH_CONFIDENTIAL_BALANCES: {
-    required: { scope: isRecord, authorize: isBoolean },
-    optional: { notifyPortfolio: isBoolean }
-  },
   GET_ASSET_MARKET_HISTORY: {
     required: {
       assetId: isShortString,
@@ -799,6 +814,8 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
   GET_PORTFOLIO: {
     required: { action: isPortfolioAction },
     optional: {
+      channel: value => value === 'confidential',
+      authorize: isBoolean,
       forceDiscovery: isBoolean,
       waitForTokenDiscovery: isBoolean,
       refreshConfidential: isBoolean,
@@ -825,15 +842,6 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
       expectedOwner: isEvmAddress
     },
     optional: { executionMode: value => value === 'main' || value === 'private' }
-  },
-  GET_EVM_TOKEN_BALANCE: {
-    required: {
-      chainId: isEvmChainId,
-      token: isEvmAddress,
-      walletId: isScopedAccountId,
-      accountId: isScopedAccountId,
-      executionMode: value => value === 'main' || value === 'private'
-    }
   },
   PREPARE_EVM_TRANSFER: {
     required: { intent: isRecord },
@@ -1137,6 +1145,7 @@ const TRUSTED_RUNTIME_CONTEXTS: Readonly<Record<string, readonly OwnExtensionSen
     PREVIEW_PRIVATE_KEY_WALLET: ['extension-page'],
     IMPORT_PRIVATE_KEY_WALLET: ['extension-page'],
     EXPORT_PRIVATE_KEY: ['extension-page'],
+    EXPORT_ZCASH_VIEWING_KEY: ['extension-page'],
     RESYNC_ZCASH_WALLET: ['extension-page'],
     GET_ZCASH_SEED_PHRASE: ['extension-page'],
     GET_ZCASH_BLOCK_BY_TIME: ['extension-page'],
@@ -1177,7 +1186,7 @@ const TRUSTED_RUNTIME_CONTEXTS: Readonly<Record<string, readonly OwnExtensionSen
     GET_ACTIVITY: ['extension-page'],
     GET_BITCOIN_ACTIVITY: ['extension-page'],
     GET_BITCOIN_WALLET_IDENTITY: ['extension-page'],
-    GET_ASSET_PRICES: ['extension-page'],
+    REFRESH_ASSET_PRICES: ['extension-page'],
     GET_TOKEN_CONTRACT_ICON: ['extension-page'],
     GET_RHEA_SWAP_TOKENS: ['extension-page'],
     QUOTE_RHEA_SWAP: ['extension-page'],
@@ -1213,7 +1222,6 @@ const TRUSTED_RUNTIME_CONTEXTS: Readonly<Record<string, readonly OwnExtensionSen
     GET_CONFIDENTIAL_FUNDING: ['extension-page'],
     CHECK_CONFIDENTIAL_FUNDING_SUBMISSION: ['extension-page'],
     CANCEL_CONFIDENTIAL_FUNDING: ['extension-page'],
-    REFRESH_CONFIDENTIAL_BALANCES: ['extension-page'],
     GET_ASSET_MARKET_HISTORY: ['extension-page'],
     GET_ADDITIONAL_RECEIVE_TARGETS: ['extension-page'],
     GET_ACCOUNT_NETWORKS: ['extension-page'],
@@ -1237,7 +1245,6 @@ const TRUSTED_RUNTIME_CONTEXTS: Readonly<Record<string, readonly OwnExtensionSen
     GET_EVM_PORTFOLIO: ['extension-page'],
     GET_EVM_CONFIRMATION_ESTIMATE: ['extension-page'],
     GET_EVM_TOKEN_ALLOWANCE: ['extension-page'],
-    GET_EVM_TOKEN_BALANCE: ['extension-page'],
     PREPARE_EVM_TRANSFER: ['extension-page'],
     ESTIMATE_EVM_TRANSFER_FEE: ['extension-page'],
     ESTIMATE_EVM_CONTRACT_CALL_FEE: ['extension-page'],
@@ -1632,6 +1639,13 @@ export function parseDAppRuntimeRequestMessage(value: unknown): DAppRuntimeReque
       (paramsAreArray && (value.request.params as unknown[]).length > 16))
   ) {
     throw new Error('Invalid dApp runtime params')
+  }
+  if (
+    value.request.method === 'zcash_exportViewingKey' &&
+    value.request.params !== undefined &&
+    (!Array.isArray(value.request.params) || value.request.params.length !== 0)
+  ) {
+    throw new Error('Zcash viewing key export does not accept parameters')
   }
 
   const params =

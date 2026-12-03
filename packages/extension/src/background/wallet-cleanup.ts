@@ -19,10 +19,8 @@ import {
 } from '@/infrastructure/keyring/migration'
 import {
   deleteStorageV2Persistence,
-  deleteIndexedDbPortfolioCache,
   deleteIndexedDbTransactionPersistence,
   IndexedDbCredentialRepository,
-  IndexedDbPortfolioCacheRepository,
   IndexedDbStorageV2Repository,
   IndexedDbTransactionRepository
 } from '@/infrastructure/persistence/repositories'
@@ -74,12 +72,8 @@ import {
   getLegacyEvmAssetVisibilityStorageKey,
   getTokenVisibilityStorageKey
 } from '@/infrastructure/portfolio/chrome-token-visibility'
-import {
-  DEFI_LLAMA_MARKET_CACHE_STORAGE_KEY,
-  USER_ASSET_DEX_POOL_CACHE_STORAGE_KEY,
-  USER_ASSET_MARKET_CACHE_STORAGE_KEY,
-  USER_ASSET_ONE_CLICK_PRICE_CACHE_STORAGE_KEY
-} from '@/infrastructure/prices'
+import { AssetPriceStore } from '@/store/price/background'
+import { BalanceStore } from '@/store/balance/background'
 import { SWAP_TOKEN_CATALOG_CACHE_STORAGE_KEY } from '@/infrastructure/persistence/swap-token-catalog-storage'
 import { ActivityHistoryCache } from './activity-history-cache'
 import { dappExecutionModeCoordinator } from './dapp-execution-mode'
@@ -123,7 +117,6 @@ export class WalletCleanupCoordinator {
   private readonly bitcoinChangeReservations = new IndexedDbBitcoinChangeReservationRepository()
   private readonly bitcoinInputReservations = new IndexedDbBitcoinInputReservationRepository()
   private readonly transactionRepository = new IndexedDbTransactionRepository()
-  private readonly portfolioCache = new IndexedDbPortfolioCacheRepository()
   private readonly activityHistoryCache = new ActivityHistoryCache('mainnet')
 
   constructor(
@@ -757,7 +750,7 @@ export class WalletCleanupCoordinator {
         await Promise.all([
           deleteIndexedDbTransactionPersistence(),
           ...wallets.map(wallet => removeOneClickStatusTokens(wallet.id)),
-          deleteIndexedDbPortfolioCache(),
+          BalanceStore.clearCache(),
           deleteIndexedDbBitcoinDiscovery(),
           deleteIndexedDbBitcoinChangeReservations(),
           deleteIndexedDbBitcoinInputReservations(),
@@ -775,6 +768,7 @@ export class WalletCleanupCoordinator {
           clearAllSwapApprovalContinuations(),
           new ChromeConfidentialFundingStore().clearAllWalletData(),
           new ChromeEvmDAppPrivateTransferStore().clearAll(),
+          AssetPriceStore.clearUserAssetCaches(),
           chrome.storage.local.remove([
             getUserEvmAssetCatalogStorageKey('mainnet'),
             getUserEvmAssetCatalogStorageKey('testnet'),
@@ -784,11 +778,6 @@ export class WalletCleanupCoordinator {
             getTokenVisibilityStorageKey('testnet'),
             getLegacyEvmAssetVisibilityStorageKey('mainnet'),
             getLegacyEvmAssetVisibilityStorageKey('testnet'),
-            USER_ASSET_DEX_POOL_CACHE_STORAGE_KEY,
-            USER_ASSET_MARKET_CACHE_STORAGE_KEY,
-            USER_ASSET_ONE_CLICK_PRICE_CACHE_STORAGE_KEY,
-            DEFI_LLAMA_MARKET_CACHE_STORAGE_KEY,
-            'coin_gecko_market_change_cache_v1',
             LEGACY_LENDING_MARKET_CACHE_STORAGE_KEY,
             SWAP_TOKEN_CATALOG_CACHE_STORAGE_KEY
           ])
@@ -815,7 +804,7 @@ export class WalletCleanupCoordinator {
       this.bitcoinInputReservations.deleteByAccountScope(scope),
       deleteHistoryCacheByAccountScope(scope),
       this.transactionRepository.deleteByAccountScope(scope),
-      this.portfolioCache.deleteByAccountScope(scope),
+      BalanceStore.clearAccountCache(scope),
       confidentialFundingStore.deleteExternalDepositsByAccountScope(walletId, accountId),
       confidentialFundingStore.deleteBalancesByAccountScope(walletId, accountId),
       confidentialFundingStore.deleteSessionsByAccountScope(walletId, accountId),

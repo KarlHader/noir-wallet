@@ -1,5 +1,7 @@
 import type { SyncReason } from '@/types'
 
+export const HOME_ZCASH_SYNC_RETRY_DELAY_MS = 1_500
+
 type HomeZcashSyncIssue = {
   readonly label: string
   readonly description?: string

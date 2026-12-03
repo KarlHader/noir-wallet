@@ -9,14 +9,21 @@ interface RankedToken {
   readonly fiatValue: ReturnType<typeof parseTokenBalanceDecimal>
 }
 
+interface TokenBalanceOrderOptions {
+  readonly balances?: ReadonlyMap<string, string>
+  readonly priceForToken?: (token: SwapToken) => string | undefined
+  readonly previousOrder?: ReadonlyMap<string, number>
+  readonly defaultOrder?: ReadonlyMap<string, number>
+}
+
 function rankToken(
   token: SwapToken,
   index: number,
-  balances: ReadonlyMap<string, string> | undefined
+  { balances, priceForToken }: TokenBalanceOrderOptions
 ): RankedToken {
   const hasBalance = balances?.has(token.assetId) ?? false
   const amount = hasBalance ? parseTokenBalanceDecimal(balances?.get(token.assetId)) : null
-  const price = amount?.gt(0) ? parseTokenBalanceDecimal(token.price) : null
+  const price = amount?.gt(0) ? parseTokenBalanceDecimal(priceForToken?.(token)) : null
   const fiatValue = price?.gt(0) ? (amount?.times(price) ?? null) : null
   const tier = fiatValue?.gt(0) ? 0 : amount?.gt(0) ? 1 : hasBalance ? 2 : 3
   return Object.freeze({ token, index, tier, amount, fiatValue })
@@ -25,15 +32,14 @@ function rankToken(
 /** Keeps held assets ahead of unowned assets and preserves prior order within balance tiers. */
 export function sortTokensByBalanceValue(
   tokens: readonly SwapToken[],
-  balances?: ReadonlyMap<string, string>,
-  previousOrder?: ReadonlyMap<string, number>,
-  defaultOrder?: ReadonlyMap<string, number>
+  options: TokenBalanceOrderOptions = {}
 ): readonly SwapToken[] {
+  const { balances, previousOrder, defaultOrder } = options
   if (!balances && !previousOrder && !defaultOrder) return tokens
 
   return Object.freeze(
     tokens
-      .map((token, index) => rankToken(token, index, balances))
+      .map((token, index) => rankToken(token, index, options))
       .sort((left, right) => {
         if (left.tier !== right.tier) return left.tier - right.tier
         if (previousOrder) {

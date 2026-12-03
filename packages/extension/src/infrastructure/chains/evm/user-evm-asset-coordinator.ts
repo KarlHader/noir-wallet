@@ -9,7 +9,6 @@ import {
   type UserEvmAssetCandidate,
   type UserEvmAssetRecord
 } from '@/core/chains/user-assets'
-import type { UserAssetDexPoolCacheRepository } from '@/infrastructure/prices'
 import { readErc20Metadata } from './evm-erc20-metadata-reader'
 import type { EvmContractRpc } from './evm-rpc-client'
 import type { UserEvmAssetCatalogRepository } from './chrome-user-evm-asset-catalog'
@@ -22,7 +21,7 @@ export interface UserEvmAssetCoordinatorOptions {
   readonly bundledAssets: AssetRegistry
   readonly repository: UserEvmAssetCatalogRepository
   readonly resolveRpc: (chainId: string) => EvmContractRpc
-  readonly poolCache?: UserAssetDexPoolCacheRepository
+  readonly clearPoolMapping?: (assetId: string) => Promise<void>
   readonly resolveIconUrl?: (assetId: string) => Promise<string | undefined>
   readonly now?: () => number
 }
@@ -80,9 +79,9 @@ export class UserEvmAssetCoordinator {
   }
 
   async backfillIcons(
+    records: readonly UserEvmAssetRecord[],
     iconUrls: ReadonlyMap<string, string>
   ): Promise<readonly UserEvmAssetRecord[]> {
-    const records = await this.list()
     const updated = await Promise.all(
       records.map(async record => {
         if (record.metadata.iconUrl) return record
@@ -234,7 +233,7 @@ export class UserEvmAssetCoordinator {
     })
     if (parsed.assetId !== assetId) throw new Error('Invalid user EVM Token AssetId')
     const removed = await this.options.repository.remove(assetId)
-    if (removed) await this.options.poolCache?.delete(assetId).catch(() => {})
+    if (removed) await this.options.clearPoolMapping?.(assetId).catch(() => {})
     return removed
   }
 }

@@ -1,5 +1,5 @@
 import { ZEC_ZCASH_ASSET } from '@/config/intents'
-import { parseZcashAddress } from '@/core/address-book/address-book'
+import { normalizeZcashTransparentRecipient } from '@/core/zcash/address'
 import { formatInsufficientBalance } from '@/lib/format'
 import { EvmWalletClientError } from './evm-wallet-client'
 
@@ -120,19 +120,15 @@ export function buildPrivateEvmTransferPath(input: {
   return `/swap?${query.toString()}`
 }
 
-export function isPublicPrivateSendRecipient(assetId: string, recipient: string): boolean {
+function normalizePublicPrivateSendRecipient(assetId: string, recipient: string): string | null {
   if (assetId === ZEC_ZCASH_ASSET) {
-    try {
-      return parseZcashAddress(recipient, 'mainnet').scheme.startsWith('zcash-transparent-')
-    } catch {
-      return false
-    }
+    return normalizeZcashTransparentRecipient(recipient, 'mainnet')
   }
-  return (
-    /^eip155:[1-9][0-9]*\//.test(assetId) &&
+  return /^eip155:[1-9][0-9]*\//.test(assetId) &&
     /^0x[0-9a-fA-F]{40}$/.test(recipient) &&
     !/^0x0{40}$/i.test(recipient)
-  )
+    ? recipient
+    : null
 }
 
 export function buildPublicPrivateEvmSendPath(input: {
@@ -145,8 +141,9 @@ export function buildPublicPrivateEvmSendPath(input: {
   readonly network: 'mainnet' | 'testnet'
 }): string {
   assertRoutableAssetId(input.assetId)
+  const recipient = normalizePublicPrivateSendRecipient(input.assetId, input.recipient)
   if (
-    !isPublicPrivateSendRecipient(input.assetId, input.recipient) ||
+    !recipient ||
     !isPositiveRouteAmount(input.amount) ||
     !input.walletId ||
     !input.accountId ||
@@ -165,7 +162,7 @@ export function buildPublicPrivateEvmSendPath(input: {
     sourceAccountId: input.accountId,
     sourceNetwork: input.network,
     source: input.assetId,
-    recipient: input.recipient,
+    recipient,
     amount: input.amount,
     review: '1'
   })
@@ -202,7 +199,10 @@ function parseScopedPublicPrivacyDraft(
     'amount'
   ]
   if (required.some(key => searchParams.getAll(key).length !== 1)) return null
-  const recipient = searchParams.get('recipient') ?? ''
+  const recipient = normalizePublicPrivateSendRecipient(
+    scope.assetId,
+    searchParams.get('recipient') ?? ''
+  )
   const amount = searchParams.get('amount') ?? ''
   if (
     searchParams.get('sourceWalletId') !== scope.walletId ||
@@ -211,7 +211,7 @@ function parseScopedPublicPrivacyDraft(
     searchParams.get(assetKey) !== scope.assetId ||
     searchParams.get('sourceMode') !== 'main' ||
     searchParams.get(privacyKey) !== '1' ||
-    !isPublicPrivateSendRecipient(scope.assetId, recipient) ||
+    !recipient ||
     (scope.assetId === ZEC_ZCASH_ASSET &&
       privacyKey === 'publicPrivacySend' &&
       (searchParams.getAll('fundingSource').length !== 1 ||

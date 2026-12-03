@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '@iconify/react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
+import type { DAppExecutionModeScope } from '@/core/dapp/dapp-execution-mode'
+import { useIncognitoSetupStore } from '@/store/incognito-setup-store'
 import { useWalletStore } from '@/store/wallet-store'
 import { getAccountDisplayName, formatSortAddress } from '@/lib/format'
 import { isWalletLockedError } from '@/lib/errors'
@@ -293,7 +295,7 @@ function AccountAddressPopover({
               <div className="col-start-3 col-span-2 row-start-1 justify-self-end @max-[240px]:col-start-2 @max-[240px]:row-start-2">
                 {incognitoSetup.status === 'available' && (
                   <IncognitoSetupButton
-                    complete={incognitoSetup.complete}
+                    complete={onRequestSetup ? undefined : incognitoSetup.complete}
                     onRequestSetup={onRequestSetup}
                     className="px-2 text-xs"
                   />
@@ -421,11 +423,7 @@ export function AccountSwitcher({
   useLayoutEffect(() => setPrivateCopy(null), [currentWalletId, currentAccountId, currentNetwork])
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [addressesOpen, setAddressesOpen] = useState(false)
-  const [setupAccount, setSetupAccount] = useState<{
-    network: typeof currentNetwork
-    walletId: string
-    accountId: string
-  } | null>(null)
+  const [setupScope, setSetupScope] = useState<DAppExecutionModeScope | null>(null)
   const addressTrigger = useRef<HTMLButtonElement>(null)
   const catalogAccounts = useMemo(
     () =>
@@ -439,22 +437,13 @@ export function AccountSwitcher({
   const addressesStatus = accountCatalog ? 'ready' : accountCatalogError ? 'error' : 'loading'
   const selectedWalletId = accountIdentity?.walletId ?? null
   const selectedAccountId = accountIdentity?.accountId ?? null
-  const activeSetup =
-    setupAccount?.network === currentNetwork &&
-    setupAccount.walletId === selectedWalletId &&
-    setupAccount.accountId === selectedAccountId
-      ? setupAccount
+  const activeSetupScope =
+    setupScope?.network === currentNetwork &&
+    setupScope.keyDomainId === selectedWalletId &&
+    setupScope.accountId === selectedAccountId
+      ? setupScope
       : null
-  const incognitoSetup = useIncognitoSetup(
-    currentNetwork,
-    activeSetup?.walletId ?? null,
-    activeSetup?.accountId ?? null,
-    Boolean(activeSetup)
-  )
-  useLayoutEffect(
-    () => setSetupAccount(null),
-    [currentNetwork, selectedWalletId, selectedAccountId]
-  )
+  useLayoutEffect(() => setSetupScope(null), [currentNetwork, selectedWalletId, selectedAccountId])
   const [switching, setSwitching] = useState<string | null>(null)
   const [preview, setPreview] = useState<SwitcherAccount | null>(null)
   const [previewTop, setPreviewTop] = useState(72)
@@ -650,10 +639,10 @@ export function AccountSwitcher({
   return (
     <div className={cn('flex min-w-0 items-center gap-[7px]', className)}>
       <CopyToast show={showToast} error={copyFailed} message="Address copied" />
-      {activeSetup && (
+      {activeSetupScope && (
         <IncognitoSetupDialog
-          complete={incognitoSetup.complete}
-          onClose={() => setSetupAccount(null)}
+          complete={() => useIncognitoSetupStore.getState().complete(activeSetupScope)}
+          onClose={() => setSetupScope(null)}
           returnFocus={() => addressTrigger.current?.focus()}
         />
       )}
@@ -933,9 +922,9 @@ export function AccountSwitcher({
                 addressesOpenedByHover.current = false
                 cancelAddressesClose()
                 setAddressesOpen(false)
-                setSetupAccount({
+                setSetupScope({
                   network: currentNetwork,
-                  walletId: activeAccount.walletId,
+                  keyDomainId: activeAccount.walletId,
                   accountId: activeAccount.accountId
                 })
               }}

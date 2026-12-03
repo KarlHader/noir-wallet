@@ -213,7 +213,7 @@ function preserveRetainedNames(
   }
 }
 
-function preserveAccountNetworkSelections(
+function preserveAccountNetworkMetadata(
   incoming: WalletSnapshot,
   current: WalletSnapshot | null
 ): WalletSnapshot {
@@ -237,7 +237,11 @@ function preserveAccountNetworkSelections(
           ...wallet,
           accounts: wallet.accounts.map(account => {
             const prior = priorAccounts.get(account.id)
-            if (!prior?.networkSelections && !prior?.networkChainSelections) return account
+            const requiresExplicitIncognitoSetup = prior?.requiresExplicitIncognitoSetup === true
+            const merged = requiresExplicitIncognitoSetup
+              ? { ...account, requiresExplicitIncognitoSetup: true as const }
+              : account
+            if (!prior?.networkSelections && !prior?.networkChainSelections) return merged
             const activeNetwork = incoming.state.currentNetwork
             const networkBirthdayHeights = { ...account.networkBirthdayHeights }
             for (const network of ['mainnet', 'testnet'] as const) {
@@ -254,7 +258,7 @@ function preserveAccountNetworkSelections(
               }
             }
             return {
-              ...account,
+              ...merged,
               networkZcashHistoryConfigured: {
                 ...account.networkZcashHistoryConfigured,
                 ...prior.networkZcashHistoryConfigured
@@ -424,7 +428,7 @@ export function writeWalletMetadata(value: unknown): Promise<void> {
     const current = parseSnapshot(saved[WALLET_STATE_KEY])
     await chrome.storage.local.set({
       [WALLET_STATE_KEY]: filterDeleted(
-        preserveAccountNetworkSelections(
+        preserveAccountNetworkMetadata(
           preserveRetainedNames(preserveBackupVerification(snapshot, current), current),
           current
         ),

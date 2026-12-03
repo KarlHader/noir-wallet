@@ -7,11 +7,7 @@ import {
 import type { TransactionGraph } from '@/core/transactions/domain'
 import type { Transaction } from '@/types'
 import type { StorageV2ReadRepository, TransactionRepository } from '@/ports/repositories'
-import { normalizeTxHash } from '@/lib/tx-history-dedup'
-import {
-  mapZcashSelfTransferReceipt,
-  mapZcashV1TransactionToActivityItem
-} from './zcash-v1-activity-source'
+import { projectZcashV1Activity } from './zcash-v1-activity-source'
 
 type ActivityStorageRepository = Pick<StorageV2ReadRepository, 'getActivePointer' | 'getSnapshot'>
 
@@ -93,56 +89,25 @@ export class ActivityCoordinator {
     const localGraphs = this.options.filterLocalGraphs
       ? await this.options.filterLocalGraphs(scope, storedLocalGraphs, privateExecutionAddresses)
       : storedLocalGraphs
-    const destinationReceipts = new Map<string, Transaction[]>()
-    for (const transaction of zcashTransactions) {
-      if (transaction.type !== 'receive') continue
-      const hash = normalizeTxHash(transaction.txHash)
-      if (!hash) continue
-      destinationReceipts.set(hash, [...(destinationReceipts.get(hash) ?? []), transaction])
-    }
+    const zcashActivity = projectZcashV1Activity(zcashTransactions, scope)
     const hasMore = options.protocolProvider
       ? confidentialPageCount < 10 && localGraphs.length > confidentialLimit
       : await this.options
           .loadSupplementalHasMore?.(scope, accountMode, options.chainIds)
           .catch(() => false)
-    return buildActivityReadModel({
+    const model = buildActivityReadModel({
       scope,
       localGraphs: options.protocolProvider ? localGraphs.slice(0, confidentialLimit) : localGraphs,
-      supplementalItems: Object.freeze([
-        ...zcashTransactions.flatMap(transaction => {
-          const matchingReceipts = destinationReceipts
-            .get(normalizeTxHash(transaction.destinationTxHash))
-            ?.filter(
-              receipt =>
-                receipt.network === transaction.network &&
-                receipt.fromType === 'transparent' &&
-                receipt.to === transaction.quoteBinding?.recipient &&
-                (receipt.confirmations ?? 0) > 0
-            )
-          const item = mapZcashV1TransactionToActivityItem(
-            transaction,
-            scope,
-            matchingReceipts?.length === 1 ? matchingReceipts[0] : undefined
-          )
-          const receipt = mapZcashSelfTransferReceipt(transaction, item)
-          if (!receipt) return [item]
-          const destinationPool = transaction.type === 'unshield' ? 'transparent' : 'shielded'
-          const observedReceipt = destinationReceipts
-            .get(normalizeTxHash(transaction.txHash))
-            ?.some(
-              observation =>
-                observation.network === transaction.network &&
-                observation.fromType === destinationPool &&
-                observation.amount === (transaction.settledSelfTransferAmount ?? transaction.amount)
-            )
-          return observedReceipt ? [item] : [item, receipt]
-        }),
-        ...supplementalItems
-      ]),
+      supplementalItems: [...zcashActivity.items, ...supplementalItems],
       privateExecutionAddresses,
       limit: options.protocolProvider ? confidentialLimit : 2_000,
       hasMore
     })
+    if (zcashActivity.skippedRecordCount > 0) {
+      console.warn('[Activity] Skipped invalid Zcash records', zcashActivity.skippedRecordCount)
+      if (model.items.length === 0) throw new Error('No readable Activity records')
+    }
+    return model
   }
 
   private async loadSupplementalItems(

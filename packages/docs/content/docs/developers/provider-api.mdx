@@ -24,6 +24,9 @@ if (!wallet) throw new Error('Noir Wallet is not installed')
   <Card title="Identity" href="#identity-methods" icon="ShieldCheck">
     Read public identities and request message signatures.
   </Card>
+  <Card title="Viewing key" href="#export-viewing-key" icon="LockKeyhole">
+    Request read-only access to Zcash account activity.
+  </Card>
   <Card title="Lifecycle" href="#connection-lifecycle" icon="ArrowLeftRight">
     Handle account changes, disconnects, and errors.
   </Card>
@@ -162,7 +165,7 @@ Calculates send-max without opening approval. The connected wallet must be unloc
 - `to: string` — destination on the installed network.
 - `memo?: string` — shielded recipients only; at most 512 UTF-8 bytes.
 - `feeTier?: "standard" | "fast"` — defaults to `"standard"`.
-- `fundingSource?: "shielded" | "transparent"` — defaults to `"shielded"`.
+- `fundingSource?: "shielded" | "transparent"` — defaults to `"shielded"` for most recipients. TEX addresses require `"transparent"` and default to it.
 
 ```ts
 const estimate = await wallet.zcash.getMaxTransfer({
@@ -194,7 +197,7 @@ sendTransaction(params: SendTransactionParams): Promise<string>
 - `to: string` — required destination on the installed network.
 - `amount: string` — positive decimal ZEC with at most 8 decimal places.
 - `memo?: string` — shielded recipients only; at most 512 UTF-8 bytes.
-- `fundingSource?: "shielded" | "transparent"` — defaults to `"shielded"`.
+- `fundingSource?: "shielded" | "transparent"` — defaults to `"shielded"` for most recipients. TEX addresses require `"transparent"` and default to it.
 
 <include cwd lang="ts" meta='title="send-transaction.ts"'>
   ./examples/send-transaction.ts
@@ -289,6 +292,24 @@ It returns `null` while the wallet is locked or when there is no authorized acco
   supported transactions, not arbitrary messages.
 </Callout>
 
+## Export viewing key
+
+```ts
+exportViewingKey(): Promise<string>
+```
+
+Call `wallet.zcash.exportViewingKey()` after a deliberate user action. The request takes no
+parameters. The site needs permission for its bound Zcash account, and the wallet must be unlocked.
+The wallet asks the user to approve each export and returns the raw
+Unified Full Viewing Key (UFVK) string on approval. Supported Keystone and Ledger accounts can
+export a retained UFVK. Older extensions may reject the method as unsupported.
+
+<Callout type="warn">
+  A UFVK grants read-only access and can reveal past and future shielded activity for the account. A
+  site that receives the key keeps that access even after disconnection. Keep the key out of logs
+  and analytics.
+</Callout>
+
 ## Connection lifecycle
 
 <Accordions type="single">
@@ -362,6 +383,7 @@ The typed SDK is recommended. These are the raw method names used internally:
 | `getAddresses()`           | `zcash_getAddresses`           |
 | `getBalance()`             | `zcash_getBalance`             |
 | `getMaxTransfer()`         | `zcash_getMaxTransfer`         |
+| `exportViewingKey()`       | `zcash_exportViewingKey`       |
 | `sendTransaction()`        | `zcash_sendTransaction`        |
 | `shieldFunds()`            | `zcash_shieldFunds`            |
 | `getPublicKey()`           | `zcash_getPublicKey`           |

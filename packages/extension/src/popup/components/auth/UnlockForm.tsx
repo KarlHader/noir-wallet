@@ -9,12 +9,15 @@ import { rehydrateWalletStore } from '@/store/wallet-store'
 import { openModal } from '../../provider/ModalManager'
 import { DialogFooter } from '../ui/dialog'
 import { SecureStorage } from '@/core/wallet/secure-storage'
+import { hasAttestedCredentialSession } from '@/core/wallet/credential-session-client'
+import { CREDENTIAL_SESSION_DESCRIPTOR_KEY } from '@/core/wallet/credential-session-state'
 import { BlockingWalletFailure } from '../shell/BlockingWalletFailure'
 import { zcashWalletRuntimeClient } from '@/popup/services/zcash-wallet-runtime-client'
 import { getUnlockFailureMessage } from '@/popup/services/unlock-failure-message'
 
 interface UnlockFormProps {
   onUnlockSuccess?: () => void | Promise<void>
+  onSessionRestored?: () => void
   onCancel?: () => void
   showCancelButton?: boolean
   showForgotPassword?: boolean
@@ -26,6 +29,7 @@ interface UnlockFormProps {
 
 export function UnlockForm({
   onUnlockSuccess,
+  onSessionRestored,
   onCancel,
   showCancelButton = false,
   showForgotPassword = true,
@@ -45,6 +49,34 @@ export function UnlockForm({
   useEffect(() => {
     checkLockStatus()
   }, [])
+
+  useEffect(() => {
+    if (!onSessionRestored || isLoading) return
+    let disposed = false
+    let restored = false
+    const checkSession = async () => {
+      const active = await hasAttestedCredentialSession().catch(() => false)
+      if (!active || disposed || restored) return
+      restored = true
+      onSessionRestored()
+    }
+    const onSessionChange = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string
+    ) => {
+      if (areaName !== 'session') return
+      const descriptor = changes[CREDENTIAL_SESSION_DESCRIPTOR_KEY]
+      if (descriptor && descriptor.oldValue === undefined && descriptor.newValue !== undefined) {
+        void checkSession()
+      }
+    }
+    chrome.storage.onChanged.addListener(onSessionChange)
+    void checkSession()
+    return () => {
+      disposed = true
+      chrome.storage.onChanged.removeListener(onSessionChange)
+    }
+  }, [isLoading, onSessionRestored])
 
   useEffect(() => {
     if (lockRemainingSeconds <= 0) {

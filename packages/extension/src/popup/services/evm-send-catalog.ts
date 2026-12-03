@@ -66,23 +66,22 @@ export function readEvmSendDestinationSupport(
   })
 }
 
-/** Hydrates shared disk caches in the background; this never fetches catalogs. */
-export async function hydrateEvmSendDestinationCatalogs(
+export async function loadEvmSendDestinationCatalogs(
   input: Readonly<{
     sourceChain: ChainDefinition
     destinationChains: readonly ChainDefinition[]
   }>,
-  client: Pick<typeof rheaSwapClient, 'hydrateCachedTokens'> = rheaSwapClient
+  client: Pick<typeof rheaSwapClient, 'listTokens'> = rheaSwapClient
 ): Promise<void> {
   const source = getEnabledSwapChains([input.sourceChain])[0]
   if (!source) return
+  const destinationIds = getEnabledSwapChains(input.destinationChains).map(
+    destination => destination.tokenListChainId
+  )
   await Promise.allSettled([
-    client.hydrateCachedTokens({ direction: 'from', tokenListChainIds: [source.tokenListChainId] }),
-    ...getEnabledSwapChains(input.destinationChains).map(destination =>
-      client.hydrateCachedTokens({
-        direction: 'cross-chain-to',
-        tokenListChainIds: [destination.tokenListChainId]
-      })
-    )
+    client.listTokens({ direction: 'from', tokenListChainIds: [source.tokenListChainId] }),
+    ...(destinationIds.length > 0
+      ? [client.listTokens({ direction: 'cross-chain-to', tokenListChainIds: destinationIds })]
+      : [])
   ])
 }

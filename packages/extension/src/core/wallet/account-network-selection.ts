@@ -57,6 +57,14 @@ export function isAccountNetworkEnabled(
   return parseSelectedNetworkFamilies(selections[network]).includes(family)
 }
 
+export function supportsZcashViewingKeyExport(
+  wallet: WalletItem,
+  account: AccountData,
+  network: Network
+): boolean {
+  return wallet.keySource !== 'private-key' && isAccountNetworkEnabled(account, network, 'zcash')
+}
+
 export function parseSelectedChainIds(value: unknown): readonly string[] {
   if (
     !Array.isArray(value) ||

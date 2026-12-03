@@ -48,8 +48,7 @@ import {
   getRheaSwapMinimumAmountMessage,
   getSafeRheaSwapRuntimeErrorMessage
 } from '../../../src/core/services/rhea-swap/rhea-swap-error.ts'
-import { createRheaSwapFetch } from '../../../src/core/services/rhea-swap/rhea-swap-fetch.ts'
-import { RheaSwapApi } from '../../../src/core/services/rhea-swap/rhea-swap-api.ts'
+import { RheaSwapApi } from '../../../src/services/swap/rhea-swap-api.ts'
 import { classifyError } from '../../../src/lib/errors.ts'
 import { selectSwapFeeEstimate } from '../../../src/lib/swap-fee.ts'
 import {
@@ -899,8 +898,10 @@ it('keeps minimum amounts while removing nested provider metadata without changi
 })
 
 it('keeps a quote timeout retryable when a successful HTTP response also mentions an unsupported route', async () => {
-  const fetchQuote = createRheaSwapFetch(
-    async () =>
+  const api = new RheaSwapApi({
+    baseUrl: 'https://api.rhea.finance',
+    retry: { maxRetries: 0 },
+    fetch: async () =>
       new Response(
         JSON.stringify({
           code: -1,
@@ -911,8 +912,8 @@ it('keeps a quote timeout retryable when a successful HTTP response also mention
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       )
-  )
-  await assert.rejects(fetchQuote('https://api.rhea.finance/api/swap/quote'), error => {
+  })
+  await assert.rejects(api.quote({}), error => {
     assert.equal(error.code, 'REQUEST_TIMEOUT')
     const runtimeMessage = getSafeRheaSwapRuntimeErrorMessage(error)
     assert.equal(runtimeMessage, 'quote_timeout')
@@ -963,7 +964,7 @@ it('keeps a quote connection failure retryable with no route as the result', () 
   )
 })
 
-it('uses the native RHEA paths and retries quote reads without replaying writes', async () => {
+it('uses public catalogs and retries authenticated RHEA quotes without replaying writes', async () => {
   const requests = []
   let quoteCalls = 0
   const quoteData = {
@@ -979,7 +980,8 @@ it('uses the native RHEA paths and retries quote reads without replaying writes'
       requests.push({
         url: new URL(url),
         method: init.method,
-        auth: init.headers.Authorization,
+        auth: new Headers(init.headers).get('Authorization'),
+        credentials: init.credentials,
         body: init.body && JSON.parse(init.body)
       })
       const path = new URL(url).pathname
@@ -1029,17 +1031,28 @@ it('uses the native RHEA paths and retries quote reads without replaying writes'
       '/crosschain/swap/quote',
       '/crosschain/swap/quote',
       '/crosschain/swap/swap',
-      '/get_chain_prices',
-      '/api/swap/supported_to_tokens',
+      '/data/get_chain_prices/1.json',
+      '/data/supported_to_tokens/1.json',
       '/api/swap/order-status',
       '/api/swap/order-submit',
       '/crosschain/swap/report'
     ]
   )
-  assert.equal(requests[3].url.searchParams.get('chain'), '1')
+  assert.equal(requests[3].url.href, 'https://assets.zknoir.com/data/get_chain_prices/1.json')
+  assert.equal(requests[4].url.href, 'https://assets.zknoir.com/data/supported_to_tokens/1.json')
+  for (const request of requests.slice(3, 5)) {
+    assert.equal(request.method, 'GET')
+    assert.equal(request.auth, null)
+    assert.equal(request.credentials, 'omit')
+  }
   assert.equal(requests[5].url.searchParams.get('recordId'), '123')
   assert.equal(requests[2].body.router, 'route')
-  assert.ok(requests.every(request => request.auth === 'Bearer test-key'))
+  assert.ok(
+    [...requests.slice(0, 3), ...requests.slice(5)].every(
+      request =>
+        request.url.origin === 'https://api.rhea.finance' && request.auth === 'Bearer test-key'
+    )
+  )
   assert.equal(
     requests.filter(request => request.url.pathname === '/api/swap/order-submit').length,
     1
@@ -1281,11 +1294,13 @@ it('ranks Shield Swap destinations by wallet balance value and distinguishes EVM
   const rows = buildShieldDestinationPickerRows({
     network: 'mainnet',
     options: [ethereum, base],
-    tokens: [
-      { assetId: 'nep141:zec.omft.near', price: 100 },
-      { assetId: ethereum.managed.protocolAssetId, price: 2000 },
-      { assetId: base.managed.protocolAssetId, price: 2000 }
-    ],
+    prices: {
+      quotes: [
+        { assetId: 'bip122:00040fe8ec8471911baa1db1266ea15d/slip44:133', priceUsd: '100' },
+        { assetId: ethereum.managed.assetId, priceUsd: '2000' },
+        { assetId: base.managed.assetId, priceUsd: '2000' }
+      ]
+    },
     balances: [
       { tokenId: ethereum.managed.protocolAssetId, available: '60000000000000000' },
       { tokenId: base.managed.protocolAssetId, available: '25000000000000000' }
@@ -1333,7 +1348,7 @@ it('only routes same-asset Confidential ZEC to the account Unified Address and b
     network: 'mainnet',
     source: zec,
     options: [zec],
-    tokens: [],
+    prices: null,
     balances,
     nativeZecDestinations: [
       { fundingSource: 'transparent', address: transparent, availableRaw: '0' },

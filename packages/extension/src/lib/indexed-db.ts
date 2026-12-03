@@ -13,6 +13,7 @@ import type { JournalReplayEntry } from './sync-journal'
 import {
   WALLET_PERSISTENCE_QUARANTINE_STORE_NAME,
   createWalletPersistenceQuarantineRecord,
+  isRecoverableSyncJournal,
   parseWalletPersistenceQuarantineRecord,
   type WalletPersistenceQuarantineReason,
   type WalletPersistenceQuarantineRecord
@@ -346,7 +347,11 @@ async function getConnection(): Promise<IDBDatabase> {
  * @param key - Storage key (e.g., "testnet_walletId123")
  * @param data - Wallet database bytes, or an array of streamed chunks
  */
-export async function saveWalletDb(key: string, data: Uint8Array | Uint8Array[]): Promise<void> {
+export async function saveWalletDb(
+  key: string,
+  data: Uint8Array | Uint8Array[],
+  options?: { replaceSyncJournal?: boolean }
+): Promise<void> {
   const chunks = toStorageChunks(Array.isArray(data) ? data : [data])
   if (chunks.length === 0) {
     throw new Error('Failed to serialize wallet database snapshot: empty snapshot')
@@ -386,7 +391,12 @@ export async function saveWalletDb(key: string, data: Uint8Array | Uint8Array[])
 
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(
-      [STORE_NAME, WALLET_PERSISTENCE_QUARANTINE_STORE_NAME, WRITE_BLOCK_STORE_NAME],
+      [
+        STORE_NAME,
+        WALLET_PERSISTENCE_QUARANTINE_STORE_NAME,
+        WRITE_BLOCK_STORE_NAME,
+        ...(options?.replaceSyncJournal ? [JOURNAL_STORE_NAME, JOURNAL_MANIFEST_STORE_NAME] : [])
+      ],
       'readwrite'
     )
     const store = transaction.objectStore(STORE_NAME)
@@ -414,6 +424,26 @@ export async function saveWalletDb(key: string, data: Uint8Array | Uint8Array[])
               store.delete(walletDbChunkRange(key))
               chunks.forEach((chunk, i) => store.put(chunk, walletDbChunkKey(key, i)))
               store.put(manifest, key)
+              if (options?.replaceSyncJournal) {
+                transaction
+                  .objectStore(JOURNAL_STORE_NAME)
+                  .delete(IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]))
+                const journalManifests = transaction.objectStore(JOURNAL_MANIFEST_STORE_NAME)
+                const request = journalManifests.get(key)
+                request.onsuccess = () => {
+                  const journal = request.result as JournalManifest | undefined
+                  if (!journal) return
+                  journalManifests.put(
+                    {
+                      ...journal,
+                      baseSnapshotSeq: journal.nextSeq,
+                      totalBytes: 0,
+                      updatedAt: Date.now()
+                    },
+                    key
+                  )
+                }
+              }
             } catch (error) {
               abortWith(error)
             }
@@ -1088,9 +1118,140 @@ function journalWalletKey(network: string, walletId: string): string {
   return `${network}_${walletId}`
 }
 
+function retainedJournalKey(walletKey: string): string {
+  return `${walletKey}::recovery`
+}
+
+function deleteJournal(transaction: IDBTransaction, walletKey: string): void {
+  transaction.objectStore(JOURNAL_MANIFEST_STORE_NAME).delete(walletKey)
+  const request = transaction
+    .objectStore(JOURNAL_STORE_NAME)
+    .index('byWallet')
+    .openCursor(IDBKeyRange.only(walletKey))
+  request.onsuccess = () => {
+    const cursor = request.result
+    if (!cursor) return
+    cursor.delete()
+    cursor.continue()
+  }
+}
+
+export async function finishSyncJournalRecovery(
+  expected: WalletPersistenceQuarantineRecord,
+  manifest: JournalManifest,
+  mode: 'replayed' | 'rescan',
+  signal?: AbortSignal
+): Promise<void> {
+  const walletKey = journalWalletKey(expected.network, expected.walletId)
+  if (expected.key !== walletKey || manifest.walletKey !== walletKey) {
+    throw new Error('Invalid sync journal recovery scope')
+  }
+  const db = await getConnection()
+  signal?.throwIfAborted()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(
+      [
+        JOURNAL_STORE_NAME,
+        JOURNAL_MANIFEST_STORE_NAME,
+        WALLET_PERSISTENCE_QUARANTINE_STORE_NAME,
+        WRITE_BLOCK_STORE_NAME
+      ],
+      'readwrite'
+    )
+    const journals = transaction.objectStore(JOURNAL_STORE_NAME)
+    const manifests = transaction.objectStore(JOURNAL_MANIFEST_STORE_NAME)
+    const quarantine = transaction.objectStore(WALLET_PERSISTENCE_QUARANTINE_STORE_NAME)
+    let recoveryError: unknown
+    const abort = () => {
+      try {
+        transaction.abort()
+      } catch (error) {
+        if (!(error instanceof DOMException) || error.name !== 'InvalidStateError') throw error
+      }
+    }
+    const fail = (error: unknown) => {
+      recoveryError = error
+      abort()
+    }
+    const guard = queueWalletWrite(transaction, walletKey, () => {
+      const request = quarantine.get(walletKey)
+      request.onsuccess = () => {
+        try {
+          const record = request.result
+            ? parseWalletPersistenceQuarantineRecord(request.result)
+            : null
+          if (
+            !isRecoverableSyncJournal(record) ||
+            record.detectedAt !== expected.detectedAt ||
+            record.key !== walletKey ||
+            record.network !== expected.network ||
+            record.walletId !== expected.walletId
+          ) {
+            throw new Error('Wallet quarantine changed during recovery')
+          }
+          const currentRequest = manifests.get(walletKey)
+          currentRequest.onsuccess = () => {
+            const current = currentRequest.result as JournalManifest | undefined
+            if (
+              !current ||
+              current.nextSeq !== manifest.nextSeq ||
+              current.baseSnapshotSeq !== manifest.baseSnapshotSeq ||
+              current.updatedAt !== manifest.updatedAt
+            ) {
+              return fail(new Error('Wallet journal changed during recovery'))
+            }
+            if (mode === 'replayed') {
+              quarantine.delete(walletKey)
+              return
+            }
+            const archiveKey = retainedJournalKey(walletKey)
+            const archiveRequest = manifests.getKey(archiveKey)
+            archiveRequest.onsuccess = () => {
+              if (archiveRequest.result !== undefined) {
+                return fail(new Error('A prior journal recovery is retained'))
+              }
+              manifests.add({ ...current, walletKey: archiveKey }, archiveKey)
+              const entries = journals.index('byWallet').openCursor(IDBKeyRange.only(walletKey))
+              entries.onsuccess = () => {
+                const cursor = entries.result
+                if (cursor) {
+                  journals.add({ ...(cursor.value as JournalEntry), walletKey: archiveKey })
+                  cursor.delete()
+                  cursor.continue()
+                  return
+                }
+                manifests.delete(walletKey)
+                quarantine.delete(walletKey)
+              }
+            }
+          }
+        } catch (error) {
+          fail(error)
+        }
+      }
+    })
+    signal?.addEventListener('abort', abort, { once: true })
+    transaction.oncomplete = () => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }
+    transaction.onabort = () => {
+      signal?.removeEventListener('abort', abort)
+      reject(
+        signal?.reason ??
+          recoveryError ??
+          guard.error ??
+          transaction.error ??
+          new Error('Sync journal recovery aborted')
+      )
+    }
+  })
+}
+
 export async function getJournalManifest(
   network: string,
-  walletId: string
+  walletId: string,
+  requireRead = false
 ): Promise<JournalManifest | null> {
   try {
     const db = await getConnection()
@@ -1103,6 +1264,7 @@ export async function getJournalManifest(
       req.onerror = () => reject(req.error)
     })
   } catch (e) {
+    if (requireRead) throw e
     console.warn('[IndexedDB] Failed to load journal manifest:', e)
     return null
   }
@@ -1372,17 +1534,8 @@ export async function deleteWalletPersistenceAndQuarantine(
     snapshotStore.delete(walletDbChunkRange(key))
 
     const walletKey = journalWalletKey(network, walletId)
-    const journalRequest = transaction
-      .objectStore(JOURNAL_STORE_NAME)
-      .index('byWallet')
-      .openCursor(IDBKeyRange.only(walletKey))
-    journalRequest.onsuccess = () => {
-      const cursor = journalRequest.result
-      if (!cursor) return
-      cursor.delete()
-      cursor.continue()
-    }
-    transaction.objectStore(JOURNAL_MANIFEST_STORE_NAME).delete(walletKey)
+    deleteJournal(transaction, walletKey)
+    deleteJournal(transaction, retainedJournalKey(walletKey))
     transaction.objectStore(WALLET_PERSISTENCE_QUARANTINE_STORE_NAME).delete(key)
 
     transaction.oncomplete = () => resolve()
@@ -1509,17 +1662,9 @@ export async function deleteWalletRecords(network: string, walletId: string): Pr
     transaction.objectStore(TRANSACTIONS_STORE_NAME).delete(accountRange)
     transaction.objectStore(TRANSPARENT_TRANSACTION_CACHE_STORE_NAME).delete(accountRange)
     transaction.objectStore(VOTING_DATA_STORE_NAME).delete(accountRange)
-    transaction.objectStore(JOURNAL_MANIFEST_STORE_NAME).delete(walletKey)
+    deleteJournal(transaction, walletKey)
+    deleteJournal(transaction, retainedJournalKey(walletKey))
     transaction.objectStore(WALLET_PERSISTENCE_QUARANTINE_STORE_NAME).delete(walletKey)
-    const request = transaction
-      .objectStore(JOURNAL_STORE_NAME)
-      .index('byWallet')
-      .openCursor(IDBKeyRange.only(walletKey))
-    request.onsuccess = () => {
-      if (!request.result) return
-      request.result.delete()
-      request.result.continue()
-    }
     transaction.oncomplete = () => resolve()
     transaction.onerror = () => reject(transaction.error)
     transaction.onabort = () =>

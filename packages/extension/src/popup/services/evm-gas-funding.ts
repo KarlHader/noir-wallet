@@ -1,10 +1,9 @@
+import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import { formatInsufficientBalance } from '@/lib/format'
-import { findAssetPrice } from '@/core/prices'
 import type { PortfolioReadModel } from '@/core/portfolio'
 import { calculateSuggestedPrivateGasFundingRaw } from '@/core/transactions/private-funding'
-import { assetPriceClient } from './asset-price-client'
-import { evmWalletClient } from './evm-wallet-client'
+import { assetPriceClient } from '@/store/price'
 
 export interface EvmGasFundingDetails {
   readonly chainId: string
@@ -126,15 +125,13 @@ export async function loadEvmGasFundingPreview(
   scope: { readonly walletId: string; readonly accountId: string }
 ): Promise<EvmGasFundingPreview> {
   const [portfolio, price] = await Promise.allSettled([
-    evmWalletClient.getPortfolio('refresh', { chainIds: [details.chainId] }),
-    (async () => {
-      const cached = await assetPriceClient.getPrices('read', details.nativeAssetId)
-      const quote = findAssetPrice(cached, details.nativeAssetId)
-      if (quote?.freshness === 'fresh') return quote.priceUsd
-      const refreshed = await assetPriceClient.getPrices('refresh', details.nativeAssetId)
-      const refreshedQuote = findAssetPrice(refreshed, details.nativeAssetId)
-      return refreshedQuote?.freshness === 'fresh' ? refreshedQuote.priceUsd : null
-    })()
+    import('@/store/balance').then(({ refreshPortfolioForActiveAccount }) =>
+      refreshPortfolioForActiveAccount(scope, {
+        chainIds: [details.chainId],
+        refreshConfidential: false
+      })
+    ),
+    assetPriceClient.readFreshUsdPrice(DEFAULT_NETWORK, details.nativeAssetId)
   ])
   return resolveEvmGasFundingPreview({
     details,

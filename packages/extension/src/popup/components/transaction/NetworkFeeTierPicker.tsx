@@ -457,9 +457,24 @@ function NetworkFeeTierEditContent({
   return (
     <>
       <DialogHeader className="min-h-6 flex-row items-center justify-between pr-9 text-left">
-        <DialogTitle ref={customHeading} tabIndex={-1} className="outline-none">
-          {draft ? 'Custom gas' : 'Network Fee'}
-        </DialogTitle>
+        <div className="flex min-w-0 items-center gap-2">
+          <DialogTitle ref={customHeading} tabIndex={-1} className="outline-none">
+            {draft ? 'Custom gas' : 'Network Fee'}
+          </DialogTitle>
+          {!draft && updating && (
+            <span
+              role="status"
+              aria-label="Updating fee"
+              className="size-4 shrink-0 overflow-hidden text-muted"
+            >
+              <Icon
+                icon="lucide:loader-circle"
+                className="size-full motion-safe:animate-spin"
+                aria-hidden
+              />
+            </span>
+          )}
+        </div>
         <DialogDescription className="sr-only">
           {draft ? 'Edit gas parameters for this transaction' : 'Select a network fee'}
         </DialogDescription>
@@ -561,11 +576,6 @@ function NetworkFeeTierEditContent({
           />
           {!allowCustom && details && (
             <TransactionActionDetails>{details}</TransactionActionDetails>
-          )}
-          {updating && (
-            <p role="status" className="text-xs text-muted">
-              Updating fee…
-            </p>
           )}
           {error}
         </div>

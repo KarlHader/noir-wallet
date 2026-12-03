@@ -8,31 +8,8 @@ import type {
   ConfidentialFundingCoordinator,
   PrepareConfidentialFundingInput
 } from './confidential-funding-coordinator'
-import { CONFIDENTIAL_SESSION_REQUIRED_ERROR } from '@/core/services/confidential-funding'
-import { ConfidentialFundingApiError } from './confidential-funding-api'
 import { useWalletStore } from '@/store/wallet-store'
 import { readNativeZecIntentsSwapStatus } from './native-zec-intents-swap'
-
-export type ConfidentialBalanceErrorCode =
-  | 'authorization_required'
-  | 'account_unavailable'
-  | 'balance_unavailable'
-
-function classifyBalanceReadError(error: unknown): ConfidentialBalanceErrorCode {
-  if (error instanceof ConfidentialFundingApiError && error.status === 401)
-    return 'authorization_required'
-  if (error instanceof ConfidentialFundingApiError && error.status === 403)
-    return 'account_unavailable'
-  const message = error instanceof Error ? error.message : ''
-  if (
-    message === 'Confidential authorization is required' ||
-    message === CONFIDENTIAL_SESSION_REQUIRED_ERROR
-  )
-    return 'authorization_required'
-  if (/account|wallet|network changed|locked|unlock|credential/i.test(message))
-    return 'account_unavailable'
-  return 'balance_unavailable'
-}
 
 interface FundingContext {
   readonly coordinator: ConfidentialFundingCoordinator
@@ -115,28 +92,6 @@ const handlers = {
   CANCEL_CONFIDENTIAL_FUNDING: async ({ coordinator }: FundingContext, message: PlanMessage) => {
     await coordinator.cancel(message.planId)
     return true
-  },
-  REFRESH_CONFIDENTIAL_BALANCES: async (
-    { coordinator }: FundingContext,
-    message: Readonly<{
-      scope: ExternalShieldDepositScope
-      authorize: boolean
-      notifyPortfolio?: boolean
-    }>
-  ) => {
-    try {
-      // Authorization acquires the account queue inside the signer. Holding it
-      // here would deadlock that signature and block all subsequent mode reads.
-      return await coordinator.refreshBalances(
-        message.scope,
-        message.authorize,
-        message.notifyPortfolio !== false
-      )
-    } catch (error) {
-      const cause = error instanceof Error ? error : new Error('Shield balance unavailable')
-      Object.assign(cause, { balanceErrorCode: classifyBalanceReadError(error) })
-      throw cause
-    }
   }
 }
 

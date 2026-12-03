@@ -1,4 +1,3 @@
-import { writeLocalActivity } from '@/infrastructure/persistence/repositories/local-activity'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import type { ChainEndpointSettings } from '@/core/chains/chain-endpoint-settings'
 import { resolveSolanaRuntimeNetworkConfig } from '@/core/chains/solana-near-runtime-config'
@@ -6,20 +5,15 @@ import { parseAccountId } from '@/core/accounts/domain'
 import { parseKeyDomainId } from '@/core/keyring/domain'
 import { parseSigningCommandId, type SigningCommandId } from '@/core/keyring/ports'
 import type {
-  RheaSwapService,
   RheaSwapSignedOrderResult,
   RheaSwapSolanaTransactionPlan,
   RheaSwapSolanaTransactionReview
 } from '@/core/services/rhea-swap'
+import type { RheaSwapService } from './rhea-swap-service'
 import {
-  createRheaSwapSignedSourceGraph,
   parseRheaSwapTransactionBinding,
-  parseTransactionEventId,
-  parseTransactionId,
-  parseTransactionSegmentId,
   type RheaSwapTransactionBinding,
-  type TransactionAccountScope,
-  type TransactionGraph
+  type TransactionAccountScope
 } from '@/core/transactions/domain'
 import {
   createConfiguredSolanaRpcClient,
@@ -47,9 +41,18 @@ import {
   type ActiveSolanaTransferContext
 } from './solana-transfer'
 import { RHEA_SWAP_TRANSACTION_MONITOR_ALARM } from './rhea-swap-transaction-monitor'
+import {
+  ChromeSessionRheaSwapPendingStore,
+  readRheaSwapStoredString as readString,
+  type RheaSwapPendingStore
+} from './rhea-swap-pending-store'
+import {
+  applyRheaSwapNativeBroadcast,
+  completeRheaSwapExecution,
+  persistRheaSwapNativeGraph,
+  recoverRheaSwapExecutions
+} from './rhea-swap-execution'
 import { SOLANA_TRANSACTION_MONITOR_ALARM } from './native-transaction-monitor'
-
-const STORAGE_PREFIX = 'rhea_swap_solana:'
 
 type PendingSolanaExecution = Readonly<{
   schemaVersion: 1
@@ -68,26 +71,6 @@ type PendingSolanaExecution = Readonly<{
   signedTransaction?: string
   sourceHash?: string
 }>
-
-export interface RheaSwapSolanaPendingStore {
-  readonly get: (quoteHandle: string) => Promise<PendingSolanaExecution | null>
-  readonly list: () => Promise<readonly PendingSolanaExecution[]>
-  readonly put: (value: PendingSolanaExecution) => Promise<void>
-  readonly delete: (quoteHandle: string) => Promise<void>
-}
-
-function readString(value: unknown, label: string, maximum = 512): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > maximum ||
-    value.trim() !== value ||
-    /[\u0000-\u001f\u007f-\u009f]/.test(value)
-  ) {
-    throw new Error(`${label} is invalid`)
-  }
-  return value
-}
 
 function parsePending(value: unknown): PendingSolanaExecution {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -181,33 +164,6 @@ function parsePending(value: unknown): PendingSolanaExecution {
   })
 }
 
-export class ChromeSessionRheaSwapSolanaStore implements RheaSwapSolanaPendingStore {
-  async get(quoteHandle: string): Promise<PendingSolanaExecution | null> {
-    const key = this.key(quoteHandle)
-    const value = (await chrome.storage.session.get(key))[key]
-    return value === undefined ? null : parsePending(value)
-  }
-
-  async list(): Promise<readonly PendingSolanaExecution[]> {
-    return Object.entries(await chrome.storage.session.get(null))
-      .filter(([key]) => key.startsWith(STORAGE_PREFIX))
-      .map(([, value]) => parsePending(value))
-  }
-
-  async put(value: PendingSolanaExecution): Promise<void> {
-    const parsed = parsePending(value)
-    await chrome.storage.session.set({ [this.key(parsed.quoteHandle)]: parsed })
-  }
-
-  async delete(quoteHandle: string): Promise<void> {
-    await chrome.storage.session.remove(this.key(quoteHandle))
-  }
-
-  private key(quoteHandle: string): string {
-    return `${STORAGE_PREFIX}${encodeURIComponent(readString(quoteHandle, 'RHEA Swap quote handle', 160))}`
-  }
-}
-
 export interface RheaSwapSolanaCoordinatorOptions {
   readonly service: Pick<
     RheaSwapService,
@@ -216,7 +172,7 @@ export interface RheaSwapSolanaCoordinatorOptions {
   readonly signer: Pick<SolanaMultichainSigningClient, 'prepare' | 'confirm' | 'cancel'>
   readonly rpc: Pick<SolanaBroadcastRpc, 'broadcastSignedTransaction'> &
     Pick<SolanaReadRpc, 'getSignatureStatus'>
-  readonly pending: RheaSwapSolanaPendingStore
+  readonly pending: RheaSwapPendingStore<PendingSolanaExecution>
   readonly repository: Pick<TransactionRepository, 'create' | 'get' | 'applySegmentEvent'>
   readonly loadContext: () => Promise<ActiveSolanaTransferContext | null>
   readonly scheduleMonitoring: () => Promise<void>
@@ -376,7 +332,10 @@ export class RheaSwapSolanaCoordinator {
       throw new Error('RHEA Swap Solana signed transaction was not persisted')
     }
 
-    let graph = await this.persistSignedGraph(pending)
+    let graph = await persistRheaSwapNativeGraph(this.options.repository, pending, {
+      chain: 'solana',
+      hash: sourceHash
+    })
     const origin = graph.segments.find(segment => segment.role === 'origin')
     if (!origin) throw new Error('RHEA Swap Solana graph has no origin segment')
     if (
@@ -396,16 +355,20 @@ export class RheaSwapSolanaCoordinator {
         await this.options.scheduleMonitoring().catch(() => {})
         throw new Error('RHEA Swap Solana transaction is signed and waiting to broadcast')
       }
-      graph = await this.applyBroadcast(graph, sourceHash)
+      graph = await applyRheaSwapNativeBroadcast({
+        repository: this.options.repository,
+        chain: 'solana',
+        graph,
+        sourceHash,
+        createId: () => this.createId(),
+        now: () => this.now()
+      })
     }
     const submission = await this.options.service.recordTransactionSubmission(
       quoteHandle,
       sourceHash
     )
-    await this.options.scheduleMonitoring()
-    await this.options.service.reportSubmission(quoteHandle).catch(() => {})
-    await this.options.pending.delete(quoteHandle)
-    return Object.freeze({ submission, graph })
+    return completeRheaSwapExecution(this.options, quoteHandle, { submission, graph })
   }
 
   async cancel(quoteHandle: string): Promise<void> {
@@ -417,12 +380,12 @@ export class RheaSwapSolanaCoordinator {
     }
   }
 
-  async recoverSigned(): Promise<number> {
-    const pending = (await this.options.pending.list()).filter(value => value.signedTransaction)
-    const results = await Promise.allSettled(
-      pending.map(value => this.confirm(value.quoteHandle, value.payloadFingerprint))
+  recoverSigned(): Promise<number> {
+    return recoverRheaSwapExecutions(
+      this.options.pending,
+      value => Boolean(value.signedTransaction),
+      (quoteHandle, fingerprint) => this.confirm(quoteHandle, fingerprint)
     )
-    return results.filter(result => result.status === 'fulfilled').length
   }
 
   private async requirePending(
@@ -476,83 +439,6 @@ export class RheaSwapSolanaCoordinator {
       sender: parseSolanaPublicKey(context.chainAccount.identity.value)
     })
   }
-
-  private async persistSignedGraph(pending: PendingSolanaExecution): Promise<TransactionGraph> {
-    const sourceHash = pending.sourceHash
-    if (!sourceHash) throw new Error('RHEA Swap Solana signed transaction hash is missing')
-    const transactionId = parseTransactionId(`tx:rhea-solana:${pending.graphSuffix}`)
-    const existing = await this.options.repository.get(pending.scope, transactionId)
-    if (existing) {
-      const binding = existing.root.intent?.protocol
-      if (
-        binding?.provider !== 'rhea-cross-chain-dex' ||
-        binding.quoteHandle !== pending.quoteHandle
-      ) {
-        throw new Error('RHEA Swap Solana transaction ID conflicts with an existing record')
-      }
-      return existing
-    }
-    const suffix = pending.graphSuffix
-    const graph = createRheaSwapSignedSourceGraph({
-      transactionId,
-      scope: pending.scope,
-      binding: pending.binding,
-      sourceHash,
-      segmentIds: {
-        origin: parseTransactionSegmentId(`segment:rhea-solana:origin:${suffix}`),
-        relay: parseTransactionSegmentId(`segment:rhea-solana:relay:${suffix}`),
-        destination: parseTransactionSegmentId(`segment:rhea-solana:destination:${suffix}`),
-        refund: parseTransactionSegmentId(`segment:rhea-solana:refund:${suffix}`)
-      },
-      now: pending.graphCreatedAt
-    })
-    const created = await writeLocalActivity('create', this.options.repository, graph)
-    if (created.status === 'id-conflict') {
-      throw new Error('RHEA Swap Solana transaction ID conflicts with an existing record')
-    }
-    return created.graph
-  }
-
-  private async applyBroadcast(
-    graph: TransactionGraph,
-    sourceHash: string
-  ): Promise<TransactionGraph> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const current =
-        attempt === 0 ? graph : await this.options.repository.get(graph.root.scope, graph.root.id)
-      const origin = current?.segments.find(segment => segment.role === 'origin')
-      if (!current || !origin) throw new Error('RHEA Swap Solana graph was not found')
-      if (
-        origin.status === 'broadcast' ||
-        origin.status === 'confirming' ||
-        origin.status === 'final'
-      ) {
-        if (origin.evidence?.transactionHash !== sourceHash) {
-          throw new Error('RHEA Swap Solana graph has conflicting broadcast evidence')
-        }
-        return current
-      }
-      const result = await writeLocalActivity('applySegmentEvent', this.options.repository, {
-        scope: current.root.scope,
-        transactionId: current.root.id,
-        segmentId: origin.id,
-        event: Object.freeze({
-          id: parseTransactionEventId(`event:rhea-solana:broadcast:${this.createId()}`),
-          status: 'broadcast',
-          cause: 'progress',
-          observedAt: this.now(),
-          evidence: Object.freeze({ transactionHash: sourceHash, requiredConfirmations: 1 })
-        }),
-        expectedRootRevision: current.root.revision,
-        expectedSegmentRevision: origin.revision
-      })
-      if (result.status === 'applied' && result.graph) return result.graph
-      if (result.status !== 'revision-conflict') {
-        throw new Error('RHEA Swap Solana broadcast evidence could not be persisted')
-      }
-    }
-    throw new Error('RHEA Swap Solana broadcast evidence conflicted during persistence')
-  }
 }
 
 export function createBackgroundRheaSwapSolanaCoordinator(
@@ -570,7 +456,7 @@ export function createBackgroundRheaSwapSolanaCoordinator(
       ledger: solanaLedgerSigningBridge
     }),
     rpc,
-    pending: new ChromeSessionRheaSwapSolanaStore(),
+    pending: new ChromeSessionRheaSwapPendingStore('solana', parsePending),
     repository: new IndexedDbTransactionRepository(),
     loadContext: () => loadActiveSolanaTransferContext(storage, network.chainId),
     scheduleMonitoring: async () => {

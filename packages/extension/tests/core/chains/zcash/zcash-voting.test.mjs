@@ -153,20 +153,20 @@ test('public voting reads reuse only the unlocked active network and account cor
       }
     })
 
-    expect(runtime.getReadyVotingReadCore('wallet-1', 'account-1')).toBe(core)
-    expect(runtime.getReadyVotingReadCore('wallet-2', 'account-1')).toBeNull()
-    expect(runtime.getReadyVotingReadCore('wallet-1', 'account-2')).toBeNull()
+    expect(runtime.getReadyAccountCore('wallet-1', 'account-1')).toBe(core)
+    expect(runtime.getReadyAccountCore('wallet-2', 'account-1')).toBeNull()
+    expect(runtime.getReadyAccountCore('wallet-1', 'account-2')).toBeNull()
     account.networkSelections = { mainnet: ['evm'] }
-    expect(runtime.getReadyVotingReadCore('wallet-1', 'account-1')).toBeNull()
+    expect(runtime.getReadyAccountCore('wallet-1', 'account-1')).toBeNull()
     delete account.networkSelections
     core.accountIndex = 3
-    expect(runtime.getReadyVotingReadCore('wallet-1', 'account-1')).toBeNull()
+    expect(runtime.getReadyAccountCore('wallet-1', 'account-1')).toBeNull()
     core.accountIndex = 2
     runtime.store.currentNetwork = 'testnet'
-    expect(runtime.getReadyVotingReadCore('wallet-1', 'account-1')).toBeNull()
+    expect(runtime.getReadyAccountCore('wallet-1', 'account-1')).toBeNull()
     runtime.store.currentNetwork = 'mainnet'
     runtime.sessionCredentialWalletId = null
-    expect(runtime.getReadyVotingReadCore('wallet-1', 'account-1')).toBeNull()
+    expect(runtime.getReadyAccountCore('wallet-1', 'account-1')).toBeNull()
   } finally {
     globalThis.location = previousLocation
     globalThis.chrome = previousChrome

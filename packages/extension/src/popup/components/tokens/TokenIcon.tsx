@@ -4,7 +4,7 @@ import { formatSymbol } from '@/lib/format'
 import {
   findBundledWalletMarketAssetId,
   isBundledWalletAsset
-} from '@/popup/services/token-display-policy'
+} from '@/core/prices/bundled-market-assets'
 import { MARKET_ASSETS } from '@/config/asset-market-assets'
 import {
   getTokenIconCandidates,

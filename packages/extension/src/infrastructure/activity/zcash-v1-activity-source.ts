@@ -1,4 +1,9 @@
-import type { ActivityItem, ActivityScope, ActivitySegment } from '@/core/activity'
+import {
+  parseActivityItem,
+  type ActivityItem,
+  type ActivityScope,
+  type ActivitySegment
+} from '@/core/activity'
 import { createAssetId, parseAssetId, parseChainId } from '@/core/chains/registry'
 import type { ChainId } from '@/core/chains/domain'
 import {
@@ -13,13 +18,22 @@ import type {
 import { getEvmNetworkConfig, getKnownEvmNetworkIdentities } from '@/config/networks'
 import { resolveRheaSwapCanonicalAssetId } from '@/core/services/rhea-swap/rhea-swap-asset-identity'
 import type { Transaction, TransactionType } from '@/types'
-import { safeBig } from '@/lib/big'
+import Big from '@/lib/big'
 import { getZcashIntentsOriginStatus } from '@/lib/cross-chain-transaction'
 import { parseDisplayUnitAmount } from '@/lib/number-format'
+import { normalizeTxHash } from '@/lib/tx-history-dedup'
 
 const ZCASH_DECIMALS = 8
 const RAW_AMOUNT_PATTERN = /^(?:0|[1-9][0-9]{0,77})$/
 function decimalToRaw(value: string): string {
+  if (
+    typeof value === 'string' &&
+    /^(?:0|[1-9][0-9]{0,77})(?:\.[0-9]{1,78})?[eE][+-]?[0-9]{1,2}$/.test(value)
+  ) {
+    const raw = new Big(value).times(`1e${ZCASH_DECIMALS}`).toFixed()
+    if (!RAW_AMOUNT_PATTERN.test(raw)) throw new Error('Invalid Zcash V1 Activity amount')
+    return raw
+  }
   if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(value)) {
     throw new Error('Invalid Zcash V1 Activity amount')
   }
@@ -30,6 +44,14 @@ function decimalToRaw(value: string): string {
   const raw = parseDisplayUnitAmount(value, ZCASH_DECIMALS)
   if (raw.length > 78) throw new Error('Zcash V1 Activity amount exceeds the storage limit')
   return raw
+}
+
+function primaryAmountRaw(transaction: Transaction): string {
+  const amount = decimalToRaw(transaction.amount)
+  if (transaction.type !== 'shield' || !transaction.id.startsWith('wasm_')) return amount
+  const total = (BigInt(amount) + BigInt(decimalToRaw(transaction.fee || '0'))).toString()
+  if (!RAW_AMOUNT_PATTERN.test(total)) throw new Error('Invalid Zcash V1 Activity amount')
+  return total
 }
 
 function mapKind(
@@ -83,7 +105,8 @@ export function mapZcashSelfTransferReceipt(
 ): ActivityItem | undefined {
   if (transaction.type !== 'shield' && transaction.type !== 'unshield') return undefined
   const segment = sourceItem.segments[0]
-  if (segment?.status !== 'final' || !segment.evidence?.transactionHash) return undefined
+  if (!segment?.evidence?.transactionHash || segment.status === 'failed') return undefined
+  if (transaction.type === 'unshield' && segment.status !== 'final') return undefined
 
   const amount =
     transaction.type === 'shield' && transaction.id.startsWith('wasm_')
@@ -436,11 +459,7 @@ export function mapZcashV1TransactionToActivityItem(
       direction: direction(transaction.type),
       primaryAmount: Object.freeze({
         assetId,
-        amountRaw: decimalToRaw(
-          transaction.type === 'shield' && transaction.id.startsWith('wasm_')
-            ? safeBig(transaction.amount).plus(transaction.fee).toFixed()
-            : transaction.amount
-        )
+        amountRaw: primaryAmountRaw(transaction)
       }),
       ...(counterAmount ? { counterAmount } : {}),
       ...(transaction.from && !(transaction.type === 'send' && transaction.fromType === 'shielded')
@@ -468,4 +487,62 @@ export function mapZcashV1TransactionToActivityItem(
     updatedAt: transaction.timestamp,
     ...(failureCode ? { failureCode } : {})
   })
+}
+
+export function projectZcashV1Activity(
+  transactions: readonly Transaction[],
+  scope: ActivityScope
+): { items: ActivityItem[]; skippedRecordCount: number } {
+  const projected: { transaction: Transaction; item: ActivityItem }[] = []
+  const destinationReceipts = new Map<string, Transaction[]>()
+  let skippedRecordCount = 0
+  for (const transaction of transactions) {
+    try {
+      const item = parseActivityItem(mapZcashV1TransactionToActivityItem(transaction, scope), scope)
+      const hash = normalizeTxHash(transaction.txHash)
+      if (transaction.type === 'receive' && hash) {
+        const receipts = destinationReceipts.get(hash)
+        if (receipts) receipts.push(transaction)
+        else destinationReceipts.set(hash, [transaction])
+      }
+      projected.push({ transaction, item })
+    } catch {
+      skippedRecordCount += 1
+    }
+  }
+
+  const items = projected.flatMap(({ transaction, item }) => {
+    try {
+      const matchingReceipts = destinationReceipts
+        .get(normalizeTxHash(transaction.destinationTxHash))
+        ?.filter(
+          receipt =>
+            receipt.network === transaction.network &&
+            receipt.fromType === 'transparent' &&
+            receipt.to === transaction.quoteBinding?.recipient &&
+            (receipt.confirmations ?? 0) > 0
+        )
+      if (matchingReceipts?.length === 1) {
+        item = parseActivityItem(
+          mapZcashV1TransactionToActivityItem(transaction, scope, matchingReceipts[0]),
+          scope
+        )
+      }
+      const receipt = mapZcashSelfTransferReceipt(transaction, item)
+      if (!receipt) return [item]
+      const destinationPool = transaction.type === 'unshield' ? 'transparent' : 'shielded'
+      const observedReceipt = destinationReceipts
+        .get(normalizeTxHash(transaction.txHash))
+        ?.some(
+          observation =>
+            observation.network === transaction.network &&
+            observation.fromType === destinationPool &&
+            decimalToRaw(observation.amount) === receipt.snapshot?.primaryAmount?.amountRaw
+        )
+      return observedReceipt ? [item] : [item, parseActivityItem(receipt, scope)]
+    } catch {
+      return [item]
+    }
+  })
+  return { items, skippedRecordCount }
 }

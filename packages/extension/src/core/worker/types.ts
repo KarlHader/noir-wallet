@@ -6,6 +6,7 @@ import type { FundingSource, Network, ZcashBalance } from '@/types'
 import type { TransferEstimate, TransferResult } from '@/core/zcash/transfer-result'
 import type { FeeQuote, QuotedFeeEstimate } from '@/config/fee'
 import type { ZeroIndexerOptions } from '@/core/zcash/zero-indexer'
+import type { WorkerRpcErrorResponse } from './rpc-errors'
 import type {
   BallotDecision,
   PreparedVotingRound,
@@ -45,6 +46,23 @@ export interface JournalReplayOptions {
   /** Finish applying completed batches before persisting an interrupted sync. */
   allowAfterAbort?: boolean
 }
+
+export interface SyncOwner {
+  ownerId: string
+  ownerStartedAt: number
+}
+
+export type JournalSyncBatchResult =
+  | { rangeStart: number; rangeEnd: number; journalSize: number }
+  | SyncBatchStatus
+  | 'checkpoint-failed'
+
+type SyncBatchStatus =
+  | 'interrupted'
+  | 'refresh-interrupted'
+  | 'checkpoint-required'
+  | 'rewound'
+  | null
 
 /**
  * A PCZT prepared for hardware signing. `full` keeps the prover-only data
@@ -118,16 +136,32 @@ export interface RPCSchema {
     request: { globalUnlockEpoch: string }
     response: true
   }
+  'wallet.exportViewingKey': {
+    request: { walletId: string; network: Network } & (
+      | {
+          accountIndex: number
+          keyDomainId: string
+          credentialGenerationId: string
+          globalUnlockEpoch: string
+          masterKey: CryptoKey
+          capsule: ZcashCredentialCapsule
+        }
+      | { ufvk: string }
+    )
+    response: string
+  }
 
   init: {
     request: {
       walletId: string
       network: Network
       lightwalletdUrl: string
+      lightwalletdFallbackUrls?: readonly string[]
       compactBlockCdn?: { baseUrl: string } | null
       zeroIndexerOptions?: ZeroIndexerOptions | null
       dbBytes?: Uint8Array
       dbKey?: string
+      syncRecovery?: boolean
     }
     response: boolean | 'empty'
   }
@@ -183,7 +217,7 @@ export interface RPCSchema {
     response: number | null
   }
   'wallet.reset': {
-    request: { walletId?: string }
+    request: { walletId?: string; syncRecovery?: { network: Network; lightwalletdUrl: string } }
     response: boolean
   }
   'wallet.getBalance': {
@@ -253,21 +287,24 @@ export interface RPCSchema {
     request: WalletRouted & { key: string; allowDuringSyncSession?: boolean }
     response: boolean
   }
-
   'wallet.prepareSyncBatch': {
-    request: WalletRouted & { batchSize?: number; refresh?: boolean }
-    response: Uint8Array | null
+    request: WalletRouted & { batchId: string; batchSize?: number; refresh?: boolean }
+    response: Uint8Array | SyncBatchStatus
   }
   'wallet.prepareSyncBatchWithJournal': {
-    request: WalletRouted & {
-      ownerId: string
-      ownerStartedAt: number
-      batchSize?: number
-      network?: string
-      journalWalletId?: string
-      refresh?: boolean
-    }
-    response: { rangeStart: number; rangeEnd: number; journalSize: number } | null
+    request: WalletRouted &
+      SyncOwner & {
+        batchId: string
+        batchSize?: number
+        network?: string
+        journalWalletId?: string
+        refresh?: boolean
+      }
+    response: JournalSyncBatchResult
+  }
+  'wallet.interruptSyncBatch': {
+    request: WalletRouted & SyncOwner & { batchId: string }
+    response: boolean
   }
   'wallet.syncSessionSetup': {
     request: WalletRouted
@@ -282,11 +319,11 @@ export interface RPCSchema {
     response: number
   }
   'wallet.beginSyncSession': {
-    request: WalletRouted & { ownerId: string; ownerStartedAt: number }
+    request: WalletRouted & SyncOwner
     response: boolean
   }
   'wallet.endSyncSession': {
-    request: WalletRouted & { ownerId: string; ownerStartedAt: number }
+    request: WalletRouted & SyncOwner
     response: boolean
   }
   'wallet.markDirty': {
@@ -301,10 +338,13 @@ export interface RPCSchema {
     request: WalletRouted & {
       network: Network
       lightwalletdUrl: string
+      lightwalletdFallbackUrls?: readonly string[]
       compactBlockCdn?: { baseUrl: string } | null
       dbKey?: string
       recreateWorker?: boolean
       resetWallet?: boolean
+      syncRecovery?: boolean
+      requireSnapshot?: boolean
     }
     response: { generation: number }
   }
@@ -375,6 +415,7 @@ export interface RPCSchema {
       memo?: string
       fundingSource?: FundingSource
       submissionDeadline?: number
+      transparentSpend?: { approvedFeeZats?: string }
       /** ZIP-317 marginal fee per action (zatoshis); defaults to standard. */
       marginalFeeZats?: number
       feeQuoteId?: string
@@ -533,12 +574,8 @@ export interface RPCRequest<M extends RPCMethod> {
   payload: RPCSchema[M]['request']
 }
 
-export interface RPCResponse<M extends RPCMethod> {
+export interface RPCResponse<M extends RPCMethod> extends Partial<WorkerRpcErrorResponse> {
   id: string
   method: M
   result?: RPCSchema[M]['response']
-  error?: string
-  errorType?: 'timeout' | 'submission_unknown'
-  txId?: string
-  txIds?: string[]
 }

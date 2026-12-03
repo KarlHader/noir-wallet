@@ -3,8 +3,10 @@ import { parseSigningSummary } from '@/core/keyring/domain'
 import { parseTransactionGraph } from '@/core/transactions/domain'
 import { parseChainId } from '@/core/chains/registry'
 import {
+  readRheaSwapRouterName,
   RHEA_SWAP_CHAIN_CATALOG,
   normalizeRheaSwapEvmTokenAssetId,
+  type RheaSwapCatalogResult,
   type RheaSwapExecutionView,
   type RheaSwapEvmCallView,
   type RheaSwapEvmSignaturePlan,
@@ -19,7 +21,6 @@ import {
   type RheaSwapSubmissionView,
   type RheaSwapToken
 } from './rhea-swap-model'
-import type { RheaSwapCatalogResult } from './rhea-swap-service'
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/
 const RAW_AMOUNT_PATTERN = /^(0|[1-9][0-9]{0,77})$/
@@ -459,7 +460,7 @@ export function parseRheaSwapQuoteView(value: unknown): RheaSwapQuoteView {
       'receivedAt',
       'expiresAt'
     ],
-    ['alternatives', 'appFeeBps'],
+    ['alternatives', 'appFeeBps', 'routerName'],
     'RHEA Swap quote result'
   )
   if (
@@ -494,13 +495,14 @@ export function parseRheaSwapQuoteView(value: unknown): RheaSwapQuoteView {
     assertKeys(
       item,
       ['index', 'router', 'estimatedOut', 'minAmountOut'],
-      [],
+      ['routerName'],
       'RHEA Swap alternative'
     )
     if (item.index !== index + 1) throw new Error('RHEA Swap alternative index is invalid')
     return Object.freeze({
       index: item.index,
       router: readString(item.router, 'RHEA Swap alternative router', 128),
+      routerName: readRheaSwapRouterName(item.routerName),
       estimatedOut: readRawAmount(item.estimatedOut, 'RHEA Swap alternative output'),
       minAmountOut: readRawAmount(item.minAmountOut, 'RHEA Swap alternative minimum output')
     })
@@ -512,6 +514,7 @@ export function parseRheaSwapQuoteView(value: unknown): RheaSwapQuoteView {
     minAmountOut: readRawAmount(value.minAmountOut, 'RHEA Swap minimum output'),
     ...(appFeeBps === undefined ? {} : { appFeeBps }),
     router: readString(value.router, 'RHEA Swap router', 128),
+    routerName: readRheaSwapRouterName(value.routerName),
     ...(alternatives === undefined ? {} : { alternatives: Object.freeze(alternatives) }),
     receivedAt: value.receivedAt,
     expiresAt: value.expiresAt
@@ -577,7 +580,7 @@ export function parseRheaSwapReviewView(value: unknown): RheaSwapReviewView {
       'amountIn',
       'execution'
     ],
-    ['alternatives', 'timeEstimateSeconds', 'appFeeBps'],
+    ['alternatives', 'timeEstimateSeconds', 'appFeeBps', 'routerName'],
     'RHEA Swap review'
   )
   const quote = parseRheaSwapQuoteView({
@@ -586,6 +589,7 @@ export function parseRheaSwapReviewView(value: unknown): RheaSwapReviewView {
     estimatedOut: value.estimatedOut,
     minAmountOut: value.minAmountOut,
     router: value.router,
+    routerName: value.routerName,
     ...(value.appFeeBps === undefined ? {} : { appFeeBps: value.appFeeBps }),
     receivedAt: value.receivedAt,
     expiresAt: value.expiresAt,

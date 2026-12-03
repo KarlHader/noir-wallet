@@ -7,7 +7,7 @@ import {
 import {
   MemoryRheaSwapQuoteSessionStore,
   RheaSwapService
-} from '../../../src/core/services/rhea-swap/rhea-swap-service.ts'
+} from '../../../src/background/rhea-swap-service.ts'
 import { parseRheaSwapQuoteView } from '../../../src/core/services/rhea-swap/rhea-swap-runtime.ts'
 import { createRheaSwapBinding } from '../../../src/popup/services/quote-deposit-transfer-client.ts'
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { extractChangelogVersion } from '../../../scripts/extract-changelog.mjs'
 import {
   RELEASE_NEWS_MS,
   UPDATE_MARK_MS,
@@ -158,8 +159,15 @@ test("the repository's own release notes read cleanly", () => {
   for (let index = 1; index < releases.length; index += 1) {
     assert.ok(compareVersions(releases[index - 1].version, releases[index].version) > 0)
   }
-  // The release script puts each new version in both files, so the latest one has its day
-  assert.notEqual(releases[0].date, null, `CHANGELOG.md has no day for ${releases[0].version}`)
+  const [latest, previous] = releases
+  const { version } = JSON.parse(
+    readFileSync(new URL('../../extension/package.json', import.meta.url), 'utf8')
+  )
+  const firstHeading = markdown.split(/\r?\n/).find(line => line.startsWith('## '))
+  const isCandidate = latest.version === version && firstHeading === `## [${version}]`
+  extractChangelogVersion(markdown, latest.version)
+  const published = isCandidate ? previous : latest
+  assert.notEqual(published.date, null, `CHANGELOG.md has no day for ${published.version}`)
 })
 
 test('the hero note lasts 7 days from the GitHub release, and GitHub is asked only near it', () => {
