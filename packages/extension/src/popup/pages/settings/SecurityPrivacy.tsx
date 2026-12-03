@@ -36,8 +36,6 @@ export function SecurityPrivacy() {
   const [zeroIndexerSaving, setZeroIndexerSaving] = useState(false)
   const [broadcastNode, setBroadcastNode] = useState('Auto')
   const nymRouting = useNymRoutingPreference()
-  // Set when the user turns Nym routing on during this visit, not for a switch found on.
-  const [nymJustEnabled, setNymJustEnabled] = useState(false)
   const enabledRevision = useRef(0)
   const enabledLoadRevision = useRef(0)
 
@@ -140,11 +138,6 @@ export function SecurityPrivacy() {
     }
   }
 
-  const handleNymToggle = async () => {
-    const enabled = await nymRouting.toggle()
-    if (enabled !== null) setNymJustEnabled(enabled)
-  }
-
   const handleAnalyticsToggle = async () => {
     if (!isLoaded || isSaving) return
     const nextEnabled = !analyticsEnabled
@@ -226,20 +219,20 @@ export function SecurityPrivacy() {
                     aria-checked={nymRouting.enabled}
                     aria-label="Broadcast over Nym"
                     disabled={!nymRouting.loaded || nymRouting.loading || nymRouting.saving}
-                    onClick={() => void handleNymToggle()}
+                    onClick={() => void nymRouting.toggle()}
                     className="ml-auto shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
                   >
                     <Switch checked={nymRouting.enabled} />
                   </button>
                 </div>
-                {nymJustEnabled && nymRouting.enabled && (
+                {nymRouting.enabled && (
                   <p
                     role="status"
                     className="mx-4 mb-4 flex gap-2 rounded-lg bg-white/5 px-3 py-2 text-xs leading-relaxed text-muted"
                   >
                     <Icon icon="lucide:info" className="mt-0.5 size-3.5 shrink-0" />
                     <span>
-                      Nym hides your IP address, but requests through it are slower. Turn on the
+                      Nym hides your IP address, but requests through it are slower. Choose the
                       request types to route below.
                     </span>
                   </p>
