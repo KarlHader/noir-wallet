@@ -3,7 +3,7 @@ import {
   decodeBlockHeight,
   encodeBlockRangeRequest,
   encodeGrpcWebRequest,
-  encodeIronwoodSubtreeRootsRequest,
+  encodeSubtreeRootsRequest,
   parseGrpcWebResponse
 } from '../src/grpc-web'
 
@@ -11,7 +11,7 @@ test('encodes the fixed protobuf requests and gRPC-Web envelope', () => {
   expect([...encodeBlockRangeRequest(100)]).toEqual([
     0x0a, 0x02, 0x08, 0x64, 0x12, 0x02, 0x08, 0x64
   ])
-  expect([...encodeIronwoodSubtreeRootsRequest()]).toEqual([0x10, 0x02])
+  expect([...encodeSubtreeRootsRequest('ironwood', 4)]).toEqual([0x10, 0x02, 0x18, 0x04])
   expect([...encodeGrpcWebRequest(Uint8Array.from([1, 2, 3]))]).toEqual([0, 0, 0, 0, 3, 1, 2, 3])
 })
 

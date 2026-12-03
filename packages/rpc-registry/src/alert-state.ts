@@ -1,9 +1,23 @@
-import type { CheckName, ProbeResult } from './types'
+import type { CheckName, ProbeResult, SubtreePool } from './types'
 import { resultKey } from './types'
 
 export const FAILURE_THRESHOLD = 2
 export const RECOVERY_THRESHOLD = 2
 export const REMINDER_INTERVAL_MS = 60 * 60 * 1_000
+
+const SLOW_AFTER_MS: Record<CheckName, number> = {
+  GetLatestBlock: 2_000,
+  GetBlockRange: 3_000,
+  GetBlock: 3_000,
+  GetTreeState: 3_000,
+  GetTransaction: 3_000,
+  GetTaddressTxids: 3_000,
+  GetAddressUtxosStream: 5_000,
+  GetSubtreeRoots: 5_000
+}
+
+type IncidentSeverity = 'unavailable' | 'degraded'
+type ProbeIssueReason = 'high_latency' | 'retry_succeeded' | 'check_failed'
 
 export interface CheckState {
   chainId: string
@@ -12,7 +26,11 @@ export interface CheckState {
   targetId: string
   targetLabel: string
   check: CheckName
+  pool?: SubtreePool
+  fullHistory?: boolean
+  severity?: IncidentSeverity
   consecutiveFailures: number
+  consecutiveOutages?: number
   consecutiveSuccesses: number
   incidentOpen: boolean
   pendingRecovery: boolean
@@ -21,8 +39,11 @@ export interface CheckState {
   lastAlertAt?: number
   lastSuccessAt?: number
   lastFailureAt?: number
+  lastSkippedAt?: number
   lastElapsedMs?: number
   lastAttempts?: number
+  lastRootCount?: number
+  lastIssueReason?: ProbeIssueReason
   lastError?: string
   lastHeight?: number
 }
@@ -30,6 +51,7 @@ export interface CheckState {
 export interface MonitorSnapshot {
   version: 2
   checks: Record<string, CheckState>
+  lastScheduledTime?: number
 }
 
 export type NotificationKind = 'opened' | 'reminder' | 'recovery'
@@ -42,6 +64,10 @@ export interface NotificationItem {
   targetId: string
   targetLabel: string
   check: CheckName
+  pool?: SubtreePool
+  fullHistory?: boolean
+  severity?: IncidentSeverity
+  reason?: ProbeIssueReason
   elapsedMs?: number
   attempts?: number
   error?: string
@@ -81,23 +107,32 @@ export function advanceMonitorState(
   const snapshot = cloneSnapshot(previous)
 
   for (const result of results) {
-    if (result.outcome === 'skipped') continue
-
     const key = resultKey(result)
     const state = snapshot.checks[key] ?? createCheckState(result)
+    snapshot.checks[key] = state
     state.chainId = result.chainId
     state.chain = result.chain
     state.network = result.network
     state.targetId = result.targetId
     state.targetLabel = result.targetLabel
     state.check = result.check
+    state.pool = result.pool
+    state.fullHistory = result.fullHistory
+    if (result.outcome === 'skipped') {
+      state.lastSkippedAt = now
+      continue
+    }
+    state.lastSkippedAt = undefined
     state.lastElapsedMs = result.elapsedMs
     state.lastAttempts = result.attempts
+    state.lastRootCount = result.rootCount
     if (result.observedHeight !== undefined) state.lastHeight = result.observedHeight
 
-    if (result.outcome === 'success') {
-      state.lastSuccessAt = now
+    const issue = getProbeIssue(result)
+    if (result.outcome === 'success') state.lastSuccessAt = now
+    if (!issue) {
       state.consecutiveFailures = 0
+      state.consecutiveOutages = 0
       state.consecutiveSuccesses += 1
 
       if (state.incidentOpen && state.consecutiveSuccesses >= RECOVERY_THRESHOLD) {
@@ -107,9 +142,14 @@ export function advanceMonitorState(
       }
     } else {
       state.lastFailureAt = now
-      state.lastError = result.error ?? 'Unknown RPC failure'
+      state.lastIssueReason = issue.reason
+      state.lastError = issue.error
       state.consecutiveSuccesses = 0
       state.consecutiveFailures += 1
+      state.consecutiveOutages =
+        issue.severity === 'unavailable'
+          ? (state.consecutiveOutages ?? state.consecutiveFailures - 1) + 1
+          : 0
 
       if (state.pendingRecovery) {
         state.pendingRecovery = false
@@ -117,17 +157,52 @@ export function advanceMonitorState(
         state.incidentOpen = true
       } else if (!state.incidentOpen && state.consecutiveFailures >= FAILURE_THRESHOLD) {
         state.incidentOpen = true
+        state.severity = state.consecutiveOutages >= FAILURE_THRESHOLD ? 'unavailable' : 'degraded'
         state.incidentStartedAt = now
         state.lastAlertAt = undefined
       }
+      if (
+        state.incidentOpen &&
+        state.severity === 'degraded' &&
+        state.consecutiveOutages >= FAILURE_THRESHOLD
+      ) {
+        state.severity = 'unavailable'
+        state.lastAlertAt = undefined
+      }
     }
-
-    snapshot.checks[key] = state
   }
 
   return {
     snapshot,
     notifications: planNotifications(snapshot, now)
+  }
+}
+
+export function getProbeIssue(
+  result: ProbeResult
+): { severity: IncidentSeverity; reason: ProbeIssueReason; error: string } | undefined {
+  if (result.outcome === 'failure') {
+    return {
+      severity: 'unavailable',
+      reason: 'check_failed',
+      error: result.error ?? 'Unknown RPC failure'
+    }
+  }
+  const retryError = result.attemptDetails?.find(attempt => attempt.outcome === 'failure')?.error
+  const limitMs = SLOW_AFTER_MS[result.check]
+  if (result.attempts > 1) {
+    return {
+      severity: 'degraded',
+      reason: 'retry_succeeded',
+      error: `Succeeded after retry${retryError ? `: ${retryError}` : ''}`
+    }
+  }
+  if (result.elapsedMs >= limitMs) {
+    return {
+      severity: 'degraded',
+      reason: 'high_latency',
+      error: `High latency: ${result.elapsedMs}ms (threshold ${limitMs}ms)`
+    }
   }
 }
 
@@ -147,7 +222,9 @@ export function markNotificationSent(
       state.incidentStartedAt = undefined
       state.recoveredAt = undefined
       state.lastAlertAt = undefined
+      state.lastIssueReason = undefined
       state.lastError = undefined
+      state.severity = undefined
       continue
     }
 
@@ -211,6 +288,10 @@ function toNotificationItem(key: string, state: CheckState): NotificationItem {
     targetId: state.targetId,
     targetLabel: state.targetLabel,
     check: state.check,
+    pool: state.pool,
+    fullHistory: state.fullHistory,
+    severity: state.severity,
+    reason: state.lastIssueReason,
     elapsedMs: state.lastElapsedMs,
     attempts: state.lastAttempts,
     error: state.lastError,
@@ -221,12 +302,17 @@ function toNotificationItem(key: string, state: CheckState): NotificationItem {
 }
 
 function compareNotificationItems(left: NotificationItem, right: NotificationItem): number {
-  return left.targetLabel.localeCompare(right.targetLabel) || left.check.localeCompare(right.check)
+  return (
+    left.targetLabel.localeCompare(right.targetLabel) ||
+    left.check.localeCompare(right.check) ||
+    (left.pool ?? '').localeCompare(right.pool ?? '') ||
+    Number(Boolean(left.fullHistory)) - Number(Boolean(right.fullHistory))
+  )
 }
 
 function cloneSnapshot(snapshot: MonitorSnapshot): MonitorSnapshot {
   return {
-    version: 2,
+    ...snapshot,
     checks: Object.fromEntries(
       Object.entries(snapshot.checks).map(([key, state]) => [key, { ...state }])
     )

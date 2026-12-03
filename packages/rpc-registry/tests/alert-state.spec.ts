@@ -86,6 +86,44 @@ test('aggregates checks from multiple providers into one notification', () => {
   expect(notifications[0].items.map(item => item.targetId)).toEqual(['chainsafe', 'deltarpc'])
 })
 
+test('surfaces persistent slow and retried history probes without treating them as an outage', () => {
+  const healthySample = { ...success('deltarpc', 'GetSubtreeRoots'), pool: 'sapling' } as const
+  const history = { ...healthySample, fullHistory: true }
+  const slow = { ...history, elapsedMs: 5_300 }
+  const retried = {
+    ...history,
+    attempts: 2,
+    attemptDetails: [
+      { outcome: 'failure', elapsedMs: 20_000, error: 'Timed out' },
+      { outcome: 'success', elapsedMs: 120 }
+    ]
+  } satisfies ProbeResult
+
+  const first = advanceMonitorState(createEmptySnapshot(), [slow], 1)
+  const samples = advanceMonitorState(first.snapshot, [healthySample], 2)
+  const opened = advanceMonitorState(samples.snapshot, [retried], 3)
+  expect(first.notifications).toEqual([])
+  expect(samples.notifications).toEqual([])
+  expect(opened.notifications[0]).toMatchObject({
+    kind: 'opened',
+    items: [
+      {
+        pool: 'sapling',
+        fullHistory: true,
+        severity: 'degraded',
+        reason: 'retry_succeeded',
+        error: 'Succeeded after retry: Timed out'
+      }
+    ]
+  })
+  const sent = markNotificationSent(opened.snapshot, opened.notifications[0], 3)
+  const firstClean = advanceMonitorState(sent, [history], 4)
+  expect(firstClean.notifications).toEqual([])
+  expect(advanceMonitorState(firstClean.snapshot, [history], 5).notifications[0].kind).toBe(
+    'recovery'
+  )
+})
+
 function failure(targetId: string, check: CheckName = 'GetLatestBlock'): ProbeResult {
   return {
     chainId: 'zcash-mainnet',

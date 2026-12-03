@@ -78,6 +78,11 @@ export const RPC_REGISTRY: RpcRegistryDocument = {
           url: 'https://zjs.zec.rocks'
         },
         {
+          id: 'deltarpc-web',
+          label: 'DeltaRPC Singapore Proxy',
+          url: 'https://zcashwebrpc.deltarpc.com'
+        },
+        {
           id: 'deltarpc-web-1',
           label: 'DeltaRPC Singapore Proxy 1',
           url: 'https://zcashwebrpc1.deltarpc.com'

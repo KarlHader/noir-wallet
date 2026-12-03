@@ -181,6 +181,8 @@ pnpm --filter @noir-wallet/rpc-registry dev   # Local API at http://localhost:87
 
 Set `SLACK_WEBHOOK_URL` as a Worker secret for notifications. Local scheduled runs also probe external RPCs and can send notifications when this secret is configured. Failed deliveries remain pending and are retried on a later scheduled run.
 
+The monitor automatically removes a managed Zcash RPC endpoint after three consecutive failed rounds for the same check. It keeps probing the endpoint and restores it after two clean rounds and two clean results for each check that triggered removal. The first configured endpoint on each network always stays published. If the service cannot read monitoring state, it serves the configured list for that request.
+
 ## Release
 
 See the [CI/CD and release runbook](./docs/release-workflow.md) for PR development previews,

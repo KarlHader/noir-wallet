@@ -1,6 +1,12 @@
 import type { PlannedNotification } from './alert-state'
+import { getMonitorTargets } from './registry'
 
 const SLACK_TIMEOUT_MS = 5_000
+const SECTION_CONTENT_LIMIT = 2_950
+const STATUS_PAGE_URL = 'https://rpc.zknoir.com/'
+const RPC_URLS = new Map(
+  getMonitorTargets().map(target => [`${target.chainId}:${target.id}`, target.url])
+)
 
 export type SlackFetchFunction = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
@@ -34,6 +40,13 @@ export function formatSlackNotification(
   const copy = COPY[notification.kind]
   const utcTime = new Date(generatedAt).toISOString()
   const lines = notification.items.map(item => {
+    const level =
+      item.severity === 'degraded' && notification.kind === 'opened' ? 'WARN' : copy.level
+    const method = [item.check, item.pool, item.fullHistory ? 'history' : undefined]
+      .filter(Boolean)
+      .join('/')
+    const reason = notification.kind === 'recovery' || !item.reason ? '' : ` reason=${item.reason}`
+    const provider = RPC_URLS.get(`${item.chainId}:${item.targetId}`) ?? item.targetLabel
     const elapsed = item.elapsedMs === undefined ? 'unknown' : `${item.elapsedMs}ms`
     const height = item.lastHeight === undefined ? 'unknown' : String(item.lastHeight)
     const attempts = item.attempts === undefined ? 'unknown' : String(item.attempts)
@@ -42,17 +55,28 @@ export function formatSlackNotification(
         ? ''
         : ` error=${formatLogValue(item.error ?? 'Unknown RPC failure')}`
 
-    return `${utcTime} level=${copy.level} state=${copy.state} chain=${formatLogValue(item.chainId)} provider=${formatLogValue(item.targetLabel)} method=${item.check} attempts=${attempts} elapsed=${elapsed} height=${height}${error}`
+    return `${utcTime} level=${level} state=${copy.state}${reason} chain=${formatLogValue(item.chainId)} provider=${formatLogValue(provider)} method=${method} attempts=${attempts} elapsed=${elapsed} height=${height}${error}`
   })
-  const text = lines.join('\n')
+  const sections: string[] = []
+  let section = ''
+  for (const line of lines) {
+    const escaped = escapeMrkdwn(line).slice(0, SECTION_CONTENT_LIMIT)
+    if (section.length + escaped.length + 1 > SECTION_CONTENT_LIMIT) {
+      sections.push(section)
+      section = ''
+    }
+    section = section ? `${section}\n${escaped}` : escaped
+  }
+  if (section) sections.push(section)
 
   return {
-    text,
+    text: [...lines, `Zcash RPC status: ${STATUS_PAGE_URL}`].join('\n'),
     blocks: [
-      {
-        type: 'section',
-        text: { type: 'mrkdwn', text: `\`\`\`\n${escapeMrkdwn(text)}\n\`\`\`` }
-      }
+      ...sections.map(text => ({
+        type: 'section' as const,
+        text: { type: 'mrkdwn' as const, text: `\`\`\`\n${text}\n\`\`\`` }
+      })),
+      { type: 'section', text: { type: 'mrkdwn', text: `<${STATUS_PAGE_URL}|Zcash RPC status>` } }
     ]
   }
 }
