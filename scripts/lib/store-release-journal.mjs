@@ -239,7 +239,7 @@ async function responseBytes(response, limit) {
   return bytes
 }
 
-async function githubGet(fetchImpl, repository, token, route, archive = false) {
+async function githubResponse(fetchImpl, repository, token, route, archive = false) {
   const apiUrl = `${API}/repos/${repository}/${route}`
   let response
   try {
@@ -276,6 +276,11 @@ async function githubGet(fetchImpl, repository, token, route, archive = false) {
   }
   if (!response.ok)
     throw new Error(`GitHub release journal request failed (HTTP ${response.status})`)
+  return response
+}
+
+async function githubGet(fetchImpl, repository, token, route, archive = false) {
+  const response = await githubResponse(fetchImpl, repository, token, route, archive)
   return archive ? responseBytes(response, MAX_ARCHIVE_BYTES) : response.json()
 }
 
@@ -429,14 +434,15 @@ export async function loadReleaseJournal({
     throw new Error('GitHub journal credentials and fetch are required')
   }
   const prefix = `cws-${expected.extensionId}-${expected.version}-`
-  const artifacts = []
+  const selected = []
   for (let page = 1; page <= 20; page++) {
-    const data = await githubGet(
+    const response = await githubResponse(
       fetchImpl,
       repository,
       token,
       `actions/artifacts?per_page=100&page=${page}`
     )
+    const data = await response.json()
     if (
       !Number.isSafeInteger(data?.total_count) ||
       data.total_count < 0 ||
@@ -445,15 +451,15 @@ export async function loadReleaseJournal({
     ) {
       throw new Error('Invalid release journal artifact inventory')
     }
-    artifacts.push(...data.artifacts)
-    if (artifacts.length >= data.total_count) break
+    for (const artifact of data.artifacts) {
+      const identity = artifactIdentity(artifact, prefix)
+      if (identity) selected.push({ artifact, identity })
+    }
+    if (!/;\s*rel="next"/i.test(response.headers.get('link') ?? '')) break
     if (page === 20 || data.artifacts.length === 0) {
       throw new Error('Release journal artifact inventory is incomplete')
     }
   }
-  const selected = artifacts
-    .map(artifact => ({ artifact, identity: artifactIdentity(artifact, prefix) }))
-    .filter(item => item.identity)
   const workflow = await githubGet(
     fetchImpl,
     repository,

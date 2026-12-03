@@ -141,10 +141,15 @@ function githubFixture(artifacts, options = {}) {
         : page === 1
           ? artifacts
           : []
-      return Response.json({
-        total_count: artifacts.length,
-        artifacts: selected.map(({ bytes, ...item }) => item)
-      })
+      const nextPage = new URL(url)
+      nextPage.searchParams.set('page', String(page + 1))
+      return Response.json(
+        {
+          total_count: options.artifactTotal ?? artifacts.length,
+          artifacts: selected.map(({ bytes, ...item }) => item)
+        },
+        { headers: options.pageSize * page < artifacts.length ? { Link: `<${nextPage}>; rel="next"` } : {} }
+      )
     }
     if (route === 'actions/workflows/publish-extension.yml') {
       return Response.json({ id: 42, path: '.github/workflows/publish-extension.yml' })
@@ -328,7 +333,7 @@ describe('Store release journal', () => {
       id: index + 1,
       name: `other-${index}`
     }))
-    const { value, calls } = await restore([...filler, target], { pageSize: 100 })
+    const { value, calls } = await restore([...filler, target], { pageSize: 100, artifactTotal: 102 })
     assert.deepEqual(value.upload, result())
     assert.ok(calls.some(call => call.url.includes('page=2')))
 
