@@ -5,6 +5,7 @@ import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import { getFullZcashRecoveryBirthdayHeight } from '@/core/wallet/birthday-height'
 import { cn } from '@/lib/utils'
 import dayjs from '@/lib/dayjs'
+import { useOnboardingTranslation } from '../onboarding/useOnboardingTranslation'
 
 export type ZcashHistoryMode = 'new' | 'restore'
 export type ZcashRestoreMethod = 'date' | 'height'
@@ -32,19 +33,20 @@ export function ZcashHistoryFields({
   onSyncDateChange,
   onSyncHeightChange
 }: ZcashHistoryFieldsProps) {
+  const { t, locale } = useOnboardingTranslation()
   const fullRecoveryHeight = getFullZcashRecoveryBirthdayHeight(DEFAULT_NETWORK)
 
   return (
     <>
       {!requireRestore && (
-        <div role="radiogroup" aria-label="Zcash account setup" className="space-y-2">
+        <div role="radiogroup" aria-label={t('zcashSetup')} className="space-y-2">
           <HistoryChoice
-            title="New Zcash Account"
+            title={t('newZcashAccount')}
             selected={historyMode === 'new'}
             onSelect={() => onHistoryModeChange('new')}
           />
           <HistoryChoice
-            title="Restore Zcash Account"
+            title={t('restoreZcashAccount')}
             selected={historyMode === 'restore'}
             onSelect={() => onHistoryModeChange('restore')}
           />
@@ -55,17 +57,17 @@ export function ZcashHistoryFields({
         <div className={cn('space-y-3', !requireRestore && 'mt-4 border-t border-white/10 pt-4')}>
           <div
             role="radiogroup"
-            aria-label="Zcash history start"
+            aria-label={t('zcashHistoryStart')}
             className="grid grid-cols-2 gap-2"
           >
             <RestoreMethodChoice
-              label="Date"
+              label={t('date')}
               icon="lucide:calendar-days"
               selected={restoreMethod === 'date'}
               onSelect={() => onRestoreMethodChange('date')}
             />
             <RestoreMethodChoice
-              label="Block height"
+              label={t('blockHeight')}
               icon="lucide:blocks"
               selected={restoreMethod === 'height'}
               onSelect={() => onRestoreMethodChange('height')}
@@ -73,26 +75,31 @@ export function ZcashHistoryFields({
           </div>
           {restoreMethod === 'height' ? (
             <div>
-              <label className="mb-2 block text-sm text-muted">Block height</label>
+              <label className="mb-2 block text-sm text-muted">{t('blockHeight')}</label>
               <Input
                 type="text"
                 inputMode="numeric"
                 value={syncHeight}
                 onChange={event => onSyncHeightChange(event.target.value)}
-                placeholder={`At least ${fullRecoveryHeight.toLocaleString()}`}
-                aria-label="Zcash birthday height"
+                placeholder={t('minimumHeight', {
+                  height: fullRecoveryHeight.toLocaleString(locale)
+                })}
+                aria-label={t('birthdayHeight')}
                 className="h-[45px] rounded-xl font-mono"
               />
             </div>
           ) : (
             <div>
-              <label className="mb-2 block text-sm text-muted">Recovery start date</label>
+              <label className="mb-2 block text-sm text-muted">{t('recoveryStartDate')}</label>
               <DatePicker
                 value={syncDate}
                 onChange={onSyncDateChange}
-                ariaLabel="First ZEC transaction date"
+                ariaLabel={t('firstTransactionDate')}
                 minDate={dayjs(DEFAULT_NETWORK === 'mainnet' ? '2018-10-01' : '2018-01-01')}
-                placeholder="Select date"
+                placeholder={t('selectDate')}
+                locale={locale === 'en' ? undefined : locale}
+                previousMonthLabel={t('previousMonth')}
+                nextMonthLabel={t('nextMonth')}
               />
             </div>
           )}

@@ -1,8 +1,10 @@
 import { PasswordForm } from '../../components/auth/PasswordForm'
 import { useNavigate } from '../../provider/Router'
 import { useOnboardingStore } from '@/store/onboarding-store'
+import { useOnboardingTranslation } from '@/popup/components/onboarding/useOnboardingTranslation'
 
 export function Password() {
+  const { t } = useOnboardingTranslation()
   const { navigate, goBack } = useNavigate()
   const { setPassword } = useOnboardingStore()
 
@@ -20,9 +22,9 @@ export function Password() {
   return (
     <PasswordForm
       mode="create"
-      title="Create Password"
-      description="This password is used to unlock your wallet. We cannot reset this password. If you lose it, you'll need to restore your wallet using your Secret Recovery Phrase."
-      submitText="Create"
+      title={t('createPassword')}
+      description={t('createPasswordDescription')}
+      submitText={t('create')}
       showTerms={true}
       onSubmit={handleSubmit}
       onBack={handleBack}

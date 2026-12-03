@@ -1,19 +1,21 @@
 import { useMemo } from 'react'
 import { getPasswordStrength } from '@/core/wallet/password-policy'
+import { useOnboardingTranslation } from '../onboarding/useOnboardingTranslation'
 
 interface PasswordStrengthProps {
   password: string
 }
 
 export function PasswordStrength({ password }: PasswordStrengthProps) {
+  const { t } = useOnboardingTranslation()
   const { strength, score } = useMemo(() => getPasswordStrength(password), [password])
 
-  const strengthColors = {
-    'Too Weak': 'bg-danger',
-    Weak: 'bg-warning',
-    Medium: 'bg-warning',
-    Strong: 'bg-success'
-  }
+  const feedback = {
+    'Too Weak': { color: 'bg-danger', label: t('strengthTooWeak') },
+    Weak: { color: 'bg-warning', label: t('strengthWeak') },
+    Medium: { color: 'bg-warning', label: t('strengthMedium') },
+    Strong: { color: 'bg-success', label: t('strengthStrong') }
+  }[strength]
 
   const maxBars = 4
   const filledBars = Math.min(score, maxBars)
@@ -27,12 +29,12 @@ export function PasswordStrength({ password }: PasswordStrengthProps) {
           <div
             key={i}
             className={`h-1.5 flex-1 rounded-full transition-colors duration-300 ${
-              i < filledBars ? strengthColors[strength] : 'bg-white/20'
+              i < filledBars ? feedback.color : 'bg-white/20'
             }`}
           />
         ))}
       </div>
-      <p className="text-xs text-default-500">{strength}</p>
+      <p className="text-xs text-default-500">{feedback.label}</p>
     </div>
   )
 }

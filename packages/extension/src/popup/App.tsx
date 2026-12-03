@@ -108,6 +108,9 @@ const LedgerSign = lazy(() =>
   import('./pages/hardware/LedgerSign').then(module => ({ default: module.LedgerSign }))
 )
 import { useActiveAccountNetworks } from './hooks/useActiveAccountNetworks'
+import { useSoftwareWalletLocale } from './i18n/software-wallet-locale'
+import { useTranslation } from './i18n'
+import { onboardingMessages } from './i18n/onboarding-messages'
 
 const multichainSendEnabled =
   resolveEvmFeatureRuntimePolicy(__ENABLED_CHAIN_FEATURE_FLAGS__).newOperationsEnabled ||
@@ -289,6 +292,8 @@ function AppRoutes() {
 }
 
 function AppContent() {
+  const softwareWalletLocale = useSoftwareWalletLocale()
+  const { t: onboardingText } = useTranslation(onboardingMessages, softwareWalletLocale ?? 'en')
   const { isLoading, initializationFailure, retryInitialization } = useAppRouting()
   const location = useLocation()
   const { navigate } = useNavigate()
@@ -384,21 +389,14 @@ function AppContent() {
     const isUpgradeFailure = initializationFailure === 'upgrade'
 
     return (
-      <div className="page-container">
+      <div lang={softwareWalletLocale} className="page-container">
         <PageHeader />
         <BlockingWalletFailure
-          title={isUpgradeFailure ? 'Wallet upgrade failed' : 'Wallet startup failed'}
-          description={
-            isUpgradeFailure
-              ? 'Noir Wallet could not finish upgrading this wallet. It will stay locked until the upgrade completes.'
-              : 'Noir Wallet could not finish starting. The wallet will remain unavailable until startup succeeds.'
-          }
-          assurance={
-            isUpgradeFailure
-              ? 'Your existing wallet data is still stored on this device. Noir Wallet will not open a partially upgraded wallet.'
-              : 'Wallet data on this device has not been cleared. Retry to start Noir Wallet again.'
-          }
+          title={onboardingText(isUpgradeFailure ? 'upgradeFailed' : 'startupFailed')}
+          description={onboardingText(isUpgradeFailure ? 'upgradeLocked' : 'startupUnavailable')}
+          assurance={onboardingText(isUpgradeFailure ? 'upgradeAssurance' : 'startupDataRetained')}
           isRetrying={isLoading}
+          retryLabel={onboardingText('retry')}
           onRetry={() => void retryInitialization()}
         />
       </div>
@@ -422,7 +420,7 @@ function AppContent() {
           location.pathname === '/view-seed-phrase' &&
           new URLSearchParams(location.search).get('backup') === '1'
         ) && <SecretPhraseBackupBanner />}
-      <div className="flex min-h-0 flex-1 items-center justify-center">
+      <div lang={softwareWalletLocale} className="flex min-h-0 flex-1 items-center justify-center">
         <AppRoutes />
       </div>
     </div>

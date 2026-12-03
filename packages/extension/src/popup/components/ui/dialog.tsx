@@ -40,6 +40,7 @@ function DialogContent({
   overlayClassName,
   children,
   showCloseButton = true,
+  closeLabel = 'Close',
   position = 'center',
   scroll = 'content',
   fixedHeight = false,
@@ -47,6 +48,7 @@ function DialogContent({
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   overlayClassName?: string
   showCloseButton?: boolean
+  closeLabel?: string
   position?: 'center' | 'bottom' | 'fullscreen'
   scroll?: 'content' | 'body'
   fixedHeight?: boolean
@@ -75,7 +77,7 @@ function DialogContent({
       >
         <path d="m18 6-12 12M6 6l12 12" />
       </svg>
-      <span className="sr-only">Close</span>
+      <span className="sr-only">{closeLabel}</span>
     </DialogPrimitive.Close>
   ) : null
 

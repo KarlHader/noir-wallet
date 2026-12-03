@@ -1,3 +1,4 @@
+import { SendCopyScope } from '@/popup/i18n/send-scope'
 import { useEffect, useRef, useState } from 'react'
 import { PageHeader } from '../../components/common/PageHeader'
 import { StandardTransactionResult } from '../../components/transaction/StandardTransactionResult'
@@ -793,33 +794,37 @@ export function TransactionOutcome() {
     return (
       <div className="page-container">
         <PageHeader title="" />
-        <StandardTransactionResult
-          activityView={resultActivityView}
-          step={resultStep}
-          phaseLayout={data.operation === 'send'}
-          operation={
-            data.operation ??
-            (resultTransaction?.type === 'shield' || resultTransaction?.type === 'unshield'
-              ? 'move'
-              : 'send')
-          }
-          amount={data.amount}
-          fromAddress={data.fromAddress}
-          toAddress={data.toAddress}
-          txHash={resultView?.txHash}
-          timestamp={resultView?.timestamp}
-          error={data.error}
-          customTitle={recordCopy?.title ?? data.customTitle}
-          customDescription={recordCopy?.description ?? pendingDescription}
-          showFrom={data.showFrom}
-          showTo={data.showTo}
-          showTxHash={data.showTxHash}
-          showTime={data.showTime}
-          extraDetails={data.extraDetails}
-          failureAction={failureAction}
-          onDone={handleDone}
-          onCancel={resultStep === 'failed' ? handleCancel : undefined}
-        />
+        <SendCopyScope
+          enabled={data.operation === 'send' && retry?.draft.fundingSource === 'transparent'}
+        >
+          <StandardTransactionResult
+            activityView={resultActivityView}
+            step={resultStep}
+            phaseLayout={data.operation === 'send'}
+            operation={
+              data.operation ??
+              (resultTransaction?.type === 'shield' || resultTransaction?.type === 'unshield'
+                ? 'move'
+                : 'send')
+            }
+            amount={data.amount}
+            fromAddress={data.fromAddress}
+            toAddress={data.toAddress}
+            txHash={resultView?.txHash}
+            timestamp={resultView?.timestamp}
+            error={data.error}
+            customTitle={recordCopy?.title ?? data.customTitle}
+            customDescription={recordCopy?.description ?? pendingDescription}
+            showFrom={data.showFrom}
+            showTo={data.showTo}
+            showTxHash={data.showTxHash}
+            showTime={data.showTime}
+            extraDetails={data.extraDetails}
+            failureAction={failureAction}
+            onDone={handleDone}
+            onCancel={resultStep === 'failed' ? handleCancel : undefined}
+          />
+        </SendCopyScope>
         {speedUpSheet}
       </div>
     )

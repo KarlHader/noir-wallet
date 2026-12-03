@@ -9,6 +9,9 @@ import { getNewPasswordValidationError, isNewPasswordValid } from '@/core/wallet
 import { classifyError } from '@/lib/errors'
 import { openModal } from '../../provider/ModalManager'
 import { TermsOfUse } from '../../pages/settings/TermsOfUse'
+import { useOnboardingTranslation } from '../onboarding/useOnboardingTranslation'
+import { useTranslation } from '@/popup/i18n'
+import { shellMessages } from '@/popup/i18n/shell-messages'
 
 type PasswordFormMode = 'create' | 'import' | 'change'
 
@@ -31,6 +34,8 @@ export function PasswordForm({
   onSubmit,
   onBack
 }: PasswordFormProps) {
+  const { t, locale, errorText } = useOnboardingTranslation()
+  const { t: shellText } = useTranslation(shellMessages, locale)
   const [currentPassword, setCurrentPassword] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -39,6 +44,8 @@ export function PasswordForm({
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   const passwordError = password ? getNewPasswordValidationError(password) : null
+  const passwordLength = { min: PASSWORD_POLICY.MIN_LENGTH, max: PASSWORD_POLICY.MAX_LENGTH }
+  const [termsPrefix, termsSuffix] = t('agreeToTerms').split('{terms}')
   const isValid =
     isNewPasswordValid(password) &&
     password === confirmPassword &&
@@ -81,35 +88,28 @@ export function PasswordForm({
           )}
 
           <PasswordInput
-            label={mode === 'change' ? 'New Password' : 'Password'}
+            label={mode === 'change' ? 'New Password' : t('password')}
             value={password}
             onChange={setPassword}
             placeholder={
-              mode === 'change'
-                ? 'Enter new password'
-                : `${PASSWORD_POLICY.MIN_LENGTH}–${PASSWORD_POLICY.MAX_LENGTH} characters`
+              mode === 'change' ? 'Enter new password' : t('passwordLength', passwordLength)
             }
-            error={passwordError ?? undefined}
+            error={passwordError ? errorText(passwordError, 'passwordInvalid') : undefined}
           />
 
           <PasswordStrength password={password} />
 
           <PasswordInput
-            label="Confirm Password"
+            label={t('confirmPassword')}
             value={confirmPassword}
             onChange={setConfirmPassword}
-            placeholder="Confirm password"
+            placeholder={t('confirmPasswordPlaceholder')}
             error={
-              error ||
-              (confirmPassword && password !== confirmPassword
-                ? 'Passwords do not match'
-                : undefined)
+              (error && errorText(error, mode === 'import' ? 'importFailed' : 'createFailed')) ||
+              (confirmPassword && password !== confirmPassword ? t('passwordsMismatch') : undefined)
             }
           />
-          <div className="text-xs text-muted">
-            * Use {PASSWORD_POLICY.MIN_LENGTH}–{PASSWORD_POLICY.MAX_LENGTH} characters. Spaces and
-            symbols are allowed; your password is used exactly as entered.
-          </div>
+          <div className="text-xs text-muted">{t('passwordInstructions', passwordLength)}</div>
         </div>
       </div>
 
@@ -121,19 +121,21 @@ export function PasswordForm({
               onChange={setAgreedToTerms}
               label={
                 <span>
-                  I agree to the{' '}
+                  {termsPrefix}
                   <button
                     type="button"
                     onClick={() =>
                       openModal({
                         showCloseButton: true,
+                        closeLabel: shellText('close'),
                         body: () => <TermsOfUse embedded />
                       })
                     }
                     className="text-muted hover:text-foreground underline cursor-pointer"
                   >
-                    Terms of Use
+                    {t('termsOfUse')}
                   </button>
+                  {termsSuffix}
                 </span>
               }
             />
@@ -144,7 +146,7 @@ export function PasswordForm({
           disabled={!isValid || isSubmitting}
           className="w-full h-[45px]"
         >
-          {isSubmitting ? 'Processing...' : submitText}
+          {isSubmitting ? t('processing') : submitText}
         </Button>
       </div>
     </div>

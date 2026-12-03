@@ -4,6 +4,7 @@ import { ChainIcon } from '../common/ChainIcon'
 import type { AccountNetworkFamily } from '@/core/wallet/account-network-selection'
 import { formatSortAddress } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useOnboardingTranslation } from '../onboarding/useOnboardingTranslation'
 
 const FAMILY_LABELS: Record<AccountNetworkFamily, string> = {
   zcash: 'Zcash',
@@ -39,6 +40,7 @@ export function AccountNetworkFamilyChoices({
   readonly hideMissingAddressPreviews?: boolean
   readonly variant?: 'default' | 'import' | 'management'
 }) {
+  const { t } = useOnboardingTranslation()
   const initial = initialSelectedFamilies ?? selectedFamilies
   const orderedFamilies =
     variant === 'management'
@@ -54,7 +56,7 @@ export function AccountNetworkFamilyChoices({
     <div
       className={variant === 'management' ? 'space-y-2' : 'space-y-1'}
       role="group"
-      aria-label="Account networks"
+      aria-label={t('accountNetworks')}
     >
       {orderedFamilies.map(family => {
         const checked = selectedFamilies.includes(family)
@@ -101,7 +103,7 @@ export function AccountNetworkFamilyChoices({
                     (variant === 'import' || variant === 'management') && 'text-base'
                   )}
                 >
-                  {FAMILY_LABELS[family]}
+                  {family === 'evm' ? t('evmNetworks') : FAMILY_LABELS[family]}
                 </span>
                 {addressPreviews &&
                   (!hideMissingAddressPreviews ||
@@ -110,12 +112,14 @@ export function AccountNetworkFamilyChoices({
                     <span
                       className="mt-0.5 block truncate font-mono text-xs text-muted"
                       title={addressPreviews[family]}
-                      aria-label={`${FAMILY_LABELS[family]} address`}
+                      aria-label={t('networkAddress', {
+                        network: family === 'evm' ? t('evmNetworks') : FAMILY_LABELS[family]
+                      })}
                     >
                       {addressPreviews[family]
                         ? formatSortAddress(addressPreviews[family])
                         : addressesLoading
-                          ? 'Loading…'
+                          ? t('loading')
                           : '—'}
                     </span>
                   )}
@@ -134,7 +138,7 @@ export function AccountNetworkFamilyChoices({
                       : selectedFamilies.filter(item => item !== family)
                   )
                 }
-                aria-label={FAMILY_LABELS[family] ?? family}
+                aria-label={family === 'evm' ? t('evmNetworks') : FAMILY_LABELS[family]}
                 className={cn(
                   'size-6 rounded-md data-[state=checked]:bg-foreground data-[state=checked]:text-background data-[state=checked]:border-foreground',
                   variant === 'import' && 'size-5'
@@ -155,10 +159,7 @@ export function AccountNetworkFamilyChoices({
                   className="mt-0.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span>
-                  Zcash synchronization takes time. Uncheck Zcash if you don’t need it now. You can
-                  add it later.
-                </span>
+                <span>{t('zcashSyncWarning')}</span>
               </div>
             )}
           </div>

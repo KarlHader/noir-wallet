@@ -23,7 +23,8 @@ import type {
 import { AmountDisplay } from '../common/AmountDisplay'
 import { ChainIcon } from '../common/ChainIcon'
 import { CopyFeedbackIcon, CopyToast, useCopyToClipboard } from '../common/CopyToast'
-import { DetailRow } from '../common/DetailRow'
+import { DetailRow as BaseDetailRow, type DetailRowProps } from '../common/DetailRow'
+import { useSendCopy } from '@/popup/i18n/send-scope'
 import { AccountDomainBadge } from '../account/AccountDomainBadge'
 import { PrivateAddressWarningDialog } from '../account/PrivateAddressWarningDialog'
 import { ZcashFundingBadge } from '../zcash/ZcashFundingBadge'
@@ -594,7 +595,13 @@ function ActivityTransactionAccountRoute({ view }: { readonly view: ActivityTran
   )
 }
 
+function DetailRow({ label, children }: DetailRowProps) {
+  const { copy } = useSendCopy()
+  return <BaseDetailRow label={copy(label)}>{children}</BaseDetailRow>
+}
+
 export function ActivityTransactionStatus({ view }: { readonly view: ActivityTransactionView }) {
+  const { copy } = useSendCopy()
   const cancellation = getActivityCancellationPresentation(view.item)
   return (
     <>
@@ -603,7 +610,7 @@ export function ActivityTransactionStatus({ view }: { readonly view: ActivityTra
           data-activity-status-value
           className={cn('text-sm', getTransactionStatusToneClassName(view.statusTone))}
         >
-          {view.statusLabel}
+          {copy(view.statusLabel)}
         </span>
       </DetailRow>
       {cancellation && (

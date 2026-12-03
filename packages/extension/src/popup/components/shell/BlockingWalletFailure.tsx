@@ -6,6 +6,7 @@ interface BlockingWalletFailureProps {
   assurance: string
   isRetrying: boolean
   onRetry: () => void
+  retryLabel?: string
 }
 
 export function BlockingWalletFailure({
@@ -13,7 +14,8 @@ export function BlockingWalletFailure({
   description,
   assurance,
   isRetrying,
-  onRetry
+  onRetry,
+  retryLabel
 }: BlockingWalletFailureProps) {
   return (
     <div className="flex h-full flex-col">
@@ -41,6 +43,7 @@ export function BlockingWalletFailure({
           message={description}
           onRetry={onRetry}
           retrying={isRetrying}
+          retryLabel={retryLabel}
         />
         <div className="mt-6 flex w-full max-w-sm gap-3 rounded-2xl border border-border bg-card p-4 text-left">
           <svg

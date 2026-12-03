@@ -2,6 +2,8 @@ import { isZcashHardwareKeySource } from '@/core/wallet/hardware-wallet-data'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { Icon } from '@iconify/react'
+import { useTranslation } from '@/popup/i18n'
+import { portfolioMessages } from '@/popup/i18n/portfolio-messages'
 import Big from '@/lib/big'
 import { parseAssetId } from '@/core/chains/registry'
 import { supportsEvmPrivateExecution } from '@/core/chains/evm'
@@ -342,6 +344,14 @@ export function AssetDetail() {
           ? 'all'
           : initialDomain
   const actionDomain = detailMode === 'private' ? 'private' : 'public'
+  const { t } = useTranslation(
+    portfolioMessages,
+    (initialDomain === 'public' || initialDomain === 'all') &&
+      (detailMode === 'public' || detailMode === 'all') &&
+      chain?.chain.family !== 'bitcoin'
+      ? undefined
+      : 'en'
+  )
   const activityFilterDomain = detailMode === 'all' ? undefined : detailMode
   const selectDetailMode = (domain: AssetDomain) => {
     const query = new URLSearchParams(searchParams)
@@ -682,8 +692,8 @@ export function AssetDetail() {
   ) {
     return (
       <div className="page-container">
-        <PageHeader title="Asset details" showBack />
-        <div role="status" aria-label="Loading asset" className="page-content space-y-4">
+        <PageHeader title={t('assetDetails')} showBack />
+        <div role="status" aria-label={t('loadingAsset')} className="page-content space-y-4">
           <div className="flex flex-col items-center pt-1">
             <Skeleton className="size-12 rounded-full" />
             <Skeleton className="mt-4 h-7 w-36" />
@@ -700,7 +710,7 @@ export function AssetDetail() {
           </div>
           <div className="border-t border-border pt-4">
             <Skeleton className="h-4 w-24" />
-            <ListSkeleton rows={2} label="Loading activity" className="mt-2 px-0 py-1" />
+            <ListSkeleton rows={2} label={t('loadingActivity')} className="mt-2 px-0 py-1" />
           </div>
         </div>
       </div>
@@ -719,15 +729,16 @@ export function AssetDetail() {
       (status === 'error' || assetRefreshFailed || accountNetworksError)
     return (
       <div className="page-container">
-        <PageHeader title="Asset details" showBack />
+        <PageHeader title={t('assetDetails')} showBack />
         <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
           <Icon icon="lucide:circle-alert" width={40} height={40} className="text-muted" />
           <p className={cn('mt-4 text-base font-medium', !refreshFailed && 'text-muted')}>
-            Asset unavailable
+            {t('assetUnavailable')}
           </p>
           {refreshFailed ? (
             <InlineError
-              message="This asset could not be refreshed. Check your connection."
+              message={t('refreshAssetFailed')}
+              retryLabel={t('retry')}
               onRetry={() => {
                 if (accountNetworksError) void refreshAccountNetworks()
                 if (assetRefreshFailed)
@@ -737,9 +748,7 @@ export function AssetDetail() {
               className="mt-4 w-full text-left"
             />
           ) : (
-            <p className="mt-1 text-sm leading-5 text-muted">
-              This asset is not available for the active Wallet and Account.
-            </p>
+            <p className="mt-1 text-sm leading-5 text-muted">{t('assetNotInAccount')}</p>
           )}
         </div>
       </div>
@@ -823,13 +832,13 @@ export function AssetDetail() {
     <div className="flex justify-center border-t border-border/60 px-5 py-4 text-xs">
       <a
         href={historyUrl}
-        aria-label="More activity on the block explorer"
+        aria-label={t('moreActivityOnExplorer')}
         target="_blank"
         rel="noopener noreferrer"
         referrerPolicy="no-referrer"
         className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
       >
-        More
+        {t('more')}
         <Icon icon="lucide:external-link" width={12} height={12} aria-hidden="true" />
       </a>
     </div>
@@ -841,7 +850,7 @@ export function AssetDetail() {
     return (
       <div className="page-container">
         <CopyToast show={showToast} error={copyFailed} message="Address copied" />
-        <PageHeader title="Token details" showBack onBack={goBack} />
+        <PageHeader title={t('tokenDetails')} showBack onBack={goBack} />
         <div className="page-content">
           <div className="flex items-center gap-3 py-5">
             <TokenIcon
@@ -857,7 +866,7 @@ export function AssetDetail() {
           </div>
           <dl className="divide-y divide-border/60">
             <div className="flex justify-between gap-4 py-4 text-sm">
-              <dt className="text-muted">Network</dt>
+              <dt className="text-muted">{t('network')}</dt>
               <dd>{chain.chain.displayName}</dd>
             </div>
             {preferredBitcoinAddress && (
@@ -892,12 +901,12 @@ export function AssetDetail() {
             {contractAddress && (
               <div className="flex items-center gap-3 py-4">
                 <div className="min-w-0 flex-1">
-                  <dt className="text-xs text-muted">Contract address</dt>
+                  <dt className="text-xs text-muted">{t('contractAddress')}</dt>
                   <dd className="mt-2 break-all font-mono text-sm">{contractAddress}</dd>
                 </div>
                 <button
                   type="button"
-                  aria-label="Copy contract address"
+                  aria-label={t('copyContractAddress')}
                   onClick={() => void copyToClipboard(contractAddress, 'contract-address')}
                   className="wallet-interactive flex size-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-white/10 hover:text-foreground"
                 >
@@ -960,7 +969,7 @@ export function AssetDetail() {
       />
 
       <PageTabsList
-        aria-label="Balance view"
+        aria-label={t('balanceView')}
         className="h-11 w-full shrink-0 border-b border-white/8 px-5"
       >
         {detailModes.map(({ value, label }) => (
@@ -972,7 +981,7 @@ export function AssetDetail() {
               (Boolean(confidentialOnlyDetail) && value === 'public')
             }
           >
-            {label}
+            {value === 'public' ? t('public') : value === 'all' ? t('total') : label}
           </PageTabsTrigger>
         ))}
       </PageTabsList>
@@ -1160,7 +1169,7 @@ export function AssetDetail() {
         )}
 
         {detailMode === 'all' && chain.chain.family === 'evm' && (
-          <section className="py-2" aria-label="Account balances">
+          <section className="py-2" aria-label={t('accountBalances')}>
             {detailModes
               .map(({ value }) => value)
               .filter(
@@ -1334,10 +1343,13 @@ export function AssetDetail() {
         )}
 
         {detailMode === 'all' && hasPendingBalance && !isZcashAsset && (
-          <section className="space-y-3 border-t border-border py-4" aria-label="Balance breakdown">
-            <h2 className="text-sm font-semibold">Balance</h2>
+          <section
+            className="space-y-3 border-t border-border py-4"
+            aria-label={t('balanceBreakdown')}
+          >
+            <h2 className="text-sm font-semibold">{t('balance')}</h2>
             <div className="flex items-center justify-between gap-4 text-sm">
-              <span className="text-muted">Pending</span>
+              <span className="text-muted">{t('pending')}</span>
               <span
                 className="min-w-0 break-all text-right text-sm"
                 title={`${formatBaseUnitAmount(asset.balance.pendingRaw, asset.metadata.decimals)} ${formatSymbol(asset.metadata.symbol)}`}
@@ -1350,7 +1362,7 @@ export function AssetDetail() {
 
         {detailMode !== 'all' && (
           <section className="border-t border-border pt-4">
-            <h2 className="text-sm font-semibold">Recent activity</h2>
+            <h2 className="text-sm font-semibold">{t('recentActivity')}</h2>
             <div className="-mx-5 mt-2">
               <MultichainActivityPanel
                 walletId={effectiveWalletId}

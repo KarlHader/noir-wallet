@@ -83,6 +83,8 @@ import {
 } from '../services/swap-token-selection'
 import { useSwapPreferences } from '@/store/swap-store'
 import { isRetainedV1ZcashOnlyAccount } from '@/core/wallet/account-network-selection'
+import { useTranslation } from '@/popup/i18n'
+import { portfolioMessages } from '@/popup/i18n/portfolio-messages'
 
 const evmOperationsEnabled = resolveEvmFeatureRuntimePolicy(
   __ENABLED_CHAIN_FEATURE_FLAGS__
@@ -90,6 +92,7 @@ const evmOperationsEnabled = resolveEvmFeatureRuntimePolicy(
 const canUseSharedPortfolioTotalCache = __ENABLED_CHAIN_FEATURE_FLAGS__.length > 1
 
 export function Home() {
+  const { t: navCopy } = useTranslation(portfolioMessages)
   const openResyncZcash = useResyncZcash()
   const { confirm } = useDialog()
   const navigate = useNavigate()
@@ -762,8 +765,8 @@ export function Home() {
             <PopoverTrigger asChild>
               <button
                 type="button"
-                aria-label="Open menu"
-                title="Menu"
+                aria-label={navCopy('openMenu')}
+                title={navCopy('menu')}
                 className="wallet-interactive flex size-7 items-center justify-center rounded-md hover:bg-white/10 active:bg-white/15 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
               >
                 <Icon icon="lucide:menu" width={21} height={21} />
@@ -773,9 +776,9 @@ export function Home() {
               <SidebarModeToggle compact />
               {(
                 [
-                  ['Accounts', 'lucide:wallet', '/account-list'],
-                  ['DApp connections', 'lucide:plug', '/dapp-connections'],
-                  ['Settings', 'lucide:settings', '/settings']
+                  ['accounts', 'lucide:wallet', '/account-list'],
+                  ['dappConnections', 'lucide:plug', '/dapp-connections'],
+                  ['settings', 'lucide:settings', '/settings']
                 ] as const
               ).map(([label, icon, path]) => (
                 <button
@@ -790,7 +793,7 @@ export function Home() {
                   className="wallet-interactive flex h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm hover:bg-white/5 active:bg-white/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Icon icon={icon} width={16} height={16} />
-                  {label}
+                  {navCopy(label)}
                 </button>
               ))}
             </PopoverContent>
@@ -852,7 +855,12 @@ export function Home() {
           {accountNetworksError && !accountResolving && !storageV2Account && (
             <InlineError
               className="mb-4 px-5"
-              message="Unable to load account addresses"
+              message={
+                assetDomain === 'public'
+                  ? navCopy('loadAddressesFailed')
+                  : 'Unable to load account addresses'
+              }
+              retryLabel={assetDomain === 'public' ? navCopy('retry') : 'Retry'}
               retrying={accountNetworksLoading}
               onRetry={() => void refreshAccountNetworks()}
             />
@@ -964,11 +972,15 @@ export function Home() {
           >
             <div className="home-portfolio-tabs sticky top-0 z-10 flex h-10 shrink-0 items-center gap-3 bg-background px-[17px]">
               <PageTabsList className="h-full flex-1 gap-9">
-                <PageTabsTrigger value="assets">Tokens</PageTabsTrigger>
+                <PageTabsTrigger value="assets">
+                  {assetDomain === 'public' ? navCopy('tokens') : 'Tokens'}
+                </PageTabsTrigger>
                 <PageTabsTrigger value={showProviders ? 'providers' : 'dapp'}>
                   {showProviders ? 'Providers' : 'DApps'}
                 </PageTabsTrigger>
-                <PageTabsTrigger value="activity">Activity</PageTabsTrigger>
+                <PageTabsTrigger value="activity">
+                  {assetDomain === 'public' ? navCopy('activity') : 'Activity'}
+                </PageTabsTrigger>
               </PageTabsList>
               {showInlineSyncProgress && (
                 <ZcashSyncProgress
@@ -1074,7 +1086,12 @@ export function Home() {
                 ) : !multichainPortfolio && portfolioLoadStatus === 'error' ? (
                   <InlineError
                     className="mx-5 my-3"
-                    message="Unable to load portfolio"
+                    message={
+                      assetDomain === 'public'
+                        ? navCopy('loadPortfolioFailed')
+                        : 'Unable to load portfolio'
+                    }
+                    retryLabel={assetDomain === 'public' ? navCopy('retry') : 'Retry'}
                     onRetry={() => void refreshPortfolio(true)}
                   />
                 ) : (
@@ -1118,13 +1135,18 @@ export function Home() {
                       className="wallet-interactive mx-4 mb-6 flex min-h-[73px] w-[calc(100%-2rem)] flex-col justify-center rounded-lg border border-border bg-wallet-surface px-3 text-left hover:bg-accent active:bg-wallet-selected focus-visible:outline-2 focus-visible:outline-primary"
                     >
                       <span className="flex w-full items-center justify-between gap-2">
-                        <span className="text-base font-medium">Add More Networks</span>
+                        <span className="text-base font-medium">
+                          {assetDomain === 'public' ? navCopy('addNetworks') : 'Add More Networks'}
+                        </span>
                         <span className="flex shrink-0 items-center gap-1 text-sm font-medium text-primary">
-                          Add now <Icon icon="lucide:chevron-right" width={14} height={14} />
+                          {assetDomain === 'public' ? navCopy('addNow') : 'Add now'}{' '}
+                          <Icon icon="lucide:chevron-right" width={14} height={14} />
                         </span>
                       </span>
                       <span className="mt-1 text-xs text-muted">
-                        Ethereum, BNB Chain, Base and more…
+                        {assetDomain === 'public'
+                          ? navCopy('moreNetworks')
+                          : 'Ethereum, BNB Chain, Base and more…'}
                       </span>
                     </button>
                   </div>

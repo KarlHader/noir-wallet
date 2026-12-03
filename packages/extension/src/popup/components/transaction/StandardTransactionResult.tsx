@@ -1,3 +1,4 @@
+import { useSendCopy } from '@/popup/i18n/send-scope'
 import { Button } from '../ui/button'
 import { TransactionResult, TransactionResultDetailRow } from './TransactionResult'
 import { formatSortAddress } from '@/lib/format'
@@ -66,13 +67,14 @@ export function StandardTransactionResult({
   onDone,
   onCancel
 }: StandardTransactionResultProps) {
+  const { t, copy } = useSendCopy()
   const zcashChainId = getZcashChainId(DEFAULT_NETWORK)
   const toContact = useAddressBookStore(state =>
     toAddress ? state.getContact(zcashChainId, toAddress) : undefined
   )
   const baseConfig = getStandardTransactionResultCopy(step, { error, shield })
-  const title = customTitle || baseConfig.title
-  const description = customDescription || baseConfig.description
+  const title = copy(customTitle || baseConfig.title)
+  const description = copy(customDescription || baseConfig.description)
   const showStatusDetail =
     phaseLayout && (step === 'submitted' || step === 'confirming' || step === 'success')
 
@@ -82,18 +84,18 @@ export function StandardTransactionResult({
     step === 'confirming' ||
     (step === 'pending' && error) ? (
       <Button onClick={onDone} className="w-full h-[45px]">
-        Done
+        {t('done')}
       </Button>
     ) : step === 'failed' ? (
       <div className="space-y-3">
         {failureAction && !failureAction.retry && (
           <Button onClick={failureAction.onClick} className="w-full h-[45px]">
-            {failureAction.label}
+            {copy(failureAction.label)}
           </Button>
         )}
         {onCancel && (
           <Button variant="outline" onClick={onCancel} className="w-full h-[45px]">
-            Cancel
+            {t('cancel')}
           </Button>
         )}
       </div>
@@ -153,10 +155,10 @@ export function StandardTransactionResult({
             {showStatusDetail && (
               <TransactionResultDetailRow label="Status">
                 {step === 'success'
-                  ? 'Confirmed'
+                  ? t('confirmedStatus')
                   : step === 'confirming'
-                    ? 'Confirming'
-                    : 'Submitted'}
+                    ? t('confirmingStatus')
+                    : t('submittedStatus')}
               </TransactionResultDetailRow>
             )}
 

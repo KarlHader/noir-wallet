@@ -1,3 +1,4 @@
+import { SendCopyScope, useSendCopy } from '@/popup/i18n/send-scope'
 import { MARKET_ASSETS } from '@/config/asset-market-assets'
 import { Icon } from '@iconify/react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
@@ -155,6 +156,7 @@ function AssetSelection({
   onSelect: (asset: SendAsset) => void
   onRetry: (chainId?: string) => Promise<void>
 }) {
+  const { t } = useSendCopy()
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
   const [selectedNetwork, setSelectedNetwork] = useState('all')
@@ -188,7 +190,7 @@ function AssetSelection({
     return (
       <div className="flex h-full min-h-0 flex-col pt-2">
         {loadingAdditional ? (
-          <ListSkeleton label="Loading tokens" className="py-2" />
+          <ListSkeleton label={t('loadingTokens')} className="py-2" />
         ) : (
           <TransactionNotice
             message="Unable to load tokens."
@@ -246,7 +248,10 @@ function AssetSelection({
               key: row.key,
               symbol: 'ZEC',
               symbolSuffix: <ZcashFundingBadge source={row.source} />,
-              ariaLabel: `Send ${row.source === 'shielded' ? 'Shield' : 'Transparent'} ZEC on ${networkName}`,
+              ariaLabel: t('sendZec', {
+                source: t(row.source === 'shielded' ? 'shield' : 'transparent'),
+                network: networkName
+              }),
               subtitle: networkName,
               icon: (
                 <TokenIcon
@@ -274,7 +279,10 @@ function AssetSelection({
                 Custom
               </span>
             ) : undefined,
-            ariaLabel: `Send ${metadata.symbol}${customToken ? ' custom Token' : ''} on ${networkName}`,
+            ariaLabel: t(customToken ? 'sendCustomAsset' : 'sendAsset', {
+              symbol: metadata.symbol,
+              network: networkName
+            }),
             subtitle: `${networkName}${customToken ? ` · ${formatSortAddress(asset.reference)}` : ''}`,
             icon: (
               <TokenIcon
@@ -303,14 +311,14 @@ function AssetSelection({
           if (row.kind === 'zcash') onSelectZcash(row.source)
           else onSelect(row.entry)
         }}
-        emptyMessage="No assets found"
+        emptyMessage={t('noAssets')}
         loading={loadingAdditional}
         afterRows={
           <>
             {loadingAdditional && (
               <div
                 role="status"
-                aria-label="Loading additional networks"
+                aria-label={t('loadNetworks')}
                 className="flex animate-pulse items-center gap-3 py-3"
               >
                 <div className="size-10 rounded-full bg-card" />
@@ -357,6 +365,8 @@ function ZcashSendForm({
 }) {
   const transfer = useZcashTransfer({ ...options, active })
   const { funding, recipient, memoField, route, action } = transfer
+  const localized = funding.source === 'transparent' && !transfer.privacy?.checked
+  const { t, copy } = useSendCopy(localized)
   const [destinationPickerOpen, setDestinationPickerOpen] = useState(false)
   const canSelectDestination =
     !recipient.transparentOnly &&
@@ -383,25 +393,27 @@ function ZcashSendForm({
 
   const selectRecipient = async () => {
     await openModal<string>({
-      title: 'Select Recipient',
+      title: t('selectRecipient'),
       showCloseButton: true,
       scroll: 'body',
       fixedHeight: true,
       body: (resolve, close) => (
-        <RecipientSelector
-          chainId={recipient.chainId}
-          excludeAddresses={recipient.fromAddress ? [recipient.fromAddress] : []}
-          onSelect={(address, name) => {
-            recipient.setRecipient(address, name)
-            close()
-            resolve(address)
-          }}
-        />
+        <SendCopyScope enabled={localized}>
+          <RecipientSelector
+            chainId={recipient.chainId}
+            excludeAddresses={recipient.fromAddress ? [recipient.fromAddress] : []}
+            onSelect={(address, name) => {
+              recipient.setRecipient(address, name)
+              close()
+              resolve(address)
+            }}
+          />
+        </SendCopyScope>
       )
     })
   }
 
-  return (
+  const form = (
     <>
       {standalone && (
         <PageHeader
@@ -423,7 +435,7 @@ function ZcashSendForm({
                 disabled={funding.disabled}
               />
             ) : (
-              'Send'
+              t('send')
             )
           }
           showBack
@@ -464,7 +476,7 @@ function ZcashSendForm({
                   {recipient.znsInput && recipient.zns.loading && (
                     <div
                       role="status"
-                      aria-label="Resolving name"
+                      aria-label={copy('Resolving name')}
                       className="mt-1.5 px-1 text-muted"
                     >
                       <Icon
@@ -487,7 +499,7 @@ function ZcashSendForm({
             },
             amount: {
               testId: 'zcash-amount-card',
-              ariaLabel: 'ZEC amount',
+              ariaLabel: t('assetAmount', { symbol: 'ZEC' }),
               ...transfer.amountField,
               notice: transfer.amountError
                 ? { message: transfer.amountError, tone: 'warning' }
@@ -530,7 +542,7 @@ function ZcashSendForm({
         </SendFormSlot>
       ) : (
         <div className="flex-1 flex items-center justify-center px-5">
-          <p className="text-muted text-center">No account available</p>
+          <p className="text-muted text-center">{t('noAccount')}</p>
         </div>
       )}
       {transfer.available && <ZcashTransferReview transfer={transfer} />}
@@ -545,6 +557,7 @@ function ZcashSendForm({
       )}
     </>
   )
+  return <SendCopyScope enabled={localized}>{form}</SendCopyScope>
 }
 
 function SendAssetFlow() {
@@ -778,6 +791,8 @@ function SendAssetFlow() {
               : null
         }
   const shieldActive = currentSession.source === 'shield'
+  const localizedPublicSend = !shieldActive && !currentAssetPicker?.resumeCrossChain
+  const { t } = useSendCopy(localizedPublicSend)
   const initialShieldPicker =
     shieldActive &&
     requestedSourceMode === 'shield' &&
@@ -1312,17 +1327,19 @@ function SendAssetFlow() {
 
   if (submission && selection && submission.family === selection.chain.chain.family) {
     return (
-      <OnchainTransactionResult
-        key={submission.value.graph.root.id}
-        family={submission.family}
-        asset={selection.asset}
-        chain={selection.chain}
-        submission={submission.value}
-        onDone={outcome => leaveOnchainResult(null, outcome !== 'failed')}
-        onViewActivity={transactionId =>
-          leaveOnchainResult(homeActivityPath('public', transactionId), true)
-        }
-      />
+      <SendCopyScope>
+        <OnchainTransactionResult
+          key={submission.value.graph.root.id}
+          family={submission.family}
+          asset={selection.asset}
+          chain={selection.chain}
+          submission={submission.value}
+          onDone={outcome => leaveOnchainResult(null, outcome !== 'failed')}
+          onViewActivity={transactionId =>
+            leaveOnchainResult(homeActivityPath('public', transactionId), true)
+          }
+        />
+      </SendCopyScope>
     )
   }
 
@@ -1463,7 +1480,7 @@ function SendAssetFlow() {
       />
     )
   }
-  return (
+  const screen = (
     <>
       {!(nearActive && shieldReviewing) && !(zcashActive && zcashReviewing) && (
         <PageHeader
@@ -1539,44 +1556,46 @@ function SendAssetFlow() {
         </TokenSelectorDialog>
       )}
       {currentSession.shieldEntry && (
-        <div
-          hidden={!nearActive}
-          className={nearActive ? 'flex min-h-0 flex-1 flex-col' : undefined}
-        >
-          <ConfidentialSendForm
-            key={sendEntryKey}
-            active={nearActive}
-            entry={currentSession.shieldEntry}
-            model={visibleModel ?? null}
-            initialAsset={
-              assets.find(item => item.asset.asset.id === currentSession.shieldEntry?.assetId)
-                ?.asset ?? null
-            }
-            onStateChange={handleShieldStateChange}
-            publicModeRequest={publicModeRequest}
-            onSelectPublic={(assetId, recipient, amount, destinationAssetId) => {
-              if (
-                assetId &&
-                destinationAssetId &&
-                assetId !== destinationAssetId &&
-                effectiveWalletId &&
-                effectiveAccountId
-              ) {
-                switchSource('main', assetId, recipient, undefined, amount)
-                startCrossChainSend({
-                  sourceAssetId: assetId,
-                  destinationAssetId,
-                  destinationChainId: destinationAssetId.split('/')[0],
-                  recipient,
-                  amount
-                })
-              } else switchSource('main', assetId, recipient, undefined, amount)
-            }}
-            onOpenSourcePicker={() => openSourcePicker('shield')}
-            onSourcePickerState={handleNearSourceOptions}
-            sourceSelectorActive={sourcePicker?.mode === 'shield' && confidentialEnabled}
-          />
-        </div>
+        <SendCopyScope enabled={false}>
+          <div
+            hidden={!nearActive}
+            className={nearActive ? 'flex min-h-0 flex-1 flex-col' : undefined}
+          >
+            <ConfidentialSendForm
+              key={sendEntryKey}
+              active={nearActive}
+              entry={currentSession.shieldEntry}
+              model={visibleModel ?? null}
+              initialAsset={
+                assets.find(item => item.asset.asset.id === currentSession.shieldEntry?.assetId)
+                  ?.asset ?? null
+              }
+              onStateChange={handleShieldStateChange}
+              publicModeRequest={publicModeRequest}
+              onSelectPublic={(assetId, recipient, amount, destinationAssetId) => {
+                if (
+                  assetId &&
+                  destinationAssetId &&
+                  assetId !== destinationAssetId &&
+                  effectiveWalletId &&
+                  effectiveAccountId
+                ) {
+                  switchSource('main', assetId, recipient, undefined, amount)
+                  startCrossChainSend({
+                    sourceAssetId: assetId,
+                    destinationAssetId,
+                    destinationChainId: destinationAssetId.split('/')[0],
+                    recipient,
+                    amount
+                  })
+                } else switchSource('main', assetId, recipient, undefined, amount)
+              }}
+              onOpenSourcePicker={() => openSourcePicker('shield')}
+              onSourcePickerState={handleNearSourceOptions}
+              sourceSelectorActive={sourcePicker?.mode === 'shield' && confidentialEnabled}
+            />
+          </div>
+        </SendCopyScope>
       )}
       {currentSession.zcashVisited && (
         <ZcashSendForm
@@ -1750,9 +1769,10 @@ function SendAssetFlow() {
       )}
       {!shieldActive && preparingRequestedAsset && (
         <div className="page-content !px-4 pt-4">
-          <ListSkeleton label="Loading asset" />
+          <ListSkeleton label={t('loadingAsset')} />
         </div>
       )}
     </>
   )
+  return <SendCopyScope enabled={localizedPublicSend}>{screen}</SendCopyScope>
 }

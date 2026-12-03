@@ -1,3 +1,4 @@
+import { useSendCopy } from '@/popup/i18n/send-scope'
 import { InlineError } from '@/popup/components/common/InlineError'
 import { useEffect, useMemo, useState } from 'react'
 import type { PortfolioAssetView, PortfolioChainView } from '@/core/portfolio'
@@ -51,6 +52,7 @@ export function OnchainTransactionResult({
   onDone,
   onViewActivity
 }: OnchainTransactionResultProps) {
+  const { t, copy } = useSendCopy()
   const { client, feeDecimals, feeSymbol, feeLabel, totalLabel } = getOnchainResultAdapter(
     family,
     chain
@@ -206,8 +208,8 @@ export function OnchainTransactionResult({
       <PageHeader title="" />
       <TransactionResult
         status={presentation.resultStatus}
-        title={presentation.title}
-        description={resultAction === 'retry' ? undefined : presentation.description}
+        title={copy(presentation.title)}
+        description={resultAction === 'retry' ? undefined : copy(presentation.description)}
         layout="single-asset"
         onClose={() => onDone(getOnchainResultExitOutcome(status))}
         className={compactDetails ? 'pb-0' : undefined}
@@ -217,12 +219,12 @@ export function OnchainTransactionResult({
             {resultAction === 'explorer' && explorerUrl ? (
               <Button asChild className="h-[45px] w-full">
                 <a href={explorerUrl} target="_blank" rel="noopener noreferrer">
-                  View on Explorer
+                  {t('viewExplorer')}
                 </a>
               </Button>
             ) : resultAction === 'activity' ? (
               <Button className="h-[45px] w-full" onClick={() => onViewActivity(graph.root.id)}>
-                View Activity
+                {t('viewActivity')}
               </Button>
             ) : null}
             <Button
@@ -230,7 +232,7 @@ export function OnchainTransactionResult({
               className="h-[45px] w-full"
               onClick={() => onDone(getOnchainResultExitOutcome(status))}
             >
-              Done
+              {t('done')}
             </Button>
           </div>
         }
@@ -238,8 +240,8 @@ export function OnchainTransactionResult({
         <div className="w-full">
           <ActivityTransactionBody view={activityView} showAmountsAsDetails />
           {status === 'failed' && presentation.tone === 'error' && (
-            <TransactionResultDetailRow label="Reason">
-              {getOnchainTransactionFailureLabel(activity?.failureCode)}
+            <TransactionResultDetailRow label={t('failureReason')}>
+              {copy(getOnchainTransactionFailureLabel(activity?.failureCode))}
             </TransactionResultDetailRow>
           )}
           {total && (
@@ -250,7 +252,7 @@ export function OnchainTransactionResult({
 
           {refreshFailed && status !== 'final' && status !== 'failed' && (
             <p role="status" className="mt-3 text-center text-xs text-muted">
-              Status update delayed.
+              {t('statusDelayed')}
             </p>
           )}
           {resultAction === 'retry' ? (
@@ -258,18 +260,18 @@ export function OnchainTransactionResult({
               className="mt-3"
               message={
                 resumeError
-                  ? 'Broadcast retry failed. Check the network and try again.'
-                  : presentation.description || presentation.title
+                  ? t('retryBroadcastFailed')
+                  : copy(presentation.description || presentation.title)
               }
               onRetry={handleResume}
               retrying={resuming}
-              retryLabel="Retry broadcast"
+              retryLabel={t('retryBroadcast')}
               tone={resumeError || presentation.tone === 'error' ? 'error' : 'warning'}
             />
           ) : (
             resumeError && (
               <p role="alert" className="mt-3 text-center text-xs text-danger">
-                Broadcast retry failed. Check the network and try again.
+                {t('retryBroadcastFailed')}
               </p>
             )
           )}

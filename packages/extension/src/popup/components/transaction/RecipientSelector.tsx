@@ -1,3 +1,4 @@
+import { useSendCopy } from '@/popup/i18n/send-scope'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Icon } from '@iconify/react'
 import { formatSortAddress } from '@/lib/format'
@@ -96,6 +97,7 @@ export function RecipientSelector({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [addingAddress, setAddingAddress] = useState(false)
+  const { t } = useSendCopy()
   const [query, setQuery] = useState('')
   const availableAddressBookNetworks = useMemo(
     () => getAddressBookNetworkChoices(catalog),
@@ -202,8 +204,8 @@ export function RecipientSelector({
         <SearchInput
           value={query}
           onChange={event => setQuery(event.target.value)}
-          placeholder="Search accounts or addresses"
-          aria-label="Search accounts or addresses"
+          placeholder={t('searchRecipients')}
+          aria-label={t('searchRecipients')}
           className="h-[46px] rounded-lg text-sm"
           iconSize={18}
         />
@@ -218,7 +220,7 @@ export function RecipientSelector({
         className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-1 py-4"
       >
         {loading ? (
-          <ListSkeleton rows={3} label="Loading wallet accounts" className="px-1 py-1" card />
+          <ListSkeleton rows={3} label={t('loadingAccounts')} className="px-1 py-1" card />
         ) : error ? (
           <TransactionNotice message="Unable to load accounts" onRetry={loadAccounts} />
         ) : visibleWalletGroups.length === 0 ? (

@@ -6,13 +6,22 @@ interface CopyToastProps {
   show: boolean
   message?: string
   error?: boolean
+  errorMessage?: string
+  lang?: string
 }
 
-export function CopyToast({ show, message = 'Copied', error = true }: CopyToastProps) {
+export function CopyToast({
+  show,
+  message = 'Copied',
+  error = true,
+  errorMessage = 'Could not copy',
+  lang
+}: CopyToastProps) {
   if (!show) return null
 
   return createPortal(
     <div
+      lang={lang}
       role={error ? 'alert' : 'status'}
       className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] animate-in fade-in slide-in-from-top-2 duration-200"
     >
@@ -23,7 +32,7 @@ export function CopyToast({ show, message = 'Copied', error = true }: CopyToastP
           height={16}
           className={error ? 'text-destructive' : 'text-primary'}
         />
-        <span className="text-sm font-medium">{error ? 'Could not copy' : message}</span>
+        <span className="text-sm font-medium">{error ? errorMessage : message}</span>
       </div>
     </div>,
     document.body
