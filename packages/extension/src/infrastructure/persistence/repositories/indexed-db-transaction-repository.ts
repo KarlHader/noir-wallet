@@ -16,6 +16,7 @@ import type {
   TransactionRepository
 } from '@/ports/repositories'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
+import type { ChainId } from '@/core/chains/domain'
 import {
   TRANSACTION_V2_DATABASE,
   TRANSACTION_V2_DATABASE_INDEXES,
@@ -33,10 +34,12 @@ import {
   applyParsedTransactionMutation,
   backfillConfidentialEvmOrigin,
   collectKnownTransactionEvents,
+  parseEvmActivityPrune,
   parseTransactionListQuery,
   parseTransactionMutation,
   parseTransactionRepositoryIdentity,
   parseTransactionRepositoryScope,
+  selectPrunableEvmActivity,
   transactionEventFingerprint,
   transactionGraphFingerprint,
   transactionGraphMatchesScope,
@@ -495,7 +498,25 @@ export class IndexedDbTransactionRepository implements TransactionRepository {
     )
   }
 
-  async deleteByAccountScope(scopeValue: TransactionAccountScope): Promise<number> {
+  async pruneEvmActivity(
+    scopeValue: TransactionAccountScope,
+    originChainId: ChainId,
+    protectedTransactionIds: readonly TransactionId[]
+  ): Promise<number> {
+    return this.deleteAccountTransactions(
+      scopeValue,
+      parseEvmActivityPrune(originChainId, protectedTransactionIds)
+    )
+  }
+
+  deleteByAccountScope(scopeValue: TransactionAccountScope): Promise<number> {
+    return this.deleteAccountTransactions(scopeValue)
+  }
+
+  private async deleteAccountTransactions(
+    scopeValue: TransactionAccountScope,
+    prune?: ReturnType<typeof parseEvmActivityPrune>
+  ): Promise<number> {
     const scope = parseTransactionRepositoryScope(scopeValue)
     return runWithTransactionV2Database(this.databaseName, database =>
       runTransaction(
@@ -505,7 +526,7 @@ export class IndexedDbTransactionRepository implements TransactionRepository {
         async transaction => {
           const graphStore = transaction.objectStore(TRANSACTION_V2_DATABASE_STORES.graphs)
           const eventStore = transaction.objectStore(TRANSACTION_V2_DATABASE_STORES.events)
-          const transactionIds = await requestResult<IDBValidKey[]>(
+          const transactionKeys = await requestResult<IDBValidKey[]>(
             graphStore
               .index(TRANSACTION_V2_DATABASE_INDEXES.graphsByAccount)
               .getAllKeys(
@@ -513,14 +534,28 @@ export class IndexedDbTransactionRepository implements TransactionRepository {
                 TRANSACTION_REPOSITORY_LIMITS.recordsPerAccount + 1
               )
           )
-          if (transactionIds.length > TRANSACTION_REPOSITORY_LIMITS.recordsPerAccount) {
+          if (transactionKeys.length > TRANSACTION_REPOSITORY_LIMITS.recordsPerAccount) {
             throw new Error('Transaction repository Account capacity is corrupted')
           }
-          for (const rawTransactionId of transactionIds) {
+          let transactionIds = transactionKeys.map(rawTransactionId => {
             if (typeof rawTransactionId !== 'string') {
               throw new Error('Invalid persisted transaction ID key')
             }
-            const transactionId = parseTransactionId(rawTransactionId)
+            return parseTransactionId(rawTransactionId)
+          })
+          if (prune) {
+            const graphs: TransactionGraph[] = []
+            for (const transactionId of transactionIds) {
+              const value = await requestResult<unknown>(graphStore.get(transactionId))
+              const { graph } = parseStoredTransactionGraphRecord(value)
+              if (!transactionGraphMatchesScope(graph, scope)) {
+                throw new Error('Persisted transaction Account index mismatch')
+              }
+              graphs.push(graph)
+            }
+            transactionIds = selectPrunableEvmActivity(graphs, prune)
+          }
+          for (const transactionId of transactionIds) {
             graphStore.delete(transactionId)
             await deleteEventsForTransaction(eventStore, transactionId)
           }

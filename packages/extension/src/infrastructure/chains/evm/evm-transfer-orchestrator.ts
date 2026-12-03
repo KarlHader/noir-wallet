@@ -1293,6 +1293,14 @@ export class EvmTransferOrchestrator {
     return this.pendingStore.clear()
   }
 
+  async clearActivity(scopeValue: TransactionAccountScope, chainId: ChainId): Promise<number> {
+    const scope = normalizeScope(scopeValue)
+    const protectedTransactionIds = (await this.pendingStore.list())
+      .filter(candidate => scopesMatch(candidate.scope, scope))
+      .map(candidate => candidate.transactionId)
+    return this.repository.pruneEvmActivity(scope, chainId, protectedTransactionIds)
+  }
+
   cancelAllAwaitingApprovals(signal?: AbortSignal): Promise<number> {
     return this.cancelAwaitingApprovals(() => true, signal)
   }

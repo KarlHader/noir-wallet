@@ -77,5 +77,10 @@ export interface TransactionRepository {
     transactionId: TransactionId,
     eventId: TransactionEventId
   ): Promise<boolean>
+  pruneEvmActivity(
+    scope: TransactionAccountScope,
+    originChainId: ChainId,
+    protectedTransactionIds: readonly TransactionId[]
+  ): Promise<number>
   deleteByAccountScope(scope: TransactionAccountScope): Promise<number>
 }

@@ -5,6 +5,7 @@ import {
   type TransactionGraph,
   type TransactionId
 } from '@/core/transactions/domain'
+import type { ChainId } from '@/core/chains/domain'
 import type {
   ApplyTransactionSegmentEventInput,
   BackfillConfidentialEvmOriginInput,
@@ -18,10 +19,12 @@ import {
   applyParsedTransactionMutation,
   backfillConfidentialEvmOrigin,
   collectKnownTransactionEvents,
+  parseEvmActivityPrune,
   parseTransactionListQuery,
   parseTransactionMutation,
   parseTransactionRepositoryIdentity,
   parseTransactionRepositoryScope,
+  selectPrunableEvmActivity,
   transactionEventFingerprint,
   transactionGraphFingerprint,
   transactionGraphMatchesScope,
@@ -190,13 +193,34 @@ export class InMemoryTransactionRepository implements TransactionRepository {
     )
   }
 
+  async pruneEvmActivity(
+    scopeValue: TransactionAccountScope,
+    originChainId: ChainId,
+    protectedTransactionIds: readonly TransactionId[]
+  ): Promise<number> {
+    const accountKey = transactionScopeKey(parseTransactionRepositoryScope(scopeValue))
+    const prune = parseEvmActivityPrune(originChainId, protectedTransactionIds)
+    const graphs = Array.from(this.byAccount.get(accountKey) ?? []).flatMap(transactionId => {
+      const graph = this.graphs.get(transactionId)
+      return graph ? [graph] : []
+    })
+    return this.deleteAccountTransactions(accountKey, selectPrunableEvmActivity(graphs, prune))
+  }
+
   async deleteByAccountScope(scopeValue: TransactionAccountScope): Promise<number> {
-    const scope = parseTransactionRepositoryScope(scopeValue)
-    const accountKey = transactionScopeKey(scope)
+    const accountKey = transactionScopeKey(parseTransactionRepositoryScope(scopeValue))
+    return this.deleteAccountTransactions(accountKey, this.byAccount.get(accountKey) ?? [])
+  }
+
+  private deleteAccountTransactions(
+    accountKey: string,
+    idsToDelete: Iterable<TransactionId>
+  ): number {
     const transactionIds = this.byAccount.get(accountKey)
     if (!transactionIds) return 0
 
-    for (const transactionId of transactionIds) {
+    let deleted = 0
+    for (const transactionId of idsToDelete) {
       const graph = this.graphs.get(transactionId)
       if (graph) {
         for (const segment of graph.segments) {
@@ -210,8 +234,10 @@ export class InMemoryTransactionRepository implements TransactionRepository {
       }
       this.graphs.delete(transactionId)
       this.eventFingerprints.delete(transactionId)
+      transactionIds.delete(transactionId)
+      deleted++
     }
-    this.byAccount.delete(accountKey)
-    return transactionIds.size
+    if (transactionIds.size === 0) this.byAccount.delete(accountKey)
+    return deleted
   }
 }
