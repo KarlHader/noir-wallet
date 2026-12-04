@@ -3,6 +3,7 @@ import type { RpcEndpointOption } from '@/config/rpc-endpoints'
 import {
   createEvmRpcClient,
   EvmRpcError,
+  isNymRoutedFailure,
   type EvmBalanceRpc,
   type EvmBroadcastRpc,
   type EvmContractRpc,
@@ -25,6 +26,8 @@ export interface EvmRpcFailoverClientConfig {
   readonly endpoints: readonly RpcEndpointOption[] | (() => readonly RpcEndpointOption[])
   readonly timeoutMs?: number
   readonly maximumResponseBytes?: number
+  /** See `EvmRpcClientConfig.direct`. */
+  readonly direct?: boolean
 }
 
 interface EndpointState {
@@ -73,7 +76,8 @@ function parseEndpoints(
           ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
           ...(config.maximumResponseBytes === undefined
             ? {}
-            : { maximumResponseBytes: config.maximumResponseBytes })
+            : { maximumResponseBytes: config.maximumResponseBytes }),
+          ...(config.direct ? { direct: true } : {})
         },
         fetchImplementation
       ),
@@ -96,6 +100,7 @@ function isRetryableEndpointFailure(error: unknown): error is EvmRpcError {
 
 export function createEvmRpcFailoverClient(
   config: EvmRpcFailoverClientConfig,
+  // Each endpoint's client picks its own default.
   fetchImplementation?: typeof fetch
 ): EvmRpc & EvmNonceQueueEndpointSelector {
   let endpointStates = parseEndpoints(config, fetchImplementation, new Map())
@@ -134,6 +139,8 @@ export function createEvmRpcFailoverClient(
         return result
       } catch (error) {
         if (!isRetryableEndpointFailure(error)) throw error
+        // The request waited on the mixnet, not on this endpoint.
+        if (isNymRoutedFailure(error)) throw error
         state.attested = false
         lastRetryableError = error
       }

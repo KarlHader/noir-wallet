@@ -67,7 +67,9 @@ export function createConfiguredActivityHistorySources(input: {
     baseAcrossHistory: base
       ? createBaseAcrossReceiptHistory({
           nativeAssetId: `${base.chainId}/slip44:${base.nativeCurrency.slip44Reference}`,
-          rpc: createConfiguredEvmRpcClient(input.network, base)
+          // A scan of contract logs and their receipts, not a lookup of the wallet's own
+          // transaction.
+          rpc: createConfiguredEvmRpcClient(input.network, base, { direct: true })
         })
       : undefined,
     solanaNetwork,

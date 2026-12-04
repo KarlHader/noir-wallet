@@ -178,7 +178,8 @@ export function createBackgroundEvmDAppHandler(
     ...(privateTransfer === undefined ? {} : { privateTransfer }),
     operationStore: evmDAppOperationStore,
     signer,
-    rpc: createConfiguredEvmRpcClient(DEFAULT_NETWORK, network),
+    // The reads a dApp asks for are its own, not part of a transaction the wallet sends.
+    rpc: createConfiguredEvmRpcClient(DEFAULT_NETWORK, network, { direct: true }),
     resolveExecutionIdentity: async ({ context, reference, mainAddress, mainAddressIndex }) => {
       const state = await dappExecutionModeCoordinator.read({
         network: DEFAULT_NETWORK,

@@ -1,4 +1,6 @@
 import '@/lib/buffer-polyfill'
+// Before every module that sends requests, so their fetch calls follow the Nym router.
+import '@/core/nym/install-fetch-router'
 import {
   initializeAnalyticsReporting,
   handleAnalyticsAlarm,
@@ -144,9 +146,32 @@ import {
 } from '@/core/wallet/account-scope'
 import {
   applyZeroIndexerOptionsToActiveWorker,
+  closeNymTunnelInOffscreen,
   forwardKeyringRpcToOffscreen,
-  getWorkerClient
+  forwardNymPrivateFetchToOffscreen,
+  getWorkerClient,
+  prewarmNymTunnelInOffscreen
 } from '@/core/worker/client'
+import { createNymPrewarmTrigger } from '@/core/nym/prewarm'
+import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
+import {
+  isNymRouteGroup,
+  nymPrewarmOrigins,
+  nymRoutedCategories
+} from '@/core/nym/private-broadcast-protocol'
+import { readNymRouting } from '@/infrastructure/chains/nym-private-broadcast-preferences'
+import { createNymRoutingSettings } from './nym-routing-settings'
+import {
+  NYM_TUNNEL_STATUS_MESSAGE,
+  NYM_TUNNEL_STATUS_STORAGE_KEY,
+  parseNymTunnelStatus
+} from '@/core/nym/tunnel-status'
+import {
+  NYM_PRIVATE_FETCH_MESSAGE,
+  parseNymRelayRequest,
+  setNymPrivateFetchRelay,
+  type NymRelayReply
+} from '@/core/nym/private-fetch-relay'
 import {
   addCustomZeroIndexerNode,
   getZeroIndexerBroadcastOptions,
@@ -480,6 +505,9 @@ import {
   RPC_REGISTRY_CACHE_KEY,
   syncActiveRpcEndpointPreferencesFromStorage
 } from '@/infrastructure/chains/rpc-endpoints'
+
+// Background txid lookups reach the offscreen tunnel directly instead of messaging themselves.
+if (NYM_PRIVATE_BROADCAST.available) setNymPrivateFetchRelay(forwardNymPrivateFetchToOffscreen)
 
 const MULTICHAIN_WORKER_RPC_METHODS = new Set(['multichain.execute', 'multichain.abort'])
 if (__MULTICHAIN_CONFORMANCE_RPC_ENABLED__) {
@@ -3019,6 +3047,41 @@ function assertViewingKeyExportAvailable(signal?: AbortSignal): void {
   }
 }
 
+const nymRoutingSettings = createNymRoutingSettings({
+  applySendTimeout: () => enqueueZeroIndexerUpdate(applyLatestZeroIndexerRuntime),
+  openTunnel: async () => prewarmNymTunnelInOffscreen(await getNymPrewarmOrigins()),
+  closeTunnel: async () => {
+    await closeNymTunnelInOffscreen()
+    // With no offscreen document there is nobody left to withdraw the tunnel's last report.
+    await chrome.storage.session.remove(NYM_TUNNEL_STATUS_STORAGE_KEY)
+  }
+})
+
+/**
+ * Readies the tunnel while an extension page is in use, so the first estimate, quote or
+ * history read does not wait for it to be built. A no-op while nothing is routed.
+ */
+const prewarmNymTunnelForOpenWallet = createNymPrewarmTrigger({
+  now: () => performance.now(),
+  minIntervalMs: NYM_PRIVATE_BROADCAST.prewarmIntervalMs,
+  loadOrigins: getNymPrewarmOrigins,
+  prewarm: prewarmNymTunnelInOffscreen
+})
+
+/** The Zcash destinations to prove ahead of routed requests; empty while nothing is routed. */
+async function getNymPrewarmOrigins(): Promise<string[]> {
+  const routing = await readNymRouting()
+  if (!routing.enabled || !Object.values(routing.groups).some(Boolean)) return []
+  const routes = nymRoutedCategories(routing)
+  const zeroIndexer =
+    routes.broadcast || routes.transactionLookup
+      ? await readZeroIndexerEnabled()
+          .then(enabled => getZeroIndexerBroadcastOptions(DEFAULT_NETWORK, enabled))
+          .catch(() => null)
+      : null
+  return nymPrewarmOrigins([...(zeroIndexer?.urls ?? []), getNetworkConfig(DEFAULT_NETWORK).rpcUrl])
+}
+
 const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (
   message,
   sender,
@@ -3032,6 +3095,13 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
   if (networkRestartRequired && runtimeMessage.type !== 'GET_NETWORK_MODE') {
     sendResponse({ error: 'Noir Wallet is restarting to apply the network change' })
     return true
+  }
+
+  if (
+    NYM_PRIVATE_BROADCAST.available &&
+    getOwnExtensionSenderContext(sender, chrome.runtime.id) === 'extension-page'
+  ) {
+    prewarmNymTunnelForOpenWallet()
   }
 
   if (runtimeMessage.type === 'DAPP_REQUEST') {
@@ -3618,6 +3688,30 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
       )
     return true
   }
+  if (NYM_PRIVATE_BROADCAST.available && message.type === NYM_PRIVATE_FETCH_MESSAGE) {
+    const reply = (value: NymRelayReply) => sendResponse(value)
+    if (getOwnExtensionSenderContext(sender, chrome.runtime.id) !== 'extension-page') {
+      reply({ ok: false, error: 'Unauthorized private request sender' })
+      return true
+    }
+    let request
+    try {
+      request = parseNymRelayRequest(runtimeMessage.request)
+    } catch {
+      reply({ ok: false, error: 'Invalid private request' })
+      return true
+    }
+    void forwardNymPrivateFetchToOffscreen(request).then(
+      response => reply({ ok: true, response }),
+      error =>
+        reply({
+          ok: false,
+          error: error instanceof Error ? error.message : 'Private network unavailable'
+        })
+    )
+    return true
+  }
+
   if (message.type === 'WORKER_RPC') {
     if (getOwnExtensionSenderContext(sender, chrome.runtime.id) !== 'extension-page') {
       sendResponse({ error: 'Unauthorized Worker RPC sender' })
@@ -4094,6 +4188,65 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
         })
       )
     return true
+  }
+
+  if (message.type === 'GET_NYM_PRIVATE_BROADCAST_ENABLED') {
+    void readNymRouting()
+      .then(routing => sendResponse({ success: true, ...routing }))
+      .catch(() => sendResponse({ success: false, error: 'Could not load privacy preference' }))
+    return true
+  }
+
+  if (message.type === 'SET_NYM_ROUTE_GROUP') {
+    const { group, enabled } = message
+    if (
+      !NYM_PRIVATE_BROADCAST.available ||
+      !isNymRouteGroup(group) ||
+      typeof enabled !== 'boolean'
+    ) {
+      sendResponse({ success: false, error: 'Invalid Nym route group' })
+      return true
+    }
+    void nymRoutingSettings.setGroup(group, enabled).then(
+      routing => sendResponse({ success: true, ...routing }),
+      error =>
+        sendResponse({
+          success: false,
+          error: error instanceof Error ? error.message : 'Could not save privacy preference'
+        })
+    )
+    return true
+  }
+
+  if (message.type === 'SET_NYM_PRIVATE_BROADCAST_ENABLED') {
+    if (!NYM_PRIVATE_BROADCAST.available || typeof message.enabled !== 'boolean') {
+      sendResponse({ success: false, error: 'Invalid privacy broadcast preference' })
+      return true
+    }
+    void nymRoutingSettings.setEnabled(message.enabled).then(
+      routing => sendResponse({ success: true, ...routing }),
+      error =>
+        sendResponse({
+          success: false,
+          error: error instanceof Error ? error.message : 'Could not save privacy preference'
+        })
+    )
+    return true
+  }
+
+  if (message.type === 'GET_NYM_PREWARM_ORIGINS') {
+    void getNymPrewarmOrigins()
+      .then(origins => sendResponse({ success: true, origins }))
+      .catch(() => sendResponse({ success: false }))
+    return true
+  }
+
+  if (message.type === NYM_TUNNEL_STATUS_MESSAGE) {
+    // The wallet's pages read the tunnel's latest report from session storage.
+    void chrome.storage.session
+      .set({ [NYM_TUNNEL_STATUS_STORAGE_KEY]: parseNymTunnelStatus(message) })
+      .catch(() => undefined)
+    return false
   }
 
   if (message.type === 'GET_ZERO_INDEXER_NODE_STATUS') {

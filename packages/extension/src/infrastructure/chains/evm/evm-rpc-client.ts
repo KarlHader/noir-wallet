@@ -1,4 +1,7 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '@/config/extension'
+import { nymDirectFetch } from '@/core/nym/fetch-router'
+import { isNymTunnelError } from '@/core/nym/private-fetch-relay'
+import { isNymRoutedRequest, nymRequestTimeoutMs } from '@/core/nym/routing-state'
 import { parseChainId } from '@/core/chains/registry'
 import {
   FetchResponseTooLargeError,
@@ -48,6 +51,23 @@ export interface EvmRpcClientConfig {
   readonly rpcUrl: string
   readonly timeoutMs?: number
   readonly maximumResponseBytes?: number
+  /**
+   * Sends every request directly, outside the Nym router. For requests that are not the
+   * wallet's own transaction, such as the reads a dApp asks the wallet to forward.
+   */
+  readonly direct?: boolean
+}
+
+/** Failures of requests that waited on the Nym tunnel rather than on their endpoint. */
+const nymRoutedFailures = new WeakSet<EvmRpcError>()
+
+/**
+ * Whether `error` is the timeout of a request routed through Nym, or the tunnel's own failure
+ * to carry one. The tunnel cannot withdraw a request, and another endpoint would wait on the
+ * same tunnel as long again.
+ */
+export function isNymRoutedFailure(error: EvmRpcError): boolean {
+  return nymRoutedFailures.has(error)
 }
 
 export interface EvmBalanceRpc {
@@ -309,7 +329,7 @@ function mapHttpError(status: number, method: string): EvmRpcError {
 
 export function createEvmRpcClient(
   config: EvmRpcClientConfig,
-  fetchImplementation?: typeof fetch
+  fetchImplementation: typeof fetch | undefined = config.direct ? nymDirectFetch : undefined
 ): EvmBalanceRpc & EvmContractRpc & EvmTransactionRpc & EvmBroadcastRpc & EvmDAppReadRpc {
   const expectedChain = parseExpectedChainId(config.chainId)
   const rpcUrl = parseRpcUrl(config.rpcUrl)
@@ -350,6 +370,11 @@ export function createEvmRpcClient(
     }
     requestId = requestId >= 2_147_483_647 ? 1 : requestId + 1
     const id = requestId
+    const payload = { jsonrpc: '2.0', id, method, params } as const
+    // The router judges a call by its method and params, so the wait is sized from the same.
+    const routable = config.direct
+      ? null
+      : { url: rpcUrl, method: 'POST', bodyText: JSON.stringify(payload) }
 
     try {
       const response = await fetchWithTimeout(rpcUrl, {
@@ -362,9 +387,9 @@ export function createEvmRpcClient(
             referrerPolicy: 'no-referrer',
             signal: externalSignal
           },
-          { jsonrpc: '2.0', id, method, params }
+          payload
         ),
-        timeoutMs,
+        timeoutMs: routable ? nymRequestTimeoutMs(routable, timeoutMs) : timeoutMs,
         maxBytes: maximumResponseBytes,
         fetcher: fetchImplementation,
         acceptHttpErrors: 'status-only'
@@ -394,17 +419,27 @@ export function createEvmRpcClient(
       if (error instanceof EvmRpcError) throw error
       logDevelopmentError(`[EVM RPC] ${method} request failed`, error)
       if (externalSignal?.aborted || error instanceof FetchTimeoutError) {
-        throw new EvmRpcError(
-          externalSignal?.aborted ? 'cancelled' : 'timeout',
-          externalSignal?.aborted ? 'EVM RPC request was cancelled' : 'EVM RPC request timed out',
+        const timedOut = !externalSignal?.aborted
+        const failure = new EvmRpcError(
+          timedOut ? 'timeout' : 'cancelled',
+          timedOut ? 'EVM RPC request timed out' : 'EVM RPC request was cancelled',
           undefined,
           method
         )
+        if (timedOut && routable && isNymRoutedRequest(routable)) nymRoutedFailures.add(failure)
+        throw failure
       }
       if (error instanceof FetchResponseTooLargeError) {
         throw new EvmRpcError('invalid-response', 'EVM RPC response exceeds the allowed size')
       }
-      throw new EvmRpcError('network-unavailable', 'EVM RPC request failed', undefined, method)
+      const failure = new EvmRpcError(
+        'network-unavailable',
+        'EVM RPC request failed',
+        undefined,
+        method
+      )
+      if (isNymTunnelError(error)) nymRoutedFailures.add(failure)
+      throw failure
     }
   }
 

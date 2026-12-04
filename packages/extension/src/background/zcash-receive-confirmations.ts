@@ -5,10 +5,12 @@ import {
 } from '@/core/wallet/transparent-history'
 import { DedupPromise } from '@/lib/async-utils'
 import { loadTransactions } from '@/lib/indexed-db'
+import { zcashNodeRpcTimeoutMs } from '@/lib/zcash-node-rpc'
 import { writeLocalActivity } from '@/infrastructure/persistence/repositories/local-activity'
 import { getNetworkConfig } from '@/lib/runtime-network'
 import type { AccountData, Network, Transaction } from '@/types/wallet'
 
+const RECEIVE_BATCH_MS = 8_000
 const refreshes = new Map<string, DedupPromise<Transaction[]>>()
 type TransparentDiscovery = { baseUrl: string; txids: Set<string>; task: Promise<boolean> }
 const discoveries = new Map<string, TransparentDiscovery>()
@@ -121,7 +123,7 @@ export async function refreshZcashReceiveConfirmations(
       const observed = await readExternalReceiveConfirmations(
         transactions,
         baseUrl,
-        AbortSignal.timeout(8_000)
+        AbortSignal.timeout(await zcashNodeRpcTimeoutMs('transparentHistory', RECEIVE_BATCH_MS))
       )
       if (observed.size === 0) return loadTransactions(accountKey)
       const { changed, transactions: updated } = await writeLocalActivity(

@@ -27,8 +27,19 @@ import type {
 } from './types'
 import type { Network } from '@/types'
 import { DEFAULT_NETWORK, getNetworkConfig } from '@/lib/runtime-network'
-import { DedupPromise, ReadyFlag, TimeoutError } from '@/lib/async-utils'
+import { DedupPromise, ReadyFlag, TimeoutError, withTimeout } from '@/lib/async-utils'
 import { WALLET_CONFIG } from '@/config/wallet'
+import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
+import {
+  NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE,
+  NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE
+} from '@/core/nym/private-broadcast-protocol'
+import {
+  NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE,
+  parseNymRelayReply,
+  type NymRelayRequest,
+  type NymRelayResponse
+} from '@/core/nym/private-fetch-relay'
 import { isRetryableWalletRpcError, isWalletDirtyError } from '@/core/zcash/wallet-rpc-errors'
 import { getOwnExtensionSenderContext } from '@/lib/runtime-message-security'
 import { decodeWorkerRpcError, type WorkerRpcErrorResponse } from './rpc-errors'
@@ -160,6 +171,12 @@ const RPC_TIMEOUTS: Record<string, number> = {
   'transaction.estimateMaxTransfer': LIGHT,
   'transaction.estimateShieldFee': LIGHT,
   default: MEDIUM
+}
+
+let workerCreatedListener: ((worker: Worker) => void) | null = null
+
+export function onZcashWorkerCreated(listener: (worker: Worker) => void): void {
+  workerCreatedListener = listener
 }
 
 const LIGHTWALLETD_NETWORK_METHODS = new Set([
@@ -338,6 +355,72 @@ async function forwardToOffscreen<T = any>(
   dispatch?: (timeout: number) => Promise<OffscreenRpcResponse>,
   fallbackCount = 0
 ): Promise<T> {
+  await ensureOffscreenDocument()
+
+  // Send RPC to Offscreen with method-specific timeout
+  const timeout = getRpcTimeout(method, fallbackCount)
+  const maxAttempts = OFFSCREEN_RPC_RETRY_METHODS.has(method)
+    ? WALLET_CONFIG.SYNC.OFFSCREEN_RPC_RETRY_MAX
+    : 1
+  const retryDelays = WALLET_CONFIG.SYNC.OFFSCREEN_RPC_RETRY_DELAYS_MS
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const response = await (dispatch
+      ? dispatch(timeout)
+      : sendOffscreenRpcOnce(method, payload, timeout, transactionContext))
+
+    if (response.error) {
+      const canRetry =
+        response.retryable === true &&
+        isRetryableWalletRpcError(response.error) &&
+        attempt < maxAttempts - 1
+
+      if (canRetry) {
+        if (isWalletDirtyError(response.error) && attempt === maxAttempts - 2) {
+          await maybeReloadWalletBeforeRetry(payload)
+        }
+        await sleep(retryDelays[attempt] ?? retryDelays[retryDelays.length - 1] ?? 1_000)
+        continue
+      }
+
+      throw decodeWorkerRpcError({
+        error: response.error,
+        errorType: response.errorType,
+        txId: response.txId,
+        txIds: response.txIds
+      })
+    }
+
+    return response.result as T
+  }
+
+  throw new Error(`Offscreen RPC failed after ${maxAttempts} attempts: ${method}`)
+}
+
+export async function forwardNymPrivateFetchToOffscreen(
+  request: NymRelayRequest
+): Promise<NymRelayResponse> {
+  await ensureOffscreenDocument()
+  const reply: unknown = await withTimeout(
+    chrome.runtime.sendMessage({ type: NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE, request }),
+    NYM_PRIVATE_BROADCAST.relayTimeoutMs,
+    'Nym private request'
+  )
+  return parseNymRelayReply(reply)
+}
+
+/** Asks the offscreen document to build its tunnel and prove it reaches `origins`. */
+export async function prewarmNymTunnelInOffscreen(origins: readonly string[]): Promise<void> {
+  await ensureOffscreenDocument()
+  await chrome.runtime.sendMessage({ type: NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE, origins })
+}
+
+export async function closeNymTunnelInOffscreen(): Promise<void> {
+  if (!(await chrome.offscreen.hasDocument())) return
+  await chrome.runtime.sendMessage({ type: NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE })
+}
+
+async function ensureOffscreenDocument(): Promise<void> {
   // Check Offscreen API availability
   if (!chrome.offscreen || !chrome.offscreen.hasDocument || !chrome.offscreen.createDocument) {
     throw new Error(
@@ -386,45 +469,6 @@ async function forwardToOffscreen<T = any>(
     await creatingOffscreen
     await ready
   }
-
-  // Send RPC to Offscreen with method-specific timeout
-  const timeout = getRpcTimeout(method, fallbackCount)
-  const maxAttempts = OFFSCREEN_RPC_RETRY_METHODS.has(method)
-    ? WALLET_CONFIG.SYNC.OFFSCREEN_RPC_RETRY_MAX
-    : 1
-  const retryDelays = WALLET_CONFIG.SYNC.OFFSCREEN_RPC_RETRY_DELAYS_MS
-
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const response = await (dispatch
-      ? dispatch(timeout)
-      : sendOffscreenRpcOnce(method, payload, timeout, transactionContext))
-
-    if (response.error) {
-      const canRetry =
-        response.retryable === true &&
-        isRetryableWalletRpcError(response.error) &&
-        attempt < maxAttempts - 1
-
-      if (canRetry) {
-        if (isWalletDirtyError(response.error) && attempt === maxAttempts - 2) {
-          await maybeReloadWalletBeforeRetry(payload)
-        }
-        await sleep(retryDelays[attempt] ?? retryDelays[retryDelays.length - 1] ?? 1_000)
-        continue
-      }
-
-      throw decodeWorkerRpcError({
-        error: response.error,
-        errorType: response.errorType,
-        txId: response.txId,
-        txIds: response.txIds
-      })
-    }
-
-    return response.result as T
-  }
-
-  throw new Error(`Offscreen RPC failed after ${maxAttempts} attempts: ${method}`)
 }
 
 export function forwardKeyringRpcToOffscreen<T>(
@@ -536,6 +580,7 @@ export class ZcashWorkerClient {
       console.warn('[ZcashWorker] Worker error:', error.message)
       this.handleWorkerCrash(error.message || 'Worker error')
     }
+    workerCreatedListener?.(worker)
   }
 
   recoverWorkerAfterRpcTimeout(method: string, payload?: { walletId?: string }): void {

@@ -1,8 +1,28 @@
 self.addEventListener('error', e => e.preventDefault())
 self.addEventListener('unhandledrejection', e => e.preventDefault())
 
-import { getOffscreenClient } from '@/core/worker/client'
+import { getOffscreenClient, onZcashWorkerCreated } from '@/core/worker/client'
 import { isZcashAccountIndex } from '@/core/wallet/account-index'
+import {
+  NYM_PRIVATE_BROADCAST_PORT_MESSAGE,
+  NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE,
+  NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE,
+  nymPrewarmOrigins
+} from '@/core/nym/private-broadcast-protocol'
+import {
+  NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE,
+  parseNymRelayRequest,
+  type NymRelayReply
+} from '@/core/nym/private-fetch-relay'
+import { serveNymWorkerPort } from '@/core/nym/worker-port-host'
+import { readNymRoutingFromBackground } from '@/infrastructure/chains/nym-private-broadcast-preferences'
+import {
+  closeNymTunnel,
+  nymTunnelRelayFetch,
+  nymTunnelHost,
+  nymTunnelWorkerFetch,
+  prewarmNymTunnelForSend
+} from './nym-tunnel-host'
 import type { RPCSchema, ZcashTransactionContext } from '@/core/worker/types'
 import { decodeWorkerRpcError, encodeWorkerRpcError } from '@/core/worker/rpc-errors'
 import {
@@ -61,6 +81,21 @@ import {
 } from '@/infrastructure/keyring/session'
 
 registerOffscreenSyncAbortListener()
+
+if (__NYM_PRIVATE_BROADCAST__) {
+  onZcashWorkerCreated(worker => {
+    const channel = new MessageChannel()
+    serveNymWorkerPort(channel.port1, {
+      readRouting: async () => {
+        const routing = await readNymRoutingFromBackground()
+        if (!routing.enabled) closeNymTunnel()
+        return routing
+      },
+      fetch: (request, withdrawn, tag) => nymTunnelWorkerFetch(request, withdrawn, tag)
+    })
+    worker.postMessage({ type: NYM_PRIVATE_BROADCAST_PORT_MESSAGE }, [channel.port2])
+  })
+}
 
 const zcashWorkerClient = getOffscreenClient()
 const multichainWorkerHost = new MultichainWorkerHost()
@@ -177,6 +212,11 @@ const credentialSessionHost = new CredentialSessionHost({
 const debugLogsEnabled = typeof __DEBUG_LOGS__ !== 'boolean' || __DEBUG_LOGS__
 let offscreenDiagnosticSequence = 0
 const SERVICE_WORKER_PATH = 'service-worker-loader.js'
+const SEND_PREPARATION_RPC_METHODS: ReadonlySet<string> = new Set([
+  'transaction.estimateFee',
+  'transaction.getFeeQuote',
+  'transaction.estimateMaxTransfer'
+])
 
 /**
  * Normalize a `wallet.dbToBytes` response into standalone chunk buffers.
@@ -1180,6 +1220,66 @@ function sendRetryableError(
   sendResponse({ error, retryable: true })
 }
 
+if (__NYM_PRIVATE_BROADCAST__) {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isRuntimeRecord(message) || message.type !== NYM_PRIVATE_FETCH_OFFSCREEN_MESSAGE) {
+      return false
+    }
+    const reply = (value: NymRelayReply) => sendResponse(value)
+    if (!isOwnExtensionServiceWorkerSender(sender, chrome.runtime.id, SERVICE_WORKER_PATH)) {
+      reply({ ok: false, error: 'Unauthorized private request sender' })
+      return true
+    }
+    let request
+    try {
+      request = parseNymRelayRequest(message.request)
+    } catch {
+      reply({ ok: false, error: 'Invalid private request' })
+      return true
+    }
+    void nymTunnelRelayFetch(request).then(
+      response => reply({ ok: true, response }),
+      error =>
+        reply({
+          ok: false,
+          error: error instanceof Error ? error.message : 'Private network unavailable'
+        })
+    )
+    return true
+  })
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isRuntimeRecord(message) || message.type !== NYM_TUNNEL_PREWARM_OFFSCREEN_MESSAGE) {
+      return false
+    }
+    const authorized = isOwnExtensionServiceWorkerSender(
+      sender,
+      chrome.runtime.id,
+      SERVICE_WORKER_PATH
+    )
+    if (authorized && Array.isArray(message.origins)) {
+      // Never rejects: a destination the tunnel cannot reach is reported by its own request.
+      void nymTunnelHost.prewarm(nymPrewarmOrigins(message.origins))
+    }
+    sendResponse({ ok: authorized })
+    return true
+  })
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isRuntimeRecord(message) || message.type !== NYM_TUNNEL_CLOSE_OFFSCREEN_MESSAGE) {
+      return false
+    }
+    const authorized = isOwnExtensionServiceWorkerSender(
+      sender,
+      chrome.runtime.id,
+      SERVICE_WORKER_PATH
+    )
+    if (authorized) closeNymTunnel()
+    sendResponse({ ok: authorized })
+    return true
+  })
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!isRuntimeRecord(message) || message.type !== 'KEYRING_WORKER_RPC') {
     return false
@@ -1399,6 +1499,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.method.startsWith('multichain.')) {
     sendResponse({ error: 'Unsupported Multichain Worker RPC method' })
     return true
+  }
+
+  if (__NYM_PRIVATE_BROADCAST__ && SEND_PREPARATION_RPC_METHODS.has(message.method)) {
+    prewarmNymTunnelForSend()
   }
 
   const rpcWalletId = getMessageWalletId(message)

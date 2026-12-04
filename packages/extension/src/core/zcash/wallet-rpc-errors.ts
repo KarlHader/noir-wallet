@@ -1,5 +1,12 @@
 import { MIN_SHIELDING_BALANCE_MESSAGE } from './shielding'
 import { isRpcEndpointError } from '@/lib/errors'
+import {
+  NYM_BROADCAST_INCOMPLETE_MESSAGE,
+  NYM_BROADCAST_UNAVAILABLE_MESSAGE,
+  nymFailureUserMessage
+} from '../nym/failure-message'
+
+export { NYM_BROADCAST_INCOMPLETE_MESSAGE, NYM_BROADCAST_UNAVAILABLE_MESSAGE }
 
 export const WALLET_BUSY_MESSAGE = 'Wallet is temporarily busy. Please try again in a moment.'
 export const RPC_ENDPOINT_UNAVAILABLE_MESSAGE =
@@ -44,5 +51,8 @@ export function getRetryableWalletRpcUserMessage(message: string): string {
     return MIN_SHIELDING_BALANCE_MESSAGE
   }
   if (isRetryableWalletRpcError(message)) return WALLET_BUSY_MESSAGE
-  return isRpcEndpointError(message) ? RPC_ENDPOINT_UNAVAILABLE_MESSAGE : message
+  return (
+    nymFailureUserMessage(message) ??
+    (isRpcEndpointError(message) ? RPC_ENDPOINT_UNAVAILABLE_MESSAGE : message)
+  )
 }

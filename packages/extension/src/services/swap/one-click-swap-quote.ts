@@ -10,6 +10,8 @@ import {
   fetchWithTimeout
 } from '@/lib/fetch-utils'
 import { assertMainnetProtocolFeature } from '@/lib/runtime-network'
+import { isNymTunnelError } from '@/core/nym/private-fetch-relay'
+import { NYM_BROADCAST_UNAVAILABLE_MESSAGE } from '@/core/zcash/wallet-rpc-errors'
 import type { QuoteParams, QuoteResult } from '@/core/services/intents-api'
 import {
   createOneClickQuoteRequest,
@@ -25,6 +27,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function getSwapQuoteErrorMessage(error: unknown): string {
+  if (isNymTunnelError(error)) return NYM_BROADCAST_UNAVAILABLE_MESSAGE
   if (error instanceof FetchTimeoutError) return 'Swap quote request timed out. Please try again.'
   if (error instanceof FetchResponseTooLargeError)
     return 'Swap quotes are temporarily unavailable. Please try again.'

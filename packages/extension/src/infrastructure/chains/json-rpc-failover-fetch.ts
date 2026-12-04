@@ -1,3 +1,4 @@
+import { isNymTunnelError } from '@/core/nym/private-fetch-relay'
 import { FetchTimeoutError, fetchWithTimeout, jsonRequestInit } from '@/lib/fetch-utils'
 
 interface RpcEndpoint {
@@ -130,6 +131,8 @@ export function createJsonRpcFailoverFetch(
           return response
         } catch (error) {
           signal.throwIfAborted()
+          // The Nym tunnel failed, not this endpoint: the next one would wait on the same tunnel.
+          if (isNymTunnelError(error)) throw error
           verified.delete(url)
           if (!mayRetry) throw error
           lastError = error

@@ -4,12 +4,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { PageHeader } from '../../components/common/PageHeader'
 import { InlineError } from '../../components/common/InlineError'
 import { useNavigate } from '../../provider/Router'
+import { useNymRoutingPreference } from '../../hooks/useNymRoutingPreference'
 import {
   DEFAULT_GOOGLE_ANALYTICS_ENABLED,
   isGoogleAnalyticsEnabled,
   setGoogleAnalyticsEnabled
 } from '@/lib/analytics/preferences'
 import { Switch } from '@/popup/components/ui/switch'
+import { NymBroadcastHelp } from '@/popup/components/zcash/NymBroadcastHelp'
+import { NymRouteGroups } from '@/popup/components/zcash/NymRouteGroups'
 import { ZcashBroadcastHelp } from '@/popup/components/zcash/ZcashBroadcastHelp'
 import { toast } from '@/store/toast-store'
 import { SETTINGS_STORAGE_KEY } from '@/lib/wallet-settings-storage'
@@ -32,6 +35,7 @@ export function SecurityPrivacy() {
   const [zeroIndexerLoadError, setZeroIndexerLoadError] = useState(false)
   const [zeroIndexerSaving, setZeroIndexerSaving] = useState(false)
   const [broadcastNode, setBroadcastNode] = useState('Auto')
+  const nymRouting = useNymRoutingPreference()
   const enabledRevision = useRef(0)
   const enabledLoadRevision = useRef(0)
 
@@ -204,12 +208,58 @@ export function SecurityPrivacy() {
                 </span>
               </button>
             </div>
+            {nymRouting.available && (
+              <div className="border-t border-white/10">
+                <div className="flex items-center gap-2 p-4">
+                  <span className="min-w-0 text-sm">Broadcast over Nym</span>
+                  <NymBroadcastHelp />
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={nymRouting.enabled}
+                    aria-label="Broadcast over Nym"
+                    disabled={!nymRouting.loaded || nymRouting.loading || nymRouting.saving}
+                    onClick={() => void nymRouting.toggle()}
+                    className="ml-auto shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+                  >
+                    <Switch checked={nymRouting.enabled} />
+                  </button>
+                </div>
+                {nymRouting.enabled && (
+                  <p
+                    role="status"
+                    className="mx-4 mb-4 flex gap-2 rounded-lg bg-white/5 px-3 py-2 text-xs leading-relaxed text-muted"
+                  >
+                    <Icon icon="lucide:info" className="mt-0.5 size-3.5 shrink-0" />
+                    <span>
+                      Nym hides your IP address, but requests through it are slower. Choose the
+                      request types to route below.
+                    </span>
+                  </p>
+                )}
+              </div>
+            )}
+            {nymRouting.available && nymRouting.enabled && nymRouting.groups && (
+              <NymRouteGroups
+                groups={nymRouting.groups}
+                disabled={!nymRouting.loaded || nymRouting.loading || nymRouting.saving}
+                onToggle={group => void nymRouting.toggleGroup(group)}
+              />
+            )}
           </section>
           {zeroIndexerLoadError && (
             <InlineError
               message="Could not load private broadcast preference"
               onRetry={() => void loadZeroIndexerEnabled()}
               retrying={zeroIndexerLoading}
+              className="mb-3"
+            />
+          )}
+          {nymRouting.loadError && (
+            <InlineError
+              message="Could not load Nym broadcast preference"
+              onRetry={() => void nymRouting.load()}
+              retrying={nymRouting.loading}
               className="mb-3"
             />
           )}

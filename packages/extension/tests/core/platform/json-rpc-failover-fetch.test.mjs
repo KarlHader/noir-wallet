@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import { expect } from '@playwright/test'
+import { NymPrivateFetchError } from '../../../src/core/nym/private-fetch-relay.ts'
 import { createJsonRpcFailoverFetch } from '../../../src/infrastructure/chains/json-rpc-failover-fetch.ts'
 
 const endpoints = [{ url: 'https://primary.example' }, { url: 'https://backup.example' }]
@@ -101,4 +102,25 @@ test('skips a wrong-chain node before broadcasting but never retries a submitted
     rpcFetch(endpoints[0].url, request('sendTransaction'), requestOptions)
   ).rejects.toThrow('connection lost')
   expect(calls).toEqual([endpoints[1].url])
+})
+
+test('does not move to a backup when the Nym tunnel could not carry the request', async () => {
+  const calls = []
+  const rpcFetch = createJsonRpcFailoverFetch(
+    endpoints,
+    async () => {},
+    async url => {
+      calls.push(url)
+      throw new NymPrivateFetchError('Private broadcast network unavailable: exit unreachable')
+    }
+  )
+
+  await expect(rpcFetch(endpoints[0].url, request('getBalance'), requestOptions)).rejects.toThrow(
+    'Private broadcast network unavailable'
+  )
+  // The endpoint did not fail, so it stays the one in use.
+  await expect(rpcFetch(endpoints[0].url, request('getBalance'), requestOptions)).rejects.toThrow(
+    'Private broadcast network unavailable'
+  )
+  expect(calls).toEqual([endpoints[0].url, endpoints[0].url])
 })

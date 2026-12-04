@@ -1,4 +1,5 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../config/extension.ts'
+import { nymRequestTimeoutMs } from '../core/nym/routing-state.ts'
 
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 const MAX_ERROR_BYTES = 16 * 1024
@@ -39,6 +40,7 @@ export class FetchHttpError extends Error {
 interface FetchOptions extends RequestInit {
   timeoutMs?: number
   maxBytes?: number
+  /** Sends the request instead of the global fetch, e.g. directly past the Nym router. */
   fetcher?: typeof fetch
   acceptHttpErrors?: boolean | 'status-only'
 }
@@ -170,6 +172,17 @@ async function fetchBytes(
     ...fetchInit
   } = init || {}
   const externalSignal = signal === undefined && input instanceof Request ? input.signal : signal
+  // A caller that names its fetcher has already sized the wait for it.
+  const waitMs = fetcher
+    ? timeoutMs
+    : nymRequestTimeoutMs(
+        {
+          url: input instanceof Request ? input.url : String(input),
+          method: fetchInit.method ?? (input instanceof Request ? input.method : 'GET'),
+          bodyText: typeof fetchInit.body === 'string' ? fetchInit.body : null
+        },
+        timeoutMs
+      )
   const controller = new AbortController()
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
   let rejectAbort: (reason: unknown) => void = () => {}
@@ -184,7 +197,7 @@ async function fetchBytes(
   const abortFromExternal = () => controller.abort(externalSignal?.reason)
   externalSignal?.addEventListener('abort', abortFromExternal, { once: true })
   if (externalSignal?.aborted) abortFromExternal()
-  const timeout = setTimeout(() => controller.abort(new FetchTimeoutError(timeoutMs)), timeoutMs)
+  const timeout = setTimeout(() => controller.abort(new FetchTimeoutError(waitMs)), waitMs)
   try {
     return await Promise.race([
       (async () => {
@@ -271,4 +284,12 @@ export async function fetchWithTimeout(
     statusText: response.statusText,
     headers: response.headers
   })
+}
+
+export async function readBoundedResponseBytes(
+  response: Response,
+  maximumBytes: number
+): Promise<Uint8Array<ArrayBuffer>> {
+  const { bytes } = await readBody(response, maximumBytes, () => {})
+  return bytes
 }

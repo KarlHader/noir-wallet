@@ -26,8 +26,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popove
 import { ExtensionUpdateBanner } from '../components/shell/ExtensionUpdateBanner'
 import { SidebarModeToggle } from '../components/shell/SidebarModeToggle'
 import { HomeAdBanner } from '../components/shell/HomeAdBanner'
+import { NymIntroSheet } from '../components/shell/NymIntroSheet'
 import { LegacyPoolPrivacyNotice } from '../components/zcash/LegacyPoolPrivacyNotice'
 import { useLegacyPoolPrivacyNotice } from '../hooks/useLegacyPoolPrivacyNotice'
+import { useNymIntroNotice } from '../hooks/useNymIntroNotice'
 import { hasLegacyOrchardBalance } from '@/lib/legacy-pool-privacy-notice'
 import { WalletActionButton } from '@/popup/components/portfolio/WalletActionButton'
 import { WalletActionIcon } from '@/popup/components/portfolio/WalletActionIcon'
@@ -455,6 +457,7 @@ export function Home() {
     ) ?? []
   )
   const legacyPoolPrivacyNotice = useLegacyPoolPrivacyNotice(hasLegacyPoolBalance)
+  const nymIntroNotice = useNymIntroNotice(Boolean(currentWallet))
 
   const multichainFiat = useMemo(
     () => summarizePortfolioFiat(multichainPortfolio, assetPrices),
@@ -746,6 +749,14 @@ export function Home() {
       <LegacyPoolPrivacyNotice
         open={legacyPoolPrivacyNotice.isOpen}
         onDismiss={legacyPoolPrivacyNotice.dismiss}
+      />
+      <NymIntroSheet
+        open={nymIntroNotice.isOpen && !legacyPoolPrivacyNotice.isOpen}
+        onDismiss={() => void nymIntroNotice.dismiss()}
+        onSetNow={() => {
+          void nymIntroNotice.dismiss()
+          navigate.navigate('/security-privacy')
+        }}
       />
       <header className="home-wallet-header flex h-14 shrink-0 items-center justify-between gap-3 px-4">
         <AccountSwitcher

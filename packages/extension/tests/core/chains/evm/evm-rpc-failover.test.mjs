@@ -7,8 +7,31 @@ import { getEvmRpcEndpointOptions } from '../../../../src/infrastructure/chains/
 import { setActiveRpcRegistryDocument } from '../../../../src/infrastructure/chains/rpc-registry-client.ts'
 import { EvmRpcError } from '../../../../src/infrastructure/chains/evm/evm-rpc-client.ts'
 import { createEvmRpcFailoverClient } from '../../../../src/infrastructure/chains/evm/evm-rpc-failover-client.ts'
+import { NymPrivateFetchError } from '../../../../src/core/nym/private-fetch-relay.ts'
+import { noteNymRouting, setNymRoutingPolicy } from '../../../../src/core/nym/routing-state.ts'
 
 const ADDRESS = '0x1111111111111111111111111111111111111111'
+
+/** Makes this context behave as if its router sent every request through the Nym tunnel. */
+function routeEverythingThroughNym(t) {
+  setNymRoutingPolicy(() => ({ route: 'nym', group: 'broadcast' }))
+  noteNymRouting({ enabled: true, routes: {}, groups: { broadcast: true } })
+  t.after(() => {
+    setNymRoutingPolicy(null)
+    noteNymRouting(null)
+  })
+}
+
+/** Rejects once the request is aborted, like a connection that never answers. */
+function neverAnswers(init) {
+  return new Promise((_, reject) => {
+    init.signal.addEventListener(
+      'abort',
+      () => reject(new DOMException('The operation was aborted', 'AbortError')),
+      { once: true }
+    )
+  })
+}
 
 function rpcResponse(id, result) {
   return new Response(JSON.stringify({ jsonrpc: '2.0', id, result }), {
@@ -121,6 +144,117 @@ test.describe('EVM RPC failover', () => {
       ['https://primary.example/', 'eth_chainId'],
       ['https://fallback.example/', 'eth_chainId'],
       ['https://fallback.example/', 'eth_getBalance'],
+      ['https://fallback.example/', 'eth_getBalance']
+    ])
+  })
+
+  test('waits out a request routed through Nym and does not ask the next endpoint', async t => {
+    routeEverythingThroughNym(t)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const requests = []
+    const client = createEvmRpcFailoverClient(
+      {
+        chainId: 'eip155:1',
+        endpoints: [
+          { id: 'primary', label: 'Primary', url: 'https://primary.example' },
+          { id: 'fallback', label: 'Fallback', url: 'https://fallback.example' }
+        ],
+        timeoutMs: 1_000
+      },
+      async (url, init) => {
+        const request = JSON.parse(init.body)
+        requests.push([url, request.method])
+        if (request.method === 'eth_chainId') return rpcResponse(request.id, '0x1')
+        return neverAnswers(init)
+      }
+    )
+
+    let failure
+    let settled = false
+    client.getNativeBalance(ADDRESS).then(
+      () => (settled = true),
+      error => {
+        failure = error
+        settled = true
+      }
+    )
+    // Only setTimeout is mocked, so this lets every pending promise step run.
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+    // The direct-connection timeout passes without ending the wait for the mixnet.
+    await settle()
+    t.mock.timers.tick(10_000)
+    await settle()
+    expect(settled).toBe(false)
+    t.mock.timers.tick(240_000)
+    await settle()
+    expect(failure).toMatchObject({ code: 'timeout' })
+    expect(requests).toEqual([
+      ['https://primary.example/', 'eth_chainId'],
+      ['https://primary.example/', 'eth_getBalance']
+    ])
+  })
+
+  test('does not ask the next endpoint for a request the Nym tunnel could not carry', async () => {
+    const requests = []
+    const client = createEvmRpcFailoverClient(
+      {
+        chainId: 'eip155:1',
+        endpoints: [
+          { id: 'primary', label: 'Primary', url: 'https://primary.example' },
+          { id: 'fallback', label: 'Fallback', url: 'https://fallback.example' }
+        ]
+      },
+      async (url, init) => {
+        const request = JSON.parse(init.body)
+        requests.push([url, request.method])
+        if (request.method === 'eth_chainId') return rpcResponse(request.id, '0x1')
+        throw new NymPrivateFetchError('Private broadcast network unavailable: exit unreachable')
+      }
+    )
+
+    await expect(client.getNativeBalance(ADDRESS)).rejects.toMatchObject({
+      code: 'network-unavailable'
+    })
+    expect(requests).toEqual([
+      ['https://primary.example/', 'eth_chainId'],
+      ['https://primary.example/', 'eth_getBalance']
+    ])
+  })
+
+  test('a client marked direct keeps its own wait while Nym routing is on', async t => {
+    routeEverythingThroughNym(t)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const requests = []
+    const client = createEvmRpcFailoverClient(
+      {
+        chainId: 'eip155:1',
+        endpoints: [
+          { id: 'primary', label: 'Primary', url: 'https://primary.example' },
+          { id: 'fallback', label: 'Fallback', url: 'https://fallback.example' }
+        ],
+        timeoutMs: 1_000,
+        // Token metadata and the dApp's own reads are sent directly, whatever the policy says.
+        direct: true
+      },
+      async (url, init) => {
+        const request = JSON.parse(init.body)
+        requests.push([url, request.method])
+        if (request.method === 'eth_chainId') return rpcResponse(request.id, '0x1')
+        if (url === 'https://fallback.example/') return rpcResponse(request.id, '0x2a')
+        return neverAnswers(init)
+      }
+    )
+
+    const balance = client.getNativeBalance(ADDRESS)
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+    await settle()
+    // The direct wait ends on its own clock, and the next endpoint is asked.
+    t.mock.timers.tick(1_000)
+    await expect(balance).resolves.toBe('42')
+    expect(requests).toEqual([
+      ['https://primary.example/', 'eth_chainId'],
+      ['https://primary.example/', 'eth_getBalance'],
+      ['https://fallback.example/', 'eth_chainId'],
       ['https://fallback.example/', 'eth_getBalance']
     ])
   })
