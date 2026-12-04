@@ -773,7 +773,6 @@ export class ConfidentialFundingCoordinator {
       prepare: value => this.prepare(value),
       createExternalDeposit: value => this.createExternalDeposit(value),
       refreshBalances: (scope, authorize) => this.refreshBalances(scope, authorize),
-      requireConfidentialSession: scope => this.requireConfidentialSession(scope, true, false),
       refreshExternalDeposit: depositId => this.refreshExternalDeposit(depositId),
       continuePlan: planId => this.continuePlan(planId),
       updatePlan: (plan, changes) => this.updatePlan(plan, changes),
@@ -3206,27 +3205,6 @@ export class ConfidentialFundingCoordinator {
       }
       throw error
     }
-  }
-
-  shieldDappAuthorized(
-    origin: string,
-    scope: Readonly<{ network: Network; keyDomainId: string; accountId: string }>
-  ): Promise<boolean> {
-    return this.shieldDapp.shieldDappAuthorized(origin, scope)
-  }
-
-  grantShieldDapp(
-    origin: string,
-    scope: Readonly<{ network: Network; keyDomainId: string; accountId: string }>
-  ): Promise<void> {
-    return this.shieldDapp.grantShieldDapp(origin, scope)
-  }
-
-  revokeShieldDapp(
-    origin: string,
-    scope: Readonly<{ network: Network; keyDomainId: string; accountId: string }>
-  ): Promise<void> {
-    return this.shieldDapp.revokeShieldDapp(origin, scope)
   }
 
   listShieldDappCatalog(): ReturnType<ShieldDappCoordinator['listShieldDappCatalog']> {

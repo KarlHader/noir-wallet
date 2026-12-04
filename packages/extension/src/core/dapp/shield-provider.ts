@@ -1,8 +1,6 @@
 import { Eip1193ProviderError } from './eip1193'
 
 export const SHIELD_DAPP_RUNTIME_METHODS = Object.freeze([
-  'shield_connect',
-  'shield_disconnect',
   'shield_getQuote',
   'shield_getSupportedChains',
   'shield_getSupportedTokens',

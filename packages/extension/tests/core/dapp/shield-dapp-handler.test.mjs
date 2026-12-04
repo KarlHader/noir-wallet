@@ -22,6 +22,7 @@ function authorizedShieldInput(method, coordinator, extras = {}) {
     origin: site,
     scope,
     readScope: async () => scope,
+    walletConnected: async () => true,
     ...extras
   }
 }
@@ -30,8 +31,8 @@ function grantedSite(input) {
   return {
     origin: site,
     readScope: async () => scope,
-    ...input,
-    coordinator: { shieldDappAuthorized: async () => true, ...input.coordinator }
+    walletConnected: async () => true,
+    ...input
   }
 }
 
@@ -612,31 +613,30 @@ test('Shield scope stays empty when neither active nor retained account is selec
   )
 })
 
-test('an unauthorized site cannot refresh Shield balances or create a session', async () => {
+test('a disconnected site cannot refresh Shield balances or create a session', async () => {
   let refreshed = false
   await assert.rejects(
     () =>
       handleShieldDAppRequest(
-        authorizedShieldInput('shield_refreshBalances', {
-          shieldDappAuthorized: async () => false,
-          refreshShieldDappBalances: async () => {
-            refreshed = true
-            return []
+        authorizedShieldInput(
+          'shield_refreshBalances',
+          {
+            refreshShieldDappBalances: async () => {
+              refreshed = true
+              return []
+            }
           },
-          grantShieldDapp: async () => {
-            throw new Error('session must not be created')
-          }
-        })
+          { walletConnected: async () => false }
+        )
       ),
     error => error instanceof ShieldProviderError && error.code === 4100
   )
   assert.equal(refreshed, false)
 })
 
-test('an unauthorized site cannot quote, read status, receive, or transfer', async () => {
+test('a disconnected site cannot quote, read status, receive, or transfer', async () => {
   const touched = []
   const coordinator = {
-    shieldDappAuthorized: async () => false,
     quoteShieldDapp: async () => touched.push('quote'),
     readShieldDappStatus: async () => touched.push('status'),
     prepareShieldDappReceive: async () => touched.push('receive'),
@@ -680,6 +680,7 @@ test('an unauthorized site cannot quote, read status, receive, or transfer', asy
       handleShieldDAppRequest(
         authorizedShieldInput(method, coordinator, {
           params,
+          walletConnected: async () => false,
           requestApproval: async () => true
         })
       ),
@@ -689,15 +690,14 @@ test('an unauthorized site cannot quote, read status, receive, or transfer', asy
   assert.deepEqual(touched, [])
 })
 
-test('a Shield transfer revoked during approval is cancelled before confirmation', async () => {
+test('a Shield transfer disconnected during approval is cancelled before confirmation', async () => {
   const calls = []
-  let authorized = true
+  let connected = true
   await assert.rejects(
     handleShieldDAppRequest(
       authorizedShieldInput(
         'shield_transfer',
         {
-          shieldDappAuthorized: async () => authorized,
           prepareShieldDappTransfer: async () => ({
             planId: operationId,
             payloadFingerprint: 'd'.repeat(64),
@@ -729,8 +729,9 @@ test('a Shield transfer revoked during approval is cancelled before confirmation
               address: '0x1111111111111111111111111111111111111111'
             }
           },
+          walletConnected: async () => connected,
           requestApproval: async () => {
-            authorized = false
+            connected = false
             return true
           }
         }
@@ -741,100 +742,17 @@ test('a Shield transfer revoked during approval is cancelled before confirmation
   assert.deepEqual(calls, [['cancel', operationId]])
 })
 
-test('Shield connect unlocks and retries the grant without asking again', async () => {
-  const calls = []
-  let locked = true
-  const result = await handleShieldDAppRequest(
-    authorizedShieldInput(
-      'shield_connect',
-      {
-        grantShieldDapp: async (origin, granted) => {
-          calls.push(['grant', origin, granted])
-          if (locked) throw new Error('Wallet is locked')
-        }
-      },
-      {
-        requestApproval: async action => {
-          calls.push(['approval', action])
-          return true
-        },
-        unlock: async () => {
-          calls.push('unlock')
-          locked = false
-        }
-      }
-    )
-  )
-  assert.deepEqual(calls, [
-    ['approval', 'shieldConnect'],
-    ['grant', site, scope],
-    'unlock',
-    ['grant', site, scope]
-  ])
-  assert.deepEqual(result, { layer: 'near-confidential', connected: true })
-})
-
-test('Shield connect records the site only after approval', async () => {
-  const calls = []
-  const coordinator = {
-    grantShieldDapp: async (origin, granted) => {
-      calls.push(['grant', origin, granted])
-    }
-  }
-  await assert.rejects(
-    () =>
-      handleShieldDAppRequest(
-        authorizedShieldInput('shield_connect', coordinator, {
-          requestApproval: async () => false
-        })
-      ),
-    error => error instanceof ShieldProviderError && error.code === 4001
-  )
-  assert.deepEqual(calls, [])
-
-  const result = await handleShieldDAppRequest(
-    authorizedShieldInput('shield_connect', coordinator, {
-      requestApproval: async (action, summary) => {
-        calls.push(['approval', action, summary])
-        return true
-      }
-    })
-  )
-  assert.deepEqual(calls, [
-    ['approval', 'shieldConnect', { layer: 'near-confidential' }],
-    ['grant', site, scope]
-  ])
-  assert.deepEqual(result, { layer: 'near-confidential', connected: true })
-})
-
-test('Shield disconnect revokes only the current site', async () => {
-  let revoked = null
-  const result = await handleShieldDAppRequest(
-    authorizedShieldInput('shield_disconnect', {
-      revokeShieldDapp: async (origin, revokedScope) => {
-        revoked = { origin, revokedScope }
-      },
-      closeShieldDappSession: async () => {
-        throw new Error('account session must stay')
-      }
-    })
-  )
-  assert.deepEqual(revoked, { origin: site, revokedScope: scope })
-  assert.deepEqual(result, { layer: 'near-confidential', connected: false })
-})
-
-test('an authorized site refreshes Shield balances without creating a session', async () => {
+test('a connected account refreshes Shield balances and authorizes a session', async () => {
   let authorize = null
   const result = await handleShieldDAppRequest(
     authorizedShieldInput('shield_refreshBalances', {
-      shieldDappAuthorized: async (origin, granted) => origin === site && granted === scope,
       refreshShieldDappBalances: async (granted, shouldAuthorize) => {
         authorize = { granted, shouldAuthorize }
         return [{ chainId: 'eip155:1', symbol: 'ETH', amount: '1' }]
       }
     })
   )
-  assert.deepEqual(authorize, { granted: scope, shouldAuthorize: false })
+  assert.deepEqual(authorize, { granted: scope, shouldAuthorize: true })
   assert.equal(result.balances.length, 1)
 })
 

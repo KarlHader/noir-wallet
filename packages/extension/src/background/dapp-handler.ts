@@ -9,10 +9,6 @@ import {
   type ConnectedDApp
 } from '../core/dapp/dapp-manager'
 import { shouldAutoConnectDApp } from '@/core/dapp/first-party-policy'
-import {
-  mergeShieldSiteGrants,
-  type WalletConnectedDApp
-} from '@/core/dapp/shield-site-connections'
 import { syncScheduler, withSyncPriority, withTxSyncPause } from './sync-scheduler'
 import type { ZcashWalletCore } from '@/core/zcash/wallet-core'
 import type {
@@ -155,8 +151,7 @@ const CONNECT_APPROVAL_ACTIONS = new Set([
   'bitcoinConnect',
   'solanaConnect',
   'nearConnect',
-  'multichainConnect',
-  'shieldConnect'
+  'multichainConnect'
 ])
 
 const APPROVAL_ACTION_PREFIXES = Object.freeze({
@@ -2725,12 +2720,8 @@ export class DAppHandler {
     return Array.from(this.permissions.values())
   }
 
-  async getAllConnectedDApps(): Promise<WalletConnectedDApp[]> {
-    const [connections, shieldGrants] = await Promise.all([
-      dappManager.getAllConnections(),
-      new ChromeConfidentialFundingStore().listShieldSiteGrants(DEFAULT_NETWORK)
-    ])
-    return mergeShieldSiteGrants(connections, shieldGrants)
+  async getAllConnectedDApps(): Promise<ConnectedDApp[]> {
+    return dappManager.getAllConnections()
   }
 
   /**

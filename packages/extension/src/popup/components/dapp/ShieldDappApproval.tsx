@@ -2,17 +2,11 @@ import { formatSortAddress } from '@/lib/format'
 import { Button } from '../ui/button'
 import { WarningBox } from '../ui/WarningBox'
 import { ApprovalWindowLayout } from './ApprovalWindowLayout'
-import { ShieldProviderLogo } from '../portfolio/shield-providers'
 import { QuoteFeeAmount } from '../transaction/QuoteFeeAmount'
 import { AmountDisplay } from '../common/AmountDisplay'
-import {
-  ApprovalDetailCard,
-  ConnectionPermissionSummary,
-  DAppConnectionHeader,
-  DAppRequestHeader
-} from './ApprovalRequestPresentation'
+import { ApprovalDetailCard, DAppRequestHeader } from './ApprovalRequestPresentation'
 
-type ShieldDappApprovalAction = 'shieldConnect' | 'shieldReceive' | 'shieldTransfer'
+type ShieldDappApprovalAction = 'shieldReceive' | 'shieldTransfer'
 
 interface ShieldDappApprovalProps {
   readonly action: ShieldDappApprovalAction
@@ -34,54 +28,6 @@ export function ShieldDappApproval(props: ShieldDappApprovalProps) {
     typeof props.data === 'object' && props.data !== null && !Array.isArray(props.data)
       ? (props.data as Record<string, unknown>)
       : {}
-
-  if (props.action === 'shieldConnect') {
-    return (
-      <ApprovalWindowLayout
-        footer={
-          <div className="flex gap-3">
-            <Button
-              variant="outline"
-              className="flex-1"
-              onClick={() => props.onDecision(false)}
-              disabled={props.isLoading}
-              size="lg"
-            >
-              Reject
-            </Button>
-            <Button
-              className="flex-1 bg-primary hover:bg-primary/90"
-              onClick={() => props.onDecision(true)}
-              isLoading={props.isLoading}
-              disabled={props.isLoading}
-              size="lg"
-            >
-              Connect
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-4">
-          <DAppConnectionHeader domain={props.domain} pageUrl={props.pageUrl} />
-          <div className="flex items-center gap-3 rounded-xl border border-primary bg-primary/5 p-3">
-            <ShieldProviderLogo provider="near-confidential" size={32} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-medium" title={props.accountDisplayName}>
-                {props.accountDisplayName}
-              </div>
-              <div className="mt-1 truncate text-[11px] text-muted-foreground">
-                Shield · NEAR Confidential
-              </div>
-            </div>
-          </div>
-          <ConnectionPermissionSummary
-            access="View Shield balances and activity."
-            safeguard="Each receive and transfer still requires your approval."
-          />
-        </div>
-      </ApprovalWindowLayout>
-    )
-  }
 
   const amount = readText(record, 'amount')
   const symbol = readText(record, 'symbol')

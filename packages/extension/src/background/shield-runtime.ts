@@ -1,6 +1,7 @@
 import type { EvmNetworkConfig } from '@/config/networks'
 import type { ChainEndpointSettings } from '@/core/chains/chain-endpoint-settings'
 import type { AssetDefinitionInput } from '@/core/chains/registry'
+import { connectionAuthorizesAccountForWalletStatus, dappManager } from '@/core/dapp/dapp-manager'
 import { isShieldUnlockRetryError } from '@/core/dapp/shield-provider'
 import type { SwapToken } from '@/core/services/intents-api'
 import type { CreateExternalShieldDepositInput } from '@/core/services/confidential-funding'
@@ -157,7 +158,7 @@ export async function handleShieldDappChainRequest(input: {
     })
   }
   // Signing acquires this same account-context lock. Holding it around
-  // the handler deadlocks the first connect and drops the dApp response.
+  // the handler deadlocks the first Shield session and drops the dApp response.
   const requestShield = async () =>
     handleShieldDAppRequest({
       method: input.method,
@@ -166,13 +167,17 @@ export async function handleShieldDappChainRequest(input: {
       origin: input.origin,
       scope: await readShieldScope(),
       readScope: readShieldScope,
+      walletConnected: async (origin, scope) => {
+        const connection = await dappManager.getConnection(origin)
+        if (!connection) return false
+        return connectionAuthorizesAccountForWalletStatus(connection, {
+          walletId: scope.keyDomainId,
+          accountId: scope.accountId
+        })
+      },
       requestApproval: async (action, summary) => {
         const decision = await input.requestExternalApproval(input.origin, action, summary)
         return decision.approved
-      },
-      unlock: async () => {
-        await input.promptUnlock()
-        await rehydrateWalletStore()
       }
     })
   try {

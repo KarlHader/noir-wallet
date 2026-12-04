@@ -569,7 +569,6 @@ export function Approval() {
           'sendTransaction',
           'signMessage',
           'shieldFunds',
-          'shieldConnect',
           'shieldReceive',
           'shieldTransfer'
         ].includes(parsed.request.action) &&
@@ -1852,7 +1851,7 @@ export function Approval() {
     )
   }
 
-  if (action === 'shieldConnect' || action === 'shieldReceive' || action === 'shieldTransfer') {
+  if (action === 'shieldReceive' || action === 'shieldTransfer') {
     return (
       <ShieldDappApproval
         action={action}

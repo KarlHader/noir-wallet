@@ -85,7 +85,6 @@ export interface ShieldDappCoordinatorOptions extends Pick<
     scope: ShieldAccountScope,
     authorize: boolean
   ) => Promise<readonly Readonly<{ tokenId: string; available: string; source: string }>[]>
-  readonly requireConfidentialSession: (scope: ShieldAccountScope) => Promise<unknown>
   readonly refreshExternalDeposit: (depositId: string) => Promise<ExternalShieldDeposit>
   readonly continuePlan: (planId: string) => Promise<ConfidentialFundingPlan>
   readonly updatePlan: (
@@ -143,37 +142,6 @@ export function selectOwnedTransparentZcashRefundAddress(input: {
 
 export class ShieldDappCoordinator {
   constructor(private readonly options: ShieldDappCoordinatorOptions) {}
-
-  async shieldDappAuthorized(origin: string, scope: ShieldAccountScope): Promise<boolean> {
-    if (scope.network !== this.options.network) return false
-    return this.options.store.hasShieldSiteGrant(
-      origin,
-      scope.network,
-      scope.keyDomainId,
-      scope.accountId
-    )
-  }
-
-  async grantShieldDapp(origin: string, scope: ShieldAccountScope): Promise<void> {
-    if (scope.network !== this.options.network) throw new Error('Confidential network changed')
-    await this.options.requireConfidentialSession(scope)
-    await this.options.store.putShieldSiteGrant({
-      origin,
-      network: scope.network,
-      keyDomainId: scope.keyDomainId,
-      accountId: scope.accountId
-    })
-  }
-
-  async revokeShieldDapp(origin: string, scope: ShieldAccountScope): Promise<void> {
-    if (scope.network !== this.options.network) throw new Error('Confidential network changed')
-    await this.options.store.deleteShieldSiteGrant(
-      origin,
-      scope.network,
-      scope.keyDomainId,
-      scope.accountId
-    )
-  }
 
   private shieldProductChains() {
     return createInitialProductChainRegistry(
