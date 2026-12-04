@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { Icon } from '@iconify/react'
 import { getZcashChainId } from '@/core/chains/registry'
 import type { PortfolioReadModel } from '@/core/portfolio'
+import { summarizeNearConfidentialHoldings } from '@/core/portfolio/near-confidential-holdings'
 import type { AssetPriceReadModel } from '@/core/prices'
 import type { Network } from '@/types'
 import { useSwapTokenCatalog } from '@/popup/hooks/useSwapTokenCatalog'
@@ -9,7 +10,6 @@ import { useNavigate } from '@/popup/provider/Router'
 import type { AccountNetworksView } from '@/popup/services/account-networks-client'
 import { buildShieldProviderGroups } from '@/popup/services/asset-domains'
 import type { PortfolioSnapshot } from '@/store/balance'
-import type { selectShieldActions } from '@/popup/services/shield-action-selection'
 import { formatShieldProviderFiat } from '@/popup/services/shield-provider-presentation'
 import {
   nearConfidentialVaultSupport,
@@ -32,8 +32,7 @@ export function HomeShieldProviders({
   prices,
   pricesLoading,
   balancesHidden,
-  loadingShieldBalances,
-  actions: { near, hasZcash }
+  loadingShieldBalances
 }: {
   readonly network: Network
   readonly account: AccountNetworksView | null
@@ -44,8 +43,12 @@ export function HomeShieldProviders({
   readonly pricesLoading: boolean
   readonly balancesHidden: boolean
   readonly loadingShieldBalances: boolean
-  readonly actions: Pick<ReturnType<typeof selectShieldActions>, 'near' | 'hasZcash'>
 }) {
+  const near = summarizeNearConfidentialHoldings(model, prices)
+  const zcashChains =
+    account?.networks
+      .map(entry => entry.chain)
+      .filter(chain => chain.id === getZcashChainId(network)) ?? []
   const zcash = model
     ? buildShieldProviderGroups(model, prices).find(group => group.id === 'zcash-shield')
     : undefined
@@ -59,7 +62,7 @@ export function HomeShieldProviders({
   const zcashEntry = resolveShieldZcashVaultEntry({
     network,
     walletSource: account?.walletSource ?? null,
-    hasPortfolioZcash: hasZcash,
+    hasPortfolioZcash: zcashChains.length > 0,
     enabledFlags: __ENABLED_CHAIN_FEATURE_FLAGS__
   })
   const enableZcashPath =
@@ -77,10 +80,7 @@ export function HomeShieldProviders({
       provider: 'zcash-shield',
       fiat: zcash?.fiat ?? null,
       loading: loading || pricesLoading,
-      networks:
-        account?.networks
-          .map(entry => entry.chain)
-          .filter(chain => chain.id === getZcashChainId(network)) ?? []
+      networks: zcashChains
     }
   ] as const
   const visibleCards = cards.filter(

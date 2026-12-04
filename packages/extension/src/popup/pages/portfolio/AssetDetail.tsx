@@ -75,7 +75,12 @@ import type { BitcoinSupportedAddressType } from '@/core/chains/bitcoin'
 import { BitcoinAccountTypeSelector } from '@/popup/components/bitcoin/BitcoinAccountTypeSelector'
 import { resolveEffectiveActiveAccountIdentity } from '@/popup/lib/effective-active-account'
 import { getFundingSourceUnavailableReason } from '@/core/wallet/funding-source'
-import { buildShieldActionPath, SHIELD_ACTIONS } from '@/popup/services/shield-action-selection'
+import {
+  buildShieldActionPath,
+  canSignChainAction,
+  selectNativeZcashActions,
+  SHIELD_ACTIONS
+} from '@/popup/services/shield-action-selection'
 import { shieldFundsPath, type ShieldFundsDirection } from '@/popup/services/shield-funds-route'
 import { canSwapNativeShieldZec } from '@/popup/services/shield-swap-zec-sources'
 import type { KeySource } from '@/types/wallet'
@@ -383,27 +388,26 @@ export function AssetDetail() {
   const zcashFundingSource = getFundingSourceUnavailableReason(zcashKeySource, 'transparent')
     ? 'shielded'
     : 'transparent'
-  const fundingUnavailableReason =
-    chain?.chain.family === 'zcash'
-      ? getFundingSourceUnavailableReason(zcashKeySource, zcashFundingSource)
-      : undefined
+  const nativeZcash = selectNativeZcashActions(
+    chain?.chain.family === 'zcash' ? chain.chain : undefined,
+    zcashKeySource
+  )
   const canSend = Boolean(
-    chain &&
-    !fundingUnavailableReason &&
-    chain.chain.capabilities.transaction.status === 'available' &&
-    ['zcash', 'evm', 'bitcoin'].includes(chain.chain.family)
+    chain?.chain.family === 'zcash'
+      ? nativeZcash.canSendPublic
+      : chain &&
+          ['evm', 'bitcoin'].includes(chain.chain.family) &&
+          canSignChainAction(
+            chain.chain,
+            asset?.asset.kind === 'token' ? 'token-transfer' : 'native-transfer'
+          )
   )
   const canReceive = Boolean(
     chain &&
     chain.chain.capabilities.address.status === 'available' &&
     ['zcash', 'evm', 'bitcoin'].includes(chain.chain.family)
   )
-  const canSwap = Boolean(
-    asset &&
-    chain &&
-    !fundingUnavailableReason &&
-    ['zcash', 'evm', 'bitcoin'].includes(chain.chain.family)
-  )
+  const canSwap = Boolean(asset && canSend)
   const canSwapNativeZec =
     !confidentialOnlyDetail &&
     chain?.chain.family === 'zcash' &&
@@ -560,13 +564,16 @@ export function AssetDetail() {
   ]
 
   const zcashActions = (privacy: 'transparent' | 'shielded') => {
-    const unavailable = Boolean(getFundingSourceUnavailableReason(zcashKeySource, privacy))
     if (privacy === 'shielded') {
       return SHIELD_ACTIONS.map(({ action, label }) => ({
         action,
         label,
         disabled:
-          action === 'receive' ? !canReceive : action === 'swap' ? !canSwapNativeZec : unavailable,
+          action === 'receive'
+            ? !canReceive
+            : action === 'swap'
+              ? !canSwapNativeZec
+              : !nativeZcash.canSendShield,
         onClick: () => handleShieldAction(action, 'zcash-shield')
       }))
     }
@@ -574,7 +581,7 @@ export function AssetDetail() {
       {
         action: 'send' as const,
         label: 'Send',
-        disabled: unavailable,
+        disabled: !nativeZcash.canSendPublic,
         onClick: () =>
           navigate(
             `/send?provider=zcash-shield&from=${privacy}&originPath=${encodeURIComponent(sendOriginPath)}${zcashSendScopeQuery}`,
@@ -590,7 +597,7 @@ export function AssetDetail() {
       {
         action: 'deposit' as const,
         label: 'Shield',
-        disabled: unavailable,
+        disabled: !nativeZcash.canShield,
         onClick: () => asset && navigate(shieldFundsPath('shield', asset.asset.id, 'zcash-shield'))
       },
       {
@@ -599,7 +606,7 @@ export function AssetDetail() {
         disabled: !canSwap,
         onClick: () => handleSwap('public', privacy)
       }
-    ].filter(action => !unavailable || action.action === 'receive')
+    ].filter(action => zcashFundingSource === 'transparent' || action.action === 'receive')
   }
 
   const handleShieldAction = (action: 'send' | 'receive' | 'swap', provider?: ShieldProvider) => {
@@ -611,9 +618,12 @@ export function AssetDetail() {
       (!hasConfidentialCapability ||
         !nearConfidentialZec ||
         BigInt(nearConfidentialZec.availableRaw) === 0n)
+    const useNative =
+      preferNativeSwap ||
+      (action !== 'swap' && chain.chain.family === 'zcash' && !hasConfidentialCapability)
     const defaultProvider = confidentialOnlyDetail
       ? 'near-confidential'
-      : preferNativeSwap
+      : useNative
         ? 'zcash-shield'
         : undefined
     navigate(
@@ -632,10 +642,12 @@ export function AssetDetail() {
     const useNative =
       chain.chain.family === 'zcash' &&
       !confidentialOnlyDetail &&
-      (direction === 'shield' ||
-        BigInt(categories?.raw.shield ?? '0') > 0n ||
-        !nearConfidentialZec ||
-        BigInt(nearConfidentialZec.availableRaw) === 0n)
+      (direction === 'shield'
+        ? nativeZcash.canShield
+        : nativeZcash.canSendShield &&
+          (BigInt(categories?.raw.shield ?? '0') > 0n ||
+            !nearConfidentialZec ||
+            BigInt(nearConfidentialZec.availableRaw) === 0n))
     const provider = useNative ? 'zcash-shield' : 'near-confidential'
     if (useNative || hasConfidentialCapability)
       navigate(shieldFundsPath(direction, asset.asset.id, provider))
@@ -1056,12 +1068,8 @@ export function AssetDetail() {
                   disabled={
                     detailMode === 'shield'
                       ? !hasConfidentialCapability &&
-                        (Boolean(confidentialOnlyDetail) ||
-                          !isZcashAsset ||
-                          Boolean(getFundingSourceUnavailableReason(zcashKeySource, 'shielded')))
-                      : !canSend ||
-                        (isZcashAsset &&
-                          Boolean(getFundingSourceUnavailableReason(zcashKeySource, 'transparent')))
+                        (Boolean(confidentialOnlyDetail) || !nativeZcash.canSendShield)
+                      : !canSend
                   }
                   onClick={() => {
                     if (detailMode === 'shield') handleShieldAction('send')
@@ -1074,7 +1082,8 @@ export function AssetDetail() {
                   disabled={
                     detailMode === 'public'
                       ? !canReceive
-                      : Boolean(confidentialOnlyDetail) && !hasConfidentialCapability
+                      : !hasConfidentialCapability &&
+                        (Boolean(confidentialOnlyDetail) || !nativeZcash.canReceive)
                   }
                   onClick={() =>
                     detailMode === 'shield' ? handleShieldAction('receive') : handleReceive()
@@ -1083,14 +1092,14 @@ export function AssetDetail() {
                 <WalletActionButton
                   icon={<WalletActionIcon action="shield" />}
                   label="Shield"
-                  disabled={!hasConfidentialCapability && !isZcashAsset}
+                  disabled={!hasConfidentialCapability && !nativeZcash.canShield}
                   onClick={() => handleShieldFunds('shield')}
                 />
                 {detailMode === 'shield' && (
                   <WalletActionButton
                     icon={<WalletActionIcon action="unshield" />}
                     label="Unshield"
-                    disabled={!hasConfidentialCapability && !isZcashAsset}
+                    disabled={!hasConfidentialCapability && !nativeZcash.canSendShield}
                     onClick={() => handleShieldFunds('unshield')}
                   />
                 )}
@@ -1100,9 +1109,7 @@ export function AssetDetail() {
                   disabled={
                     detailMode === 'shield'
                       ? !hasConfidentialCapability && !canSwapNativeZec
-                      : !canSwap ||
-                        (isZcashAsset &&
-                          Boolean(getFundingSourceUnavailableReason(zcashKeySource, 'transparent')))
+                      : !canSwap
                   }
                   onClick={() =>
                     detailMode === 'shield'

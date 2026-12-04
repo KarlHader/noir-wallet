@@ -17,6 +17,7 @@ import {
 import type { LedgerTransport } from '@/lib/ledger/device'
 import { swapApprovalContinuationClient } from '../../services/swap-approval-continuation-client'
 import { formatHardwareSigningError } from '@/lib/hardware-signing-error'
+import { closeHardwareSignSurface } from '@/lib/hardware/sign-launcher'
 import { logger } from '@/lib/logger'
 
 export function LedgerSign() {
@@ -68,11 +69,7 @@ export function LedgerSign() {
     if (!view) return
     const cancel = () => {
       abort.current?.abort()
-      if (!terminal.current) {
-        void cancelLedgerSigningView(view).catch(() => {})
-        if (view.family === 'evm' && view.transactionId)
-          void swapApprovalContinuationClient.clear(view.transactionId).catch(() => {})
-      }
+      if (!terminal.current) void cancelLedgerSigningView(view).catch(() => {})
     }
     const timer = setTimeout(
       () => {
@@ -105,10 +102,8 @@ export function LedgerSign() {
   const close = async () => {
     abort.current?.abort()
     if (view && !terminal.current) await cancelLedgerSigningView(view).catch(() => {})
-    if (view?.family === 'evm' && view.transactionId && !terminal.current)
-      await swapApprovalContinuationClient.clear(view.transactionId).catch(() => {})
     terminal.current = true
-    window.close()
+    await closeHardwareSignSurface()
   }
   const sign = async (transport: LedgerTransport) => {
     if (!view || signing.current || terminal.current || Date.now() >= view.expiresAt) return
@@ -163,7 +158,7 @@ export function LedgerSign() {
         transactionId: swapApprovalId
       })
       if (response?.result === true) {
-        window.close()
+        await closeHardwareSignSurface()
         return
       }
     } catch {

@@ -12,7 +12,7 @@ import {
   isSidePanelSurface,
   readStoredExtensionDisplayMode
 } from '../../../src/lib/extension-display-mode.ts'
-import { launchHardwareSignSurface } from '../../../src/lib/hardware-sign-launcher.ts'
+import { launchHardwareSignSurface } from '../../../src/lib/hardware/sign-launcher.ts'
 
 test.describe('extension display mode', () => {
   let originalChrome

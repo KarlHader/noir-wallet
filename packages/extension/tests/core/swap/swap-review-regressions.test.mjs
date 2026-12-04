@@ -51,11 +51,71 @@ import {
 import { RheaSwapApi } from '../../../src/services/swap/rhea-swap-api.ts'
 import { classifyError } from '../../../src/lib/errors.ts'
 import { selectSwapFeeEstimate } from '../../../src/lib/swap-fee.ts'
+import { reconcileLedgerSwapApproval } from '../../../src/popup/services/swap-approval-continuation-client.ts'
 import {
   buildPublicPrivateSendPreviewRequest,
   createPublicPrivateSendPreviewKey,
   getPublicPrivateSendRouteCost
 } from '../../../src/popup/services/public-private-send-preview.ts'
+
+it('preserves a Ledger approval that is submitted before cancellation takes effect', async () => {
+  for (const status of ['signed', 'broadcast', 'confirming', 'final']) {
+    const graph = { root: { status } }
+    let persisted = null
+    const result = await reconcileLedgerSwapApproval({
+      signerEnded: () => true,
+      signal: new AbortController().signal,
+      readGraph: async () => persisted,
+      rejectTransfer: async () => {
+        persisted = graph
+        throw new Error('Pending EVM approval was not found')
+      },
+      hasUnsignedRequest: async () => assert.fail('The submitted approval is already available')
+    })
+    assert.deepEqual(result, { kind: 'submitted', graph })
+  }
+})
+
+it('retries cancellation after a transient failure for an unsigned Ledger approval in session', async () => {
+  let unsigned = true
+  let failNextReject = true
+  const reconcile = () =>
+    reconcileLedgerSwapApproval({
+      signerEnded: () => true,
+      signal: new AbortController().signal,
+      readGraph: async () => null,
+      rejectTransfer: async () => {
+        if (failNextReject) {
+          failNextReject = false
+          throw new Error('Background connection interrupted')
+        }
+        unsigned = false
+        return { root: { status: 'failed' } }
+      },
+      hasUnsignedRequest: async () => unsigned
+    })
+
+  assert.deepEqual(await reconcile(), { kind: 'waiting' })
+  assert.deepEqual(await reconcile(), { kind: 'failed' })
+  assert.equal(unsigned, false)
+})
+
+it('does not reject a Ledger approval after the initiating Swap stops watching it', async () => {
+  const controller = new AbortController()
+  await assert.rejects(
+    reconcileLedgerSwapApproval({
+      signerEnded: () => true,
+      signal: controller.signal,
+      readGraph: async () => {
+        controller.abort()
+        return null
+      },
+      rejectTransfer: async () => assert.fail('An aborted observer must leave the review alone'),
+      hasUnsignedRequest: async () => true
+    }),
+    { name: 'AbortError' }
+  )
+})
 
 function combinedSwapFixture(t, executionMode) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10_000 })

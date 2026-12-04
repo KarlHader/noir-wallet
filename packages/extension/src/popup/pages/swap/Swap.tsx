@@ -103,6 +103,7 @@ import {
   openHardwareSignTab,
   openMultichainHardwareSignTab
 } from '@/lib/hardware-tab'
+import type { HardwareSignSurface } from '@/lib/hardware/sign-launcher'
 import { isSidePanelSurface } from '@/lib/extension-display-mode'
 import { ANALYTICS_EVENTS, PAGE_IDS, sendAnalyticsEvent, type TrackOptions } from '@/lib/analytics'
 import {
@@ -5207,6 +5208,8 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         setPreparedQuoteTransfer(null)
         if (submission.value.status === 'external-signature-required') {
           const approvalTransactionId = submission.value.transactionId
+          const fromSidePanel = isSidePanelSurface(window.location.search)
+          let signer: HardwareSignSurface
           try {
             if (pendingRheaEvmAfterApproval) {
               if (
@@ -5242,9 +5245,10 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                 ...(publicPrivacySendRequested ? { purpose: 'public-private-send' as const } : {})
               })
             }
-            await openMultichainHardwareSignTab(
+            signer = await openMultichainHardwareSignTab(
               approvalTransactionId,
-              submission.family === 'bitcoin' ? 'bitcoin' : 'evm'
+              submission.family === 'bitcoin' ? 'bitcoin' : 'evm',
+              fromSidePanel
             )
           } catch (handoffError) {
             if (pendingRheaEvmAfterApproval) {
@@ -5257,13 +5261,13 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
             isLedgerWallet &&
             submission.family === 'evm' &&
             pendingRheaEvmAfterApproval &&
-            isSidePanelSurface(window.location.search)
+            fromSidePanel
           ) {
             setSubmittedApproval({
               graph: submission.value.graph,
               owner: preparedQuoteTransfer.source.refundAddress,
               executionMode: executionSourceMode,
-              awaitingHardwareSignature: true,
+              signer: { ...signer, expiresAt: submission.value.expiresAt },
               ...pendingRheaEvmAfterApproval.approval
             })
             setApprovalError(null)
@@ -5511,6 +5515,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
     sequence: quoteRequestSequence,
     onPreparing: setIsPreparingReview,
     onError: setApprovalError,
+    onApprovalSubmitted: setSubmittedApproval,
     onReady: ({ restoredQuote, reuseApprovedQuote }) => {
       if (!liveQuoteRequest) return
       if (!reuseApprovedQuote) combinedSwapConsent.current = null
@@ -6639,7 +6644,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
           loading={isPreparingReview}
           disabled={isPreparingReview || !liveQuoteRequest || walletSourcesLoading}
           continuingAutomatically={Boolean(combinedSwapConsent.current) && !approvalError}
-          awaitingHardwareSignature={submittedApproval.awaitingHardwareSignature === true}
+          awaitingHardwareSignature={submittedApproval.signer !== undefined}
           onContinue={() => {
             combinedSwapConsent.current = null
             void handleContinueAfterApproval()

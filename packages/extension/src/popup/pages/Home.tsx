@@ -73,7 +73,7 @@ import {
   resolveHomeAssetDomainDisplay,
   resolveHomePortfolioTotalStatus
 } from '../services/home-asset-breakdown'
-import { buildShieldActionPath, selectShieldActions } from '../services/shield-action-selection'
+import { buildShieldActionPath, selectHomeActions } from '../services/shield-action-selection'
 import { canSwapNativeShieldZec } from '../services/shield-swap-zec-sources'
 import { getPrivateTransferChainIds } from '../services/private-balance-transfer'
 import { prewarmInitialSwapCatalog } from '../services/swap-catalog-loading'
@@ -290,11 +290,6 @@ export function Home() {
       ? modeScopeKey
       : null
   )
-  const supportsSwap =
-    storageV2Account?.networks.some(network =>
-      ['zcash', 'evm', 'bitcoin'].includes(network.chain.family)
-    ) ??
-    (Boolean(currentAccount) || accountNetworksLoading)
   const activeTab = resolveHomeDefaultTab(location.search)
   const hardwareWallet =
     storageV2Account?.walletSource.kind === 'hardware' ||
@@ -354,12 +349,7 @@ export function Home() {
     setFocusTransactionId(null)
     navigate.replace(homeAssetDomainPath(location.search, domain))
   }
-  const shieldActions = selectShieldActions({
-    model: multichainPortfolio,
-    prices: assetPrices,
-    account: storageV2Account,
-    network: currentNetwork
-  })
+  const homeActions = selectHomeActions(storageV2Account, currentNetwork)
   const shieldBalanceScope =
     !accountContextChanging &&
     effectiveWalletId &&
@@ -370,7 +360,7 @@ export function Home() {
       : null
   const shieldBalances = useShieldBalances({
     active: isShieldView && shieldBalanceScope !== null,
-    enabled: shieldActions.canManageNear,
+    enabled: homeActions.canManageNear,
     scope: shieldBalanceScope,
     hardware: hardwareWallet,
     authorizationPath: '/shield-provider?provider=near-confidential',
@@ -382,10 +372,12 @@ export function Home() {
     shieldBalances.balances === null &&
     !shieldBalances.loading &&
     shieldBalances.errorCode === 'authorization_required'
+  const accountActionsReady = shieldBalanceScope !== null
   const canMoveEvm =
+    accountActionsReady &&
     evmOperationsEnabled &&
     getPrivateTransferChainIds(storageV2Account, currentNetwork === 'mainnet').length > 0
-  const canSwapShield = shieldActions.providersFor('swap').length > 0
+  const canSwapShield = homeActions.providersFor('swap').length > 0
   const nativeZecSwapContext = {
     account: storageV2Account,
     network: currentNetwork,
@@ -393,8 +385,19 @@ export function Home() {
     keySource: currentWallet?.keySource
   }
   const canSwapNativeZec = canSwapNativeShieldZec(nativeZecSwapContext)
+  const shieldSendProviders = homeActions.providersFor('send')
+  const shieldReceiveProviders = homeActions.providersFor('receive')
   const openSend = () => {
-    const sendPath = isShieldView ? buildShieldActionPath('send') : '/send?mode=public'
+    const useShield = isShieldView || homeActions.sendFromNativeShield
+    const useNative =
+      !isShieldView ||
+      (shieldSendProviders.length === 1 && shieldSendProviders[0] === 'zcash-shield')
+    const sendPath = useShield
+      ? buildShieldActionPath('send', {
+          account: effectiveAccount,
+          provider: useNative ? 'zcash-shield' : undefined
+        })
+      : '/send?mode=public'
     navigate.navigate(sendPath, {
       state: {
         walletId: effectiveWalletId,
@@ -891,15 +894,36 @@ export function Home() {
                 <WalletActionButton
                   icon={<WalletActionIcon action="send" shielded={isShieldView} />}
                   label="Send"
-                  disabled={isShieldView && shieldActions.providersFor('send').length === 0}
+                  disabled={
+                    !accountActionsReady ||
+                    (isShieldView
+                      ? shieldSendProviders.length === 0
+                      : !homeActions.canSendPublic && !homeActions.sendFromNativeShield)
+                  }
                   onClick={openSend}
                 />
                 <WalletActionButton
                   icon={<WalletActionIcon action="receive" shielded={isShieldView} />}
                   label="Receive"
-                  disabled={isShieldView && shieldActions.providersFor('receive').length === 0}
+                  disabled={
+                    !accountActionsReady ||
+                    (isShieldView
+                      ? shieldReceiveProviders.length === 0
+                      : !homeActions.canReceivePublic)
+                  }
                   onClick={() =>
-                    navigate.navigate(isShieldView ? buildShieldActionPath('receive') : '/receive')
+                    navigate.navigate(
+                      isShieldView
+                        ? buildShieldActionPath('receive', {
+                            account: effectiveAccount,
+                            provider:
+                              shieldReceiveProviders.length === 1 &&
+                              shieldReceiveProviders[0] === 'zcash-shield'
+                                ? 'zcash-shield'
+                                : undefined
+                          })
+                        : '/receive'
+                    )
                   }
                 />
               </>
@@ -908,7 +932,7 @@ export function Home() {
               <WalletActionButton
                 icon={<WalletActionIcon action="shield" />}
                 label="Shield"
-                disabled={!shieldActions.hasZcash && !shieldActions.canManageNear}
+                disabled={!accountActionsReady || !homeActions.canShield}
                 onClick={() => navigate.navigate('/shield')}
               />
             )}
@@ -916,7 +940,7 @@ export function Home() {
               <WalletActionButton
                 icon={<WalletActionIcon action="unshield" />}
                 label="Unshield"
-                disabled={!shieldActions.hasZcash && !shieldActions.canManageNear}
+                disabled={!accountActionsReady || !homeActions.canUnshield}
                 onClick={() => navigate.navigate('/unshield')}
               />
             )}
@@ -925,7 +949,8 @@ export function Home() {
               label="Swap"
               disabled={
                 isTestnet ||
-                !supportsSwap ||
+                !accountActionsReady ||
+                (assetDomain === 'public' && !homeActions.canSendPublic) ||
                 (assetDomain === 'private' && !canMoveEvm) ||
                 (isShieldView && !canSwapShield && !canSwapNativeZec)
               }
@@ -1031,7 +1056,6 @@ export function Home() {
                       pricesLoading={assetPriceStatus === 'loading'}
                       balancesHidden={balancesHidden}
                       loadingShieldBalances={showShieldBalanceLoading}
-                      actions={shieldActions}
                     />
                   )}
                 </TabsContent>
