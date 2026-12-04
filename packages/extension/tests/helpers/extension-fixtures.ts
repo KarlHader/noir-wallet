@@ -10,11 +10,9 @@ import {
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { captureScreenshot } from './screenshot-fixture'
 import { NETWORKS } from '../../src/config/networks'
 import { DEFAULT_ENABLED_CHAIN_FEATURE_FLAGS } from '../../src/config/multichain-feature-flags'
 
-export { captureScreenshot } from './screenshot-fixture'
 export { waitForBackgroundWalletInitialization } from './background-initialization'
 
 type ExtensionFixtures = {

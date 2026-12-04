@@ -75,14 +75,17 @@ import { SecureStorage } from '../core/wallet/secure-storage'
 import { needsUnlock } from '../lib/lock-utils'
 import { transactionMonitor } from './transaction-monitor'
 import { zcashTxMonitor, computeExpiryHeight } from './zcash-tx-monitor'
-import { formatLogError } from '@/lib/log-format'
-import { logger } from '@/lib/logger'
+import {
+  appendDiagnosticLog,
+  formatLogError,
+  handleDiagnosticLogMessage,
+  logDebugTiming,
+  logger,
+  traceDebugStage
+} from '@/lib/logger'
 import { syncJobStore } from '@/lib/sync-job-store'
 import { toHardwarePcztError } from '@/core/zcash/hardware-pczt'
 import { formatHardwareSigningError } from '@/lib/hardware-signing-error'
-import { appendDiagnosticLog, exportDiagnosticLogs } from '@/lib/diagnostic-log-store'
-import { parseDiagnosticLogDraft, sanitizeDiagnosticMessage } from '@/lib/diagnostic-log'
-import { logDebugTiming, traceDebugStage } from '@/lib/debug-performance'
 import { hasWalletDb, loadTransactions, observeLegacyTransactionCommits } from '@/lib/indexed-db'
 import { isExternalActivityReceipt } from '@/core/activity/activity-notification'
 import { readActiveStorageV2Snapshot } from '@/core/keyring/application/active-storage-v2-snapshot'
@@ -2315,8 +2318,6 @@ if (__EXTENSION_UPDATES_ENABLED__) {
   initializeExtensionUpdates()
 }
 
-const debugLogsEnabled = typeof __DEBUG_LOGS__ !== 'boolean' || __DEBUG_LOGS__
-let forwardedDiagnosticSequence = 0
 logger.configureDiagnostics(appendDiagnosticLog)
 configureLedgerSigningCoordinator(async scope => {
   if (networkRestartRequired || !(await credentialSession.hasUnlockSession()))
@@ -3854,81 +3855,14 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
     return false
   }
 
-  if (message.type === 'WORKER_LOG') {
-    void appendDiagnosticLog(
-      {
-        source: 'worker',
-        level:
-          message.level === 'error'
-            ? 'error'
-            : message.level === 'warn'
-              ? 'warn'
-              : message.level === 'info'
-                ? 'info'
-                : 'debug',
-        message: String(message.message),
-        timestamp: Date.now(),
-        sequence: forwardedDiagnosticSequence++
-      },
-      { walletId: message.walletId }
-    ).catch(() => {})
-    if (!debugLogsEnabled) return false
-    if (message.walletId || message.level === 'error' || message.level === 'warn') {
-      const rawLevel = message.level as string
-      const fallbackPrefix = `[Worker ${rawLevel.toUpperCase()}]`
-      const prefix = message.walletId ? logger.getPrefix(message.walletId) : fallbackPrefix
-      const workerMessage = sanitizeDiagnosticMessage(
-        String(message.message).replace(/^\[Worker\]\s*/, '')
-      )
-      const consoleMethod = console[message.level as 'log'] || console.log
-      consoleMethod(prefix, workerMessage)
-    }
-    return false
-  }
-
-  if (message.type === 'FORWARD_WALLET_LOG') {
-    const { level, walletId, message: logMessage } = message.payload
-    void appendDiagnosticLog(
-      {
-        source: 'offscreen',
-        level: level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'debug',
-        message: logMessage,
-        timestamp: Date.now(),
-        sequence: forwardedDiagnosticSequence++
-      },
-      { walletId }
-    ).catch(() => {})
-    if (!debugLogsEnabled) return false
-    const prefix = logger.getPrefix(walletId)
-    const consoleMethod = console[level as 'log'] || console.log
-    consoleMethod(prefix, sanitizeDiagnosticMessage(logMessage))
-    return false
-  }
-
-  if (message.type === 'APPEND_DIAGNOSTIC_LOG') {
-    const entry = parseDiagnosticLogDraft(message.entry)
-    if (!entry) {
-      sendResponse({ success: false, error: 'Invalid diagnostic log entry' })
-      return true
-    }
-    const source =
-      getOwnExtensionSenderContext(sender, chrome.runtime.id) === 'offscreen-document'
-        ? 'offscreen'
-        : 'popup'
-    appendDiagnosticLog({ ...entry, source }).then(
-      () => sendResponse({ success: true }),
-      () => sendResponse({ success: false, error: 'Diagnostic logging is unavailable' })
+  if (
+    handleDiagnosticLogMessage(
+      message,
+      sendResponse,
+      () => getOwnExtensionSenderContext(sender, chrome.runtime.id) === 'offscreen-document'
     )
+  )
     return true
-  }
-
-  if (message.type === 'EXPORT_DIAGNOSTIC_LOGS') {
-    exportDiagnosticLogs().then(
-      exported => sendResponse({ success: true, ...exported }),
-      () => sendResponse({ success: false, error: 'Diagnostic export is unavailable' })
-    )
-    return true
-  }
 
   if (message.type === 'ANALYTICS_EVENT' || message.type === 'ANALYTICS_PAGE_VIEW') {
     handleAnalyticsMessage(message)

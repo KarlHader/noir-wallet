@@ -1,4 +1,4 @@
-import { logDevelopmentError } from '@/lib/development-console'
+import { logDevelopmentError } from '@/lib/logger'
 import { fetchWithTimeout, jsonRequestInit } from '@/lib/fetch-utils'
 
 const REQUEST_TIMEOUT_MS = 30_000

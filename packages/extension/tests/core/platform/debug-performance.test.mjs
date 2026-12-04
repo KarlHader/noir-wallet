@@ -1,19 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { logger } from '../../../src/lib/logger.ts'
 
 async function loadTimingHelpers(enabled) {
   const previous = globalThis.__DEBUG_LOGS__
   globalThis.__DEBUG_LOGS__ = enabled
   try {
-    return await import(`../../../src/lib/debug-performance.ts?debug=${enabled}`)
+    return await import(`../../../src/lib/logger.ts?debug=${enabled}`)
   } finally {
     if (previous === undefined) delete globalThis.__DEBUG_LOGS__
     else globalThis.__DEBUG_LOGS__ = previous
   }
 }
 
-function captureDiagnostics(t) {
+function captureDiagnostics(t, logger) {
   const persisted = []
   const output = []
   logger.configureDiagnostics(async entry => {
@@ -27,8 +26,8 @@ function captureDiagnostics(t) {
 }
 
 test('disabled timing leaves operations untouched and emits no diagnostics', async t => {
-  const { persisted, output } = captureDiagnostics(t)
-  const { logDebugTiming, traceDebugStage } = await loadTimingHelpers(false)
+  const { logger, logDebugTiming, traceDebugStage } = await loadTimingHelpers(false)
+  const { persisted, output } = captureDiagnostics(t, logger)
   const value = { ready: true }
   const operation = Promise.resolve(value)
 
@@ -41,8 +40,8 @@ test('disabled timing leaves operations untouched and emits no diagnostics', asy
 })
 
 test('debug timing stays out of persisted diagnostics and preserves results and errors', async t => {
-  const { persisted, output } = captureDiagnostics(t)
-  const { logDebugTiming, traceDebugStage } = await loadTimingHelpers(true)
+  const { logger, logDebugTiming, traceDebugStage } = await loadTimingHelpers(true)
+  const { persisted, output } = captureDiagnostics(t, logger)
   const value = { ready: true }
   const failure = new Error('operation failed')
 

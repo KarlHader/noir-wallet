@@ -6,7 +6,7 @@ import {
   fetchWithTimeout,
   jsonRequestInit
 } from '@/lib/fetch-utils'
-import { logDevelopmentError } from '@/lib/development-console'
+import { logDevelopmentError } from '@/lib/logger'
 import type { EvmDAppReadMethod } from '@/core/dapp/eip1193'
 
 export const EVM_RPC_ERROR_CODES = Object.freeze([

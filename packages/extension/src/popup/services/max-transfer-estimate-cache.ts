@@ -6,8 +6,7 @@ import {
   ZcashSyncRequiredError
 } from '@/core/zcash/transfer-result'
 import { classifyError } from '@/lib/errors'
-import { sanitizeDiagnosticMessage } from '@/lib/diagnostic-log'
-import { logger } from '@/lib/logger'
+import { logger, sanitizeDiagnosticMessage } from '@/lib/logger'
 import type { FeeQuote, FeeTier } from '@/config/fee'
 import type { FundingSource } from '@/types'
 import { resolveTransferMaximum } from './transfer-maximum'

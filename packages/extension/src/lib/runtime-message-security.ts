@@ -22,7 +22,7 @@ import {
 } from '@/core/services/rhea-swap/rhea-swap-model'
 import { parseRheaSwapTransactionBinding } from '@/core/transactions/domain'
 import { isZcashOperationAnalyticsContext } from './analytics/operations'
-import { isDiagnosticContextId } from './diagnostic-log'
+import { isDiagnosticContextId } from './logger'
 import type { ZcashTransactionContext } from '@/core/worker/types'
 import { parseSelectedNetworkFamilies } from '@/core/wallet/account-network-selection'
 import { parseEvmFeeSelection } from '@/infrastructure/chains/evm/evm-fee-tier'
@@ -452,7 +452,10 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
     optional: { walletId: isShortString }
   },
   FORWARD_WALLET_LOG: { required: { payload: isForwardWalletLogPayload } },
-  APPEND_DIAGNOSTIC_LOG: { required: { entry: isDiagnosticLogDraft } },
+  APPEND_DIAGNOSTIC_LOG: {
+    required: { entry: isDiagnosticLogDraft },
+    optional: { walletId: isShortString, accountId: isShortString }
+  },
   EXPORT_DIAGNOSTIC_LOGS: {},
   ANALYTICS_EVENT: {
     required: { name: isShortString },

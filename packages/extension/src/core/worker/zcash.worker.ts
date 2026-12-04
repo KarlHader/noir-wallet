@@ -60,9 +60,7 @@ import { encodeWorkerRpcError } from './rpc-errors'
 import { TimeoutError } from '../../lib/async-utils'
 import { proveHardwarePczt, toHardwarePcztError } from '../zcash/hardware-pczt'
 import { parseZeroIndexerRuntimeOptions, type ZeroIndexerOptions } from '../zcash/zero-indexer'
-import { serializeDiagnosticArgs } from '../../lib/diagnostic-log'
-import { developmentConsoleErrors } from '../../lib/development-console'
-import { traceDebugStage } from '../../lib/debug-performance'
+import { installWorkerLogForwarding, traceDebugStage } from '../../lib/logger'
 import { loadVotingState, saveVotingState } from '../../lib/indexed-db'
 import { validateVotingDecisions } from '../../lib/voting'
 import { assertRheaSwapSubmissionDeadline } from '../services/rhea-swap/rhea-swap-quote-validity'
@@ -619,48 +617,8 @@ async function createWalletAccount(
   })
 }
 
-// Forward logs to parent (Offscreen) for debugging
-const originalConsole = {
-  log: console.log,
-  warn: console.warn,
-  error: console.error,
-  info: console.info
-}
-const debugLogsEnabled = typeof __DEBUG_LOGS__ !== 'boolean' || __DEBUG_LOGS__
-
 let activeWalletId: string | undefined
-function forwardLog(level: 'log' | 'warn' | 'error' | 'info', ...args: any[]) {
-  if (!debugLogsEnabled) return
-  const walletId = activeWalletId
-
-  const message = serializeDiagnosticArgs(args)
-  if (developmentConsoleErrors && (level === 'error' || level === 'warn')) {
-    originalConsole[level].apply(console, args)
-  } else if (!walletId) {
-    originalConsole[level].call(console, message)
-  }
-
-  if (typeof self !== 'undefined' && typeof postMessage !== 'undefined') {
-    try {
-      self.postMessage({
-        type: 'WORKER_LOG',
-        level,
-        message,
-        walletId,
-        timestamp: Date.now()
-      })
-    } catch (e) {
-      // Ignore forwarding errors
-    }
-  }
-}
-
-if (__DEBUG_LOGS__) {
-  console.log = (...args) => forwardLog('log', ...args)
-  console.warn = (...args) => forwardLog('warn', ...args)
-  console.error = (...args) => forwardLog('error', ...args)
-  console.info = (...args) => forwardLog('info', ...args)
-}
+installWorkerLogForwarding(() => activeWalletId)
 
 //
 // Initialize WASM

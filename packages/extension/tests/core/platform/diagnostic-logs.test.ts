@@ -1,13 +1,7 @@
 import { test } from 'node:test'
 import { createRequire } from 'node:module'
 import { expect } from '@playwright/test'
-import {
-  DIAGNOSTIC_LOG_MAX_AGE_MS,
-  DIAGNOSTIC_LOG_MAX_ENTRY_BYTES,
-  retainDiagnosticEntries,
-  serializeDiagnosticArgs,
-  type DiagnosticLogEntry
-} from '../../../src/lib/diagnostic-log'
+import { DIAGNOSTIC_LOG_MAX_ENTRY_BYTES, serializeDiagnosticArgs } from '../../../src/lib/logger'
 import { parseTrustedExtensionRuntimeMessage } from '../../../src/lib/runtime-message-security'
 import {
   formatHardwareSigningError,
@@ -75,18 +69,6 @@ test('hardware diagnostics retain vendor error reasons without leaking signed pa
   expect(formatHardwareSigningError(connection)).toContain('Circular error')
 })
 
-function makeEntry(id: number, timestamp: number, byteSize = 100): DiagnosticLogEntry {
-  return {
-    id,
-    source: 'background',
-    level: 'info',
-    message: `entry-${id}`,
-    timestamp,
-    sequence: id,
-    byteSize
-  }
-}
-
 test('diagnostic serialization removes wallet secrets, identifiers, URLs, and amounts', () => {
   const address = `u1${'a'.repeat(70)}`
   const solanaAddress = '1'.repeat(32)
@@ -130,22 +112,6 @@ test('diagnostic serialization removes wallet secrets, identifiers, URLs, and am
   )
 })
 
-test('diagnostic retention keeps only recent entries within count and byte bounds', () => {
-  const now = 10_000_000
-  const entries = [
-    makeEntry(1, now - DIAGNOSTIC_LOG_MAX_AGE_MS - 1),
-    ...Array.from({ length: 510 }, (_, index) => makeEntry(index + 2, now - 1_000 + index, 1_200))
-  ]
-  const retained = retainDiagnosticEntries(entries, now)
-
-  expect(retained.some(entry => entry.id === 1)).toBe(false)
-  expect(retained.length).toBeLessThanOrEqual(500)
-  expect(retained.reduce((total, entry) => total + entry.byteSize, 0)).toBeLessThanOrEqual(
-    512 * 1024
-  )
-  expect(retained.at(-1)?.id).toBe(511)
-})
-
 test('diagnostic runtime messages accept bounded drafts and reject extra payload fields', () => {
   const entry = {
     source: 'popup',
@@ -155,12 +121,9 @@ test('diagnostic runtime messages accept bounded drafts and reject extra payload
     sequence: 0
   }
 
-  expect(
-    parseTrustedExtensionRuntimeMessage({ type: 'APPEND_DIAGNOSTIC_LOG', entry })
-  ).toMatchObject({
-    type: 'APPEND_DIAGNOSTIC_LOG',
-    entry
-  })
+  const scoped = { type: 'APPEND_DIAGNOSTIC_LOG', entry, walletId: 'wallet', accountId: 'account' }
+  expect(parseTrustedExtensionRuntimeMessage(scoped)).toEqual(scoped)
+  expect(() => parseTrustedExtensionRuntimeMessage({ ...scoped, accountId: {} })).toThrow()
   expect(() =>
     parseTrustedExtensionRuntimeMessage({
       type: 'APPEND_DIAGNOSTIC_LOG',

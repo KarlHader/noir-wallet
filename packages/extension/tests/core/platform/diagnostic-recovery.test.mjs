@@ -4,7 +4,7 @@ import {
   getDiagnosticErrorDetails,
   sanitizeDiagnosticMessage,
   serializeDiagnosticArgs
-} from '../../../src/lib/diagnostic-log.ts'
+} from '../../../src/lib/logger.ts'
 import { parseTrustedExtensionRuntimeMessage } from '../../../src/lib/runtime-message-security.ts'
 
 test('diagnostic runtime drafts accept legacy and anonymous context formats, rejecting identifying contexts', () => {

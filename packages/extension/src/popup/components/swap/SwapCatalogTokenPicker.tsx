@@ -19,7 +19,7 @@ import {
   getNativeEvmSwapDisplayId,
   rankTokenSearchFields
 } from '@/popup/services/swap-token-selection'
-import { createDebugRequestId, logDebugTiming } from '@/lib/debug-performance'
+import { createDebugRequestId, logDebugTiming } from '@/lib/logger'
 import {
   deferredChainChoices,
   isSelectableSwapBlockchain

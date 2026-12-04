@@ -30,8 +30,7 @@ import {
   IndexedDbPortfolioCacheRepository,
   IndexedDbStorageV2Repository
 } from '@/infrastructure/persistence/repositories'
-import { formatLogError } from '@/lib/log-format'
-import { logger } from '@/lib/logger'
+import { formatLogError, logger } from '@/lib/logger'
 import {
   createEvmBalanceRpc,
   createNearBalanceSource,

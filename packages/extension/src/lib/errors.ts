@@ -5,7 +5,7 @@
  * converted to actionable messages the user can understand.
  */
 import { isWalletSnapshotIntegrityError } from './wallet-snapshot-errors'
-import { sanitizeDiagnosticMessage } from './diagnostic-log'
+import { sanitizeDiagnosticMessage } from './logger'
 import { formatInsufficientBalance } from './format'
 
 export const WALLET_SNAPSHOT_RECOVERY_MESSAGE =

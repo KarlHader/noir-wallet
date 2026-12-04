@@ -1,4 +1,4 @@
-import { getDiagnosticErrorDetails, sanitizeDiagnosticMessage } from './diagnostic-log'
+import { getDiagnosticErrorDetails, sanitizeDiagnosticMessage } from './logger'
 
 function errorMessages(details: unknown): string[] {
   if (typeof details === 'string') return [details]

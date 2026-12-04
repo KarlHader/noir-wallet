@@ -27,7 +27,7 @@ import {
   parseEvmAccountBinding
 } from '@/infrastructure/chains/evm'
 import { accountContextTransition } from './account-context-transition'
-import { traceDebugStage } from '@/lib/debug-performance'
+import { traceDebugStage } from '@/lib/logger'
 
 export interface BackgroundEvmTransferControllerOptions {
   readonly orchestrator: EvmTransferOrchestrator

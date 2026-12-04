@@ -10,7 +10,7 @@ import type { Network } from '@/types'
 import type { DerivedEd25519NetworkAccount } from '@/infrastructure/keyring/network-account-metadata-coordinator'
 import { createConfiguredNearRpcClient, discoverNearAccounts } from '@/infrastructure/chains/near'
 import { BackgroundMultichainTransport } from '@/infrastructure/keyring/multichain/background-transport'
-import { formatWalletLogPrefix } from '@/lib/log-format'
+import { formatWalletLogPrefix } from '@/lib/logger'
 import {
   assertExactKeys,
   readLiteral,
