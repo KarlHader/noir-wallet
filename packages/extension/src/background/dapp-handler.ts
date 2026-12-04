@@ -9,11 +9,8 @@ import {
   type ConnectedDApp
 } from '../core/dapp/dapp-manager'
 import { shouldAutoConnectDApp } from '@/core/dapp/first-party-policy'
-import {
-  mergeShieldSiteGrants,
-  type WalletConnectedDApp
-} from '@/core/dapp/shield-site-connections'
-import { syncScheduler } from './sync-scheduler'
+import { syncScheduler, withSyncPriority, withTxSyncPause } from './sync-scheduler'
+import type { ZcashWalletCore } from '@/core/zcash/wallet-core'
 import type {
   AccountData,
   FundingSource,

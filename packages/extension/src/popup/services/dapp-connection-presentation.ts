@@ -6,8 +6,8 @@ import {
   getZcashChainId,
   parseChainId
 } from '@/core/chains/registry'
-import type { AccountRef } from '@/core/dapp/dapp-manager'
-import type { WalletConnectedDApp } from '@/core/dapp/shield-site-connections'
+import type { AccountRef, ConnectedDApp } from '@/core/dapp/dapp-manager'
+import type { DAppExecutionMode } from '@/core/dapp/dapp-execution-mode'
 import type { Network } from '@/types'
 
 export function resolveDAppFooterPalette(

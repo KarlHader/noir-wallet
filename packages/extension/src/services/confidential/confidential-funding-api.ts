@@ -903,7 +903,18 @@ export class ConfidentialFundingApi {
       input.recipientType === 'CONFIDENTIAL_INTENTS' &&
       input.recipient.toLowerCase() !== input.signerId.toLowerCase() &&
       input.refundTo === undefined
-    if (!isWithdrawal && !isDeposit && !isInternalSwap && !isConfidentialAccountTransfer) {
+    if (
+      (isClusterWithdrawal && !isWithdrawal) ||
+      (isOnchainTransfer && (!isOnchainRoute || input.referral !== NOIR_SWAP_REFERRAL)) ||
+      (input.settlement === 'private-withdrawal' && !isPrivateWithdrawal) ||
+      (!isWithdrawal &&
+        !isDeposit &&
+        !isInternalSwap &&
+        !isConfidentialAccountTransfer &&
+        !isPublicTransfer &&
+        !isOnchainTransfer &&
+        !isPrivateWithdrawal)
+    ) {
       throw new Error('Confidential quote route is invalid')
     }
     const normalized = normalizeNearConfidentialQuote(input)
@@ -923,31 +934,6 @@ export class ConfidentialFundingApi {
       ...(nearSource ? { depositMode: NEAR_CONFIDENTIAL_DEPOSIT_MODE } : {}),
       referral: normalized.referral,
       confidentiality: 'basic'
-    }
-    // Successful confidential withdrawals settle this provider fee. Request it only
-    // when the dry quote omitted every app fee, so it is never stacked to 100 bps.
-    const acceptObservedWithdrawFee =
-      isWithdrawal && input.referral === NOIR_SEND_REFERRAL && walletAppFees.length === 0
-    const { quote: baseline, fees: providerFees } = await this.quoteProviderFees(
-      request,
-      signal,
-      acceptObservedWithdrawFee
-    )
-    assertConfidentialQuoteBinding(baseline, normalized)
-    if (nearSource && baseline.quote.depositMemo) {
-      throw new Error('NEAR Shield quote must not include a memo')
-    }
-    const appFees =
-      acceptObservedWithdrawFee && providerFees.length === 0
-        ? [CONFIDENTIAL_WITHDRAW_PROVIDER_APP_FEE]
-        : walletAppFees
-    if (input.dry && appFees.length === 0) return baseline
-    if (appFees.some(appFee => providerFees.some(fee => fee.recipient === appFee.recipient))) {
-      throw new Error('Confidential provider fee quote already includes the wallet fee recipient')
-    }
-    const value = await requestJson(this.oneClickUrl('/quote'), {
-      method: 'POST',
-      body: JSON.stringify(request)
     })
     const appFees = isClusterWithdrawal
       ? await this.loadClusterAppFees(async () =>
@@ -959,7 +945,7 @@ export class ConfidentialFundingApi {
             )
           )
         )
-      : isOnchainTransfer
+      : isOnchainTransfer || isPrivateWithdrawal
         ? []
         : isInternalSwap
           ? NOIR_SWAP_APP_FEES
@@ -1021,7 +1007,6 @@ export class ConfidentialFundingApi {
 
   async quoteFlexibleDeposit(input: {
     readonly originAsset: string
-    readonly quoteAmountRaw?: string
     readonly signerId: string
     readonly refundTo: string
     readonly slippageBps: number
@@ -1036,13 +1021,13 @@ export class ConfidentialFundingApi {
     })
     const nearSource = isNearChainConfidentialProtocolAsset(normalized.originAsset)
     const request = createOneClickQuoteRequest({
-      dry: input.quoteAmountRaw === undefined,
+      dry: true,
       swapType: 'FLEX_INPUT',
       slippageTolerance: input.slippageBps,
       originAsset: normalized.originAsset,
       depositType: 'ORIGIN_CHAIN',
       destinationAsset: input.originAsset,
-      amount: input.quoteAmountRaw ?? '1',
+      amount: '1',
       refundTo: normalized.refundTo ?? input.refundTo,
       refundType: 'ORIGIN_CHAIN',
       recipient: normalized.recipient,
@@ -1058,27 +1043,22 @@ export class ConfidentialFundingApi {
       signerId: input.signerId,
       refundTo: input.refundTo,
       recipient: input.signerId,
-      depositType: 'ORIGIN_CHAIN',
-      refundType: 'ORIGIN_CHAIN',
-      recipientType: 'CONFIDENTIAL_INTENTS',
-      slippageBps: 0
-    })
-    if (nearSource && quote.quote.depositMemo) {
-      throw new Error('NEAR Shield quote must not include a memo')
+      depositType: 'ORIGIN_CHAIN' as const,
+      refundType: 'ORIGIN_CHAIN' as const,
+      recipientType: 'CONFIDENTIAL_INTENTS' as const,
+      slippageBps: input.slippageBps
     }
-    let amountRaw: string
+    let minimumInputRaw: string
     try {
       const quote = parseQuote(
-        await requestJson(this.oneClickUrl('/quote'), {
-          method: 'POST',
-          body: JSON.stringify(request)
+        await requestOneClickQuote(this.config.oneClickApiUrl, request, requestJson, {
+          viewer: null
         })
       )
-      assertFlexibleExternalDepositQuoteBinding(quote, binding, Date.now(), request.dry)
+      assertFlexibleExternalDepositQuoteBinding(quote, binding, Date.now(), true)
       if (nearSource && quote.quote.depositMemo) {
         throw new Error('NEAR Shield quote must not include a memo')
       }
-      if (!request.dry) return quote
       minimumInputRaw = quote.quote.minAmountIn!
     } catch (error) {
       const minimum =
@@ -1088,17 +1068,21 @@ export class ConfidentialFundingApi {
             )?.[1]
           : undefined
       if (!minimum || minimum.length > 78 || BigInt(minimum) <= BigInt(request.amount)) throw error
-      amountRaw = minimum
+      minimumInputRaw = minimum
     }
     if (minimumInputRaw.length > 78) throw new Error('Confidential minimum input is invalid')
     const minimum = BigInt(minimumInputRaw)
-    const amountRaw = request.dry ? (minimum + (minimum + 9n) / 10n).toString() : minimumInputRaw
+    const amountRaw = (minimum + (minimum + 9n) / 10n).toString()
     if (amountRaw.length > 78) throw new Error('Confidential input amount is invalid')
-    const quote = parseQuote(
-      await requestJson(this.oneClickUrl('/quote'), {
-        method: 'POST',
-        body: JSON.stringify({ ...request, dry: false, amount: amountRaw })
-      })
+    const pricedRequest = { ...request, dry: false, amount: amountRaw }
+    const pricedBinding = { ...binding, amountRaw }
+    const baseline = await this.quoteProviderFees(pricedRequest)
+    assertFlexibleExternalDepositQuoteBinding(baseline.quote, pricedBinding, Date.now(), true)
+    const quote = await this.requestQuoteWithFees(
+      pricedRequest,
+      NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES,
+      baseline.fees,
+      { viewer: input.viewer }
     )
     assertFlexibleExternalDepositQuoteBinding(quote, pricedBinding)
     if (nearSource && quote.quote.depositMemo) {
@@ -1171,10 +1155,10 @@ export class ConfidentialFundingApi {
   }
 
   private async requestQuoteWithFees(
-    request: ConfidentialQuoteRequest,
+    request: OneClickQuoteRequest,
     appFees: readonly IntentsAppFee[],
     providerFees: readonly IntentsAppFee[],
-    options: { viewer?: OneClickViewer; signal?: AbortSignal }
+    options: OneClickQuoteOptions
   ): Promise<ConfidentialQuote> {
     if (appFees.some(appFee => providerFees.some(fee => fee.recipient === appFee.recipient))) {
       throw new Error('Confidential provider fee quote already includes the wallet fee recipient')

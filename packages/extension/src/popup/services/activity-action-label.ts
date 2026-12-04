@@ -141,10 +141,29 @@ export function getActivityAction(
   if (isActivityShieldSend(item)) {
     return { label: 'Send', side: 'source' }
   }
-  // A confidential transfer pays another Shield account, so it stays a Send
-  // even though both domains are Shield. Same-account Shield movement is Transfer.
   if (shield?.operation === 'confidential-transfer') {
     return { label: 'Send', side: 'source' }
+  }
+  if (direction === 'self') {
+    const side = viewed === destination ? 'destination' : 'source'
+    if (source === 'private' && destination === 'shield' && shield?.operation === 'deposit') {
+      return { label: 'Withdraw', side: 'source' }
+    }
+    if (source === 'shield' && destination === 'private' && shield?.operation === 'withdraw') {
+      return viewed === 'private'
+        ? { label: 'Deposit', side: 'destination' }
+        : { label: 'Send', side: 'source' }
+    }
+    if (destination === 'shield' && source !== 'shield' && shield?.operation === 'deposit') {
+      return { label: 'Shield', side }
+    }
+    if (source === 'shield' && destination === 'public' && shield?.operation === 'withdraw') {
+      return { label: 'Unshield', side }
+    }
+    if (shield?.operation === 'cluster') {
+      if (source === 'public' && destination === 'private') return { label: 'Deposit', side }
+      if (source === 'private' && destination === 'public') return { label: 'Withdraw', side }
+    }
   }
 
   if (

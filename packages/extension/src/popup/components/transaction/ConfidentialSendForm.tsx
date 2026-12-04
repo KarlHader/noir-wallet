@@ -481,7 +481,7 @@ export function ConfidentialSendForm({
     if (!catalogSettled || !awaitingCatalog || !source) return
     applyRouteSelection(source.asset.asset.id, destination?.chain.chain.id ?? source.chain.chain.id)
   }, [catalogSettled, awaitingCatalog, source, destination, applyRouteSelection])
-  const availableRaw = shieldFundingAvailableRaw(source, spendableBalances ?? displayBalances)
+  const availableRaw = shieldFundingAvailableRaw(source, displayBalances)
   const balanceAuthorizationRequired = balanceErrorCode === 'authorization_required'
   const balanceErrorMessage = balanceAuthorizationRequired
     ? 'Connect your Shield account to load balances.'
@@ -490,7 +490,7 @@ export function ConfidentialSendForm({
       : 'Unable to load Shield balances.'
   const displayedAsset = source?.asset ?? initialAsset
   const amountState =
-    source && (spendableBalances ?? displayBalances)
+    source && displayBalances
       ? resolvePrivateBalanceTransferAmount({
           amount,
           decimals: source.asset.metadata.decimals,
@@ -1020,8 +1020,6 @@ export function ConfidentialSendForm({
           summary={
             <TransactionReviewExchangeSummary
               presentation="single"
-              destinationLabel="Recipient receive"
-              destinationPrefix=""
               source={{
                 asset: {
                   assetId: prepared.source.asset.asset.id,
@@ -1118,11 +1116,13 @@ export function ConfidentialSendForm({
                   prepared.request.source.amountRaw,
                   prepared.review.expectedOutputRaw
                 )
-                return fee ? (
-                  <AmountDisplay
-                    value={formatBaseUnitDecimalAmount(fee.raw, fee.decimals)}
-                    symbol={formatShieldSymbol(prepared.source.asset.metadata.symbol)}
-                    profile="fee"
+                return fee || prepared.review.quoteAppFeeBps ? (
+                  <QuoteFeeAmount
+                    sourceAmountRaw={prepared.review.sourceAmountRaw}
+                    decimals={prepared.source.asset.metadata.decimals}
+                    symbol={prepared.source.asset.metadata.symbol}
+                    bps={prepared.review.quoteAppFeeBps}
+                    fallbackAmount={fee && formatBaseUnitDecimalAmount(fee.raw, fee.decimals)}
                   />
                 ) : (
                   'Unavailable'

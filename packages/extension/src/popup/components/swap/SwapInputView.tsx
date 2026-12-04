@@ -739,7 +739,7 @@ export function SwapInputView({
             token={tokenOut}
             fallbackAssetId={tokenOutAssetId}
             fallbackSymbol={tokenOutSymbol}
-            zcashFundingSource={isZecDestination ? addressType : undefined}
+            zcashFundingSource={isZecDestination && !destinationIsConfidential ? addressType : undefined}
             tokenNetworkLabel={destinationIsConfidential ? 'NEAR Confidential' : undefined}
             amount={estimatedOut}
             fiatValue={toFiat}

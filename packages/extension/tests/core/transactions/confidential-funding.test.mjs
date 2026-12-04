@@ -5,10 +5,13 @@ import { privateKeyToAccount } from 'viem/accounts'
 import {
   ConfidentialFundingApi,
   parseConfidentialOneClickStatus
-} from '../../../src/background/confidential-funding-api.ts'
+} from '../../../src/services/confidential/confidential-funding-api.ts'
 import { ConfidentialFundingCoordinator } from '../../../src/background/confidential-funding-coordinator.ts'
 import { ConfidentialFundingSigner } from '../../../src/background/confidential-funding-signer.ts'
-import { createBackgroundConfidentialFundingCoordinator } from '../../../src/background/confidential-funding.ts'
+import {
+  createBackgroundConfidentialFundingApi,
+  createBackgroundConfidentialFundingCoordinator
+} from '../../../src/background/confidential-funding.ts'
 import { userEvmAssetToDefinition } from '../../../src/core/chains/user-assets/user-evm-asset.ts'
 import { getActiveChainEndpointSettings } from '../../../src/core/chains/chain-endpoint-settings.ts'
 import { InMemoryTransactionRepository } from '../../../src/infrastructure/persistence/repositories/in-memory-transaction-repository.ts'
@@ -551,6 +554,7 @@ test.describe('confidential funding safety rules', () => {
       api: {
         async quoteFlexibleDeposit(request) {
           quotes.push(request)
+          const amount = '1000'
           return {
             correlationId: `quote-${quotes.length}`,
             quoteRequest: {
@@ -559,7 +563,7 @@ test.describe('confidential funding safety rules', () => {
               confidentiality: 'basic',
               originAsset: request.originAsset,
               destinationAsset: request.originAsset,
-              amount: request.quoteAmountRaw,
+              amount,
               refundTo: request.refundTo,
               depositType: 'ORIGIN_CHAIN',
               refundType: 'ORIGIN_CHAIN',
@@ -568,10 +572,10 @@ test.describe('confidential funding safety rules', () => {
               slippageTolerance: request.slippageBps
             },
             quote: {
-              amountIn: request.quoteAmountRaw,
+              amountIn: amount,
               minAmountIn: '1',
-              amountOut: request.quoteAmountRaw,
-              minAmountOut: request.quoteAmountRaw,
+              amountOut: amount,
+              minAmountOut: amount,
               depositAddress:
                 request.originAsset === usdtProtocol ? 'a'.repeat(64) : 'b'.repeat(64),
               deadline: new Date(now + 60_000).toISOString()
@@ -655,10 +659,7 @@ test.describe('confidential funding safety rules', () => {
       requestId: 'usdt',
       source: usdtSource
     })
-    expect(quotes[0]).toMatchObject({
-      originAsset: usdtProtocol,
-      quoteAmountRaw: '20000000'
-    })
+    expect(quotes[0]).toMatchObject({ originAsset: usdtProtocol, refundTo: refundAddress })
     expect(created).toMatchObject({
       source: { protocolAssetId: usdtProtocol, assetId: usdtAssetId },
       depositAddress: 'a'.repeat(64),
@@ -1656,56 +1657,25 @@ test.describe('confidential funding safety rules', () => {
         recipient: withdrawal.signerId,
         recipientType: 'CONFIDENTIAL_INTENTS',
         dry: true
-      })
-      expect(quoteRequests[5]).toMatchObject({
-        referral: 'noir_swap',
-        swapType: 'EXACT_INPUT',
-        depositType: 'CONFIDENTIAL_INTENTS',
-        recipientType: 'CONFIDENTIAL_INTENTS',
-        refundType: 'CONFIDENTIAL_INTENTS',
-        recipient: withdrawal.signerId,
-        refundTo: withdrawal.signerId,
-        appFees: [{ recipient: 'platform.near', fee: 50 }]
-      })
-      const accountTransferStart = quoteRequests.length
-      await api.quote({
-        ...withdrawal,
-        referral: 'noir_send',
-        destinationAsset: withdrawal.originAsset,
-        recipientType: 'CONFIDENTIAL_INTENTS',
-        dry: true
-      })
-      expect(quoteRequests[accountTransferStart + 1]).toMatchObject({
-        referral: 'noir_send',
-        originAsset: withdrawal.originAsset,
-        destinationAsset: withdrawal.originAsset,
-        depositType: 'CONFIDENTIAL_INTENTS',
-        refundType: 'CONFIDENTIAL_INTENTS',
-        recipientType: 'CONFIDENTIAL_INTENTS',
-        recipient: withdrawal.recipient,
-        refundTo: withdrawal.signerId,
-        dry: true,
-        appFees: [{ recipient: 'platform.near', fee: 50 }]
-      })
-      const crossChainStart = quoteRequests.length
-      await api.quote({
-        ...withdrawal,
-        referral: 'noir_send',
-        recipientType: 'CONFIDENTIAL_INTENTS',
-        dry: true
-      })
-      expect(quoteRequests[crossChainStart + 1]).toMatchObject({
-        referral: 'noir_send',
-        originAsset: withdrawal.originAsset,
-        destinationAsset: withdrawal.destinationAsset,
-        depositType: 'CONFIDENTIAL_INTENTS',
-        refundType: 'CONFIDENTIAL_INTENTS',
-        recipientType: 'CONFIDENTIAL_INTENTS',
-        recipient: withdrawal.recipient,
-        refundTo: withdrawal.signerId,
-        dry: true,
-        appFees: [{ recipient: 'platform.near', fee: 50 }]
-      })
+      }
+      for (const input of [swap, { ...swap, dry: false }]) {
+        const quote = await api.quote(input)
+        expect(quote.quoteRequest.appFees).toEqual([swapFee, providerFee])
+        const [probe, final] = quoteRequests.splice(0)
+        expect([probe.appFees, final.appFees]).toEqual([undefined, [swapFee]])
+        expect(probe.user).toBeUndefined()
+        if (input.dry) {
+          expect(final.user).toBeUndefined()
+          expect(quote.oneClickOrder).toBeUndefined()
+        } else {
+          expect(final).toMatchObject({ user: input.signerId, userChainFamily: 'evm' })
+          expect(quote.oneClickOrder?.viewer).toEqual({
+            chainFamily: 'evm',
+            walletAddress: input.signerId,
+            signingMode: 'public'
+          })
+        }
+      }
       await expect(
         api.quote({
           ...withdrawal,
@@ -1715,20 +1685,14 @@ test.describe('confidential funding safety rules', () => {
           dry: true
         })
       ).rejects.toThrow('Confidential quote route is invalid')
-      const concurrentApi = new ConfidentialFundingApi(
-        apiConfig,
-        'https://near.example.test',
-        'swap-jwt'
-      )
-      await Promise.all([concurrentApi.quote(withdrawal), concurrentApi.quote(withdrawal)])
-      expect(feeReads).toBe(2)
-      echoedFees = [{ recipient: 'platform.near', fee: 2 }]
-      await expect(api.quote(withdrawal)).rejects.toThrow('app fees do not match')
-      echoedFees = [
-        { recipient: 'platform.near', fee: 50 },
-        { ...providerFee, recipient: 'other.near' }
-      ]
-      await expect(api.quote(withdrawal)).rejects.toThrow('app fees do not match')
+      for (const invalidFees of [
+        [{ ...swapFee, fee: 2 }],
+        [swapFee, { ...providerFee, recipient: 'other.near' }],
+        [swapFee, swapFee, providerFee]
+      ]) {
+        echoedFees = invalidFees
+        await expect(api.quote(swap)).rejects.toThrow('app fees do not match')
+      }
       echoedFees = undefined
       providerFee = undefined
       expect((await api.quote(swap)).quoteRequest.appFees).toEqual([swapFee])
@@ -1739,94 +1703,6 @@ test.describe('confidential funding safety rules', () => {
       echoedFees = undefined
       providerFee = { recipient: 'provider.near', fee: 26 }
       await expect(api.quote(withdrawal)).rejects.toThrow('provider fee quote is invalid')
-      feeConfig = { ...feeConfig, confidentialPlatformFeeBps: 10_001 }
-      await expect(
-        new ConfidentialFundingApi(apiConfig, 'https://near.example.test', 'swap-jwt').quote(
-          withdrawal
-        )
-      ).rejects.toThrow('fee rate is invalid')
-      expect(quoteRequests).toHaveLength(25)
-    } finally {
-      globalThis.fetch = originalFetch
-    }
-  })
-
-  test('requests the observed withdraw fee when a noir_send quote omits it', async () => {
-    const originalFetch = globalThis.fetch
-    const observedFee = { recipient: 'cross_confidential.near', fee: 50 }
-    let providerFee
-    const requests = []
-    globalThis.fetch = async (url, init) => {
-      expect(url).toBe('https://example.test/1click/quote')
-      const request = JSON.parse(init.body)
-      requests.push(request)
-      const echoed = [
-        ...(request.appFees ?? []),
-        ...(providerFee &&
-        !(request.appFees ?? []).some(fee => fee.recipient === providerFee.recipient)
-          ? [providerFee]
-          : [])
-      ]
-      return Response.json({
-        correlationId: 'withdraw-fee',
-        quoteRequest: {
-          ...request,
-          ...(echoed.length > 0 ? { appFees: echoed } : {})
-        },
-        quote: {
-          amountIn: request.amount,
-          amountOut: echoed.length > 0 ? String(BigInt(request.amount) - 1n) : request.amount,
-          deadline: request.deadline
-        }
-      })
-    }
-    try {
-      const api = new ConfidentialFundingApi(apiConfig, 'https://near.example.test', '')
-      const withdrawal = {
-        referral: 'noir_send',
-        originAsset: 'nep141:eth.omft.near',
-        destinationAsset: 'nep141:eth.omft.near',
-        amountRaw: '1000000',
-        signerId: '0x1111111111111111111111111111111111111111',
-        recipient: '0x2222222222222222222222222222222222222222',
-        depositType: 'CONFIDENTIAL_INTENTS',
-        refundType: 'CONFIDENTIAL_INTENTS',
-        recipientType: 'DESTINATION_CHAIN',
-        slippageBps: 50,
-        dry: false
-      }
-      for (const dry of [true, false]) {
-        requests.length = 0
-        const quote = await api.quote({ ...withdrawal, dry })
-        expect(requests.map(request => [request.dry, request.appFees])).toEqual([
-          [true, undefined],
-          [dry, [observedFee]]
-        ])
-        expect(quote.quoteRequest.appFees).toEqual([observedFee])
-        expect(BigInt(quote.quote.amountOut) < BigInt(quote.quote.amountIn)).toBe(true)
-      }
-
-      providerFee = observedFee
-      for (const dry of [true, false]) {
-        requests.length = 0
-        const quote = await api.quote({ ...withdrawal, dry })
-        expect(requests.every(request => request.appFees === undefined)).toBe(true)
-        expect(quote.quoteRequest.appFees).toEqual([observedFee])
-        expect(requests).toHaveLength(dry ? 1 : 2)
-      }
-
-      providerFee = undefined
-      requests.length = 0
-      const deposit = await api.quote({
-        ...withdrawal,
-        referral: 'noir_receive',
-        depositType: 'ORIGIN_CHAIN',
-        refundType: 'ORIGIN_CHAIN',
-        recipientType: 'CONFIDENTIAL_INTENTS',
-        dry: false
-      })
-      expect(requests.every(request => request.appFees === undefined)).toBe(true)
-      expect(deposit.quoteRequest.appFees).toBeUndefined()
     } finally {
       globalThis.fetch = originalFetch
     }
@@ -2660,6 +2536,7 @@ test('confidential account transfer freezes the signed-intent quote for the othe
   const plans = new Map()
   const quotes = []
   let intentDepositAddress = null
+  let activeGenerationId = 'generation:one'
   const deadline = new Date(120_000).toISOString()
   const repository = new InMemoryTransactionRepository()
   const coordinator = new ConfidentialFundingCoordinator({
@@ -2667,6 +2544,8 @@ test('confidential account transfer freezes the signed-intent quote for the othe
     evmNetworks: [{ chainId: 'eip155:1', rpcUrl: 'https://rpc.example.test' }],
     now: () => 1_000,
     createId: () => 'plan-transfer',
+    getActiveGenerationId: async () => activeGenerationId,
+    queryOneClickOrderStatus: async () => ({ status: 'PROCESSING' }),
     scheduleMonitoring: async () => {},
     assets: {
       get: () => ({ metadata: { decimals: 18, symbol: 'ETH' } }),
@@ -2688,7 +2567,8 @@ test('confidential account transfer freezes the signed-intent quote for the othe
       putBalances: async () => {},
       listPlans: async () => [...plans.values()],
       getPlan: async id => plans.get(id) ?? null,
-      putPlan: async plan => {
+      putPlan: async (plan, assertCurrent) => {
+        await assertCurrent?.()
         plans.set(plan.planId, plan)
       },
       deletePlan: async id => {
@@ -2701,6 +2581,8 @@ test('confidential account transfer freezes the signed-intent quote for the othe
         peaAddress: signerId,
         addressIndex: 0,
         context: {
+          generationId: 'generation:one',
+          keyDomainSource: { kind: 'software' },
           chainAccount: { scope: { keyDomainId: 'wallet:one', accountId: 'account:one' } }
         }
       }),
@@ -2716,6 +2598,10 @@ test('confidential account transfer freezes the signed-intent quote for the othe
         quotes.push(request)
         return {
           correlationId: 'quote-transfer',
+          oneClickOrder: {
+            depositAddress: 'deposit.near',
+            viewer: { chainFamily: 'evm', walletAddress: signerId, signingMode: 'public' }
+          },
           quoteRequest: {
             dry: request.dry,
             swapType: 'EXACT_INPUT',
@@ -2765,11 +2651,58 @@ test('confidential account transfer freezes the signed-intent quote for the othe
       submitIntent: async () => ({ intentHash: 'hash', correlationId: 'submitted' }),
       getOneClickStatus: async () => ({ status: 'PROCESSING' })
     }
+  })
+  const request = {
+    network: 'mainnet',
+    keyDomainId: 'wallet:one',
+    accountId: 'account:one',
+    operation: 'confidential-transfer',
+    sourceDomain: 'shield',
+    destinationDomain: 'shield',
+    source: {
+      chainId: 'eip155:1',
+      chainName: 'eth',
+      assetId,
+      protocolAssetId,
+      amountRaw: '1000'
+    },
+    destination: {
+      chainId: 'eip155:56',
+      chainName: 'bsc',
+      assetId: destinationAssetId,
+      protocolAssetId: destinationProtocolAssetId
+    },
+    confidentialRecipient: recipient,
+    slippageBps: 50
   }
   await expect(
-    coordinator.prepare({ ...request, confidentialRecipient: signerId })
+    coordinator.prepare({
+      ...request,
+      confidentialRecipient: signerId,
+      destination: {
+        chainId: 'eip155:1',
+        chainName: 'eth',
+        assetId,
+        protocolAssetId
+      }
+    })
   ).rejects.toThrow('Shield recipient account is invalid.')
   expect(quotes).toEqual([])
+  activeGenerationId = 'generation:reimported'
+  await expect(coordinator.prepare(request)).rejects.toThrow(
+    'Account changed. Review the transfer again.'
+  )
+  expect(plans.size).toBe(0)
+  activeGenerationId = 'generation:one'
+  quotes.length = 0
+  const ownReview = await coordinator.prepare({ ...request, confidentialRecipient: signerId })
+  expect(quotes).toHaveLength(1)
+  expect(quotes[0]).toMatchObject({
+    recipient: signerId,
+    destinationAsset: destinationProtocolAssetId
+  })
+  plans.delete(ownReview.planId)
+  quotes.length = 0
   const review = await coordinator.prepare(request)
   const stored = await coordinatorOptionsPlan(plans, review.planId)
   expect(quotes).toHaveLength(1)
@@ -2816,3 +2749,7 @@ test('confidential account transfer freezes the signed-intent quote for the othe
   expect(getActivityDetailTitle(activity)).toBe('Send')
   expect(() => assertPersistableTransactionGraph(graph)).not.toThrow()
 })
+
+function coordinatorOptionsPlan(plans, planId) {
+  return plans.get(planId)
+}

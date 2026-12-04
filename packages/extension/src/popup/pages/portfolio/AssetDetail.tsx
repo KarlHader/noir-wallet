@@ -50,11 +50,6 @@ import {
 import { getShieldTransferChainIds } from '@/popup/services/shield-transfer'
 import { canAuthorizeNearConfidentialShield } from '@/popup/services/shield-login'
 import {
-  getPrivateTransferChainIds,
-  type BalanceTransferIntent
-} from '@/popup/services/private-balance-transfer'
-import { resolveNearConfidentialZecHolding } from '@/popup/services/near-confidential-holdings'
-import {
   resolveNearConfidentialZecDetail,
   resolveNearConfidentialZecHolding
 } from '@/core/portfolio/near-confidential-holdings'

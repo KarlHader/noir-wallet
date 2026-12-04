@@ -529,10 +529,11 @@ export function AddressesList({
 }) {
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const currentWalletId = useWalletStore(state => state.currentWalletId)
-  const currentAccountId = useWalletStore(state => state.currentAccountId)
+  const activeWalletId = useWalletStore(state => state.currentWalletId)
+  const activeAccountId = useWalletStore(state => state.currentAccountId)
+  const network = useWalletStore(state => state.currentNetwork)
   const walletId =
-    searchParams.get('walletId') ?? (receive ? (receiveAccount?.walletId ?? currentWalletId) : null)
+    searchParams.get('walletId') ?? (receive ? (receiveAccount?.walletId ?? activeWalletId) : null)
   const accountId =
     searchParams.get('accountId') ??
     (receive ? (receiveAccount?.accountId ?? activeAccountId) : null)

@@ -320,6 +320,7 @@ import {
 import { CONFIDENTIAL_FUNDING_MONITOR_ALARM } from './confidential-funding'
 import type { ConfidentialFundingCoordinator } from './confidential-funding-coordinator'
 import type { NativeZecIntentsSwapReview } from '@/core/services/native-zec-intents-swap'
+import { markNativeZecIntentsSwapTerminal } from './native-zec-intents-swap'
 import { ChromeConfidentialFundingStore } from './confidential-funding-store'
 import { createEvmWalletRuntimeError } from '@/core/chains/evm'
 import {
@@ -1646,10 +1647,6 @@ async function reloadMultichainRuntime(
     customEvmNetworks,
     userAssets.definitions,
     intentsProtocolAssets,
-    settings
-  )
-  activityCoordinator = createBackgroundActivityCoordinator(
-    bitcoinRpcUrl,
     settings,
     {
       detectedAssets: detectedNearAssets,
@@ -1691,8 +1688,6 @@ async function reloadMultichainRuntime(
     customEvmNetworks,
     () => balanceStore.readBitcoinAddressBalances()
   )
-  additionalReceiveTargetsCoordinator =
-    createBackgroundAdditionalReceiveTargetsCoordinator(customEvmNetworks)
   accountNetworksCoordinator = createBackgroundAccountNetworksCoordinator(
     customEvmNetworks,
     networkSwitchBitcoinDerivation,
@@ -1731,7 +1726,7 @@ async function reloadMultichainRuntime(
         protocolTokens: intentsFullCatalogTokens,
         endpointSettings: settings,
         store: confidentialFundingStore,
-        getPortfolioCoordinator: () => portfolioCoordinator
+        balanceStore
       })
     : null
   attachShieldFundingRuntime(confidentialFundingCoordinator, {
@@ -2737,10 +2732,14 @@ async function checkOffscreenHealth(): Promise<void> {
   }
 }
 
-async function requestPeriodicBalanceSync(): Promise<
-  'scheduled' | 'idle' | 'skipped' | 'probe-failed'
-> {
-  if (syncScheduler.isRunning()) return 'skipped'
+const routineTipProbes = new Map<string, DedupPromise<number>>()
+let routineTip: { key: string; height: number; observedAt: number } | undefined
+
+async function requestPeriodicBalanceSync(
+  homeSignal?: AbortSignal
+): Promise<'scheduled' | 'idle' | 'skipped' | 'probe-failed'> {
+  if (homeSignal?.aborted || syncScheduler.isRunning() || syncScheduler.isTxPaused())
+    return 'skipped'
   await Promise.all([rehydrateWalletStore(), useAccountDataStore.persist.rehydrate()])
   const { currentWalletId, currentNetwork, currentAccountId } = useWalletStore.getState()
   if (!currentWalletId || homeSignal?.aborted) return 'skipped'

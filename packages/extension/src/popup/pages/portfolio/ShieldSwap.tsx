@@ -344,11 +344,6 @@ function ShieldSwapForm({
         ) ??
         sourceChoices.find(asset => asset.asset.asset.id !== toId) ??
         null)
-  useEffect(() => {
-    if (active && !preferredSourceId && from && displayBalances) {
-      setFromId(from.asset.asset.id)
-    }
-  }, [active, preferredSourceId, from, displayBalances])
   const ethereumUsdcContract = getEvmNetworkConfigs(network)
     .find(config => config.chainId === 'eip155:1')
     ?.usdcContract?.toLowerCase()
@@ -1174,12 +1169,19 @@ function ShieldSwapForm({
                           label: 'Fee',
                           content: (
                             <>
-                              {feePercent > 0 && `${feePercent}%`}
-                              {feePercent > 0 && feeAmount !== null && ' + '}
+                              {appFeeBps > 0 && (
+                                <QuoteFeeAmount
+                                  sourceAmountRaw={prepared.review.sourceAmountRaw}
+                                  decimals={prepared.from.asset.metadata.decimals}
+                                  symbol={prepared.from.asset.metadata.symbol}
+                                  bps={appFeeBps}
+                                />
+                              )}
+                              {appFeeBps > 0 && feeAmount !== null && ' + '}
                               {feeAmount !== null && (
                                 <AmountDisplay
                                   value={feeAmount}
-                                  symbol={formatShieldSymbol(prepared.to.asset.metadata.symbol)}
+                                  symbol={formatSymbol(prepared.to.asset.metadata.symbol)}
                                   profile="fee"
                                 />
                               )}
@@ -1220,15 +1222,6 @@ function ShieldSwapForm({
           }
           afterRows={
             <div className="pt-3">
-              {!refreshingReview && !needsNewQuote && !error && !uncertain && (
-                <QuoteReviewChanges
-                  changes={reviewDescription.changes}
-                  output={{
-                    decimals: prepared.to.asset.metadata.decimals,
-                    symbol: formatShieldSymbol(prepared.to.asset.metadata.symbol)
-                  }}
-                />
-              )}
               <div className="flex items-center justify-between gap-3">
                 <button
                   type="button"
@@ -1274,7 +1267,8 @@ function ShieldSwapForm({
           token={fromToken}
           fallbackAssetId={preferredSourceId ?? undefined}
           fallbackSymbol={
-            sharedPair?.tokenInSymbol ?? findSavedSwapToken(tokens, preferredSourceId)?.symbol
+            findSavedSwapToken(tokens, preferredSourceId)?.symbol ??
+            (fromId === null ? sharedPair?.tokenInSymbol : undefined)
           }
           displaySymbol={fromDisplaySymbol}
           tokenBadgeBlockchain={fromPickerChain?.badgeBlockchain}
@@ -1319,7 +1313,8 @@ function ShieldSwapForm({
           token={toToken}
           fallbackAssetId={preferredDestinationId ?? undefined}
           fallbackSymbol={
-            sharedPair?.tokenOutSymbol ?? findSavedSwapToken(tokens, preferredDestinationId)?.symbol
+            findSavedSwapToken(tokens, preferredDestinationId)?.symbol ??
+            (toId === null ? sharedPair?.tokenOutSymbol : undefined)
           }
           displaySymbol={toDisplaySymbol}
           tokenBadgeBlockchain={
@@ -1481,7 +1476,7 @@ function ShieldSwapForm({
         {active && picker === 'from' && (
           <ShieldTokenPicker
             rows={fromPickerItems}
-            policy="grouped-source"
+            policy="grouped"
             balancesHidden={hidden}
             loading={!fromPickerReady || status === 'loading'}
             selectedKey={

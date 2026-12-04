@@ -205,10 +205,6 @@ export function useZcashTransfer({
     amount: string
     fee: string
   } | null>(null)
-  const [reviewedUnshieldMax, setReviewedUnshieldMax] = useState<{
-    amount: string
-    fee: string
-  } | null>(null)
   const [reviewFeeRefreshed, setReviewFeeRefreshed] = useState(false)
   const [isHardwareSigning, setIsHardwareSigning] = useState(false)
   const [isConfirming, setIsConfirming] = useState(false)
@@ -279,7 +275,6 @@ export function useZcashTransfer({
     texRecipient && fundingSource === 'shielded' ? TEX_TRANSPARENT_ONLY_MESSAGE : undefined
   const isTransparentToShieldMove = isNativeMove && fundingSource === 'transparent'
   const nativeMoveMax = isNativeMove && maxSelected
-  const nativeUnshieldMax = nativeMoveMax && fundingSource === 'shielded'
   const actionLabel = shieldReceive?.actionLabel ?? (shieldReceive ? 'Deposit' : 'Send')
   const sendDraftPath =
     shieldReceive?.retryPath ??
@@ -693,13 +688,6 @@ export function useZcashTransfer({
     (!safeBig(amount).eq(reviewedTransfer.amount) ||
       !safeBig(selectedFeeZec).eq(reviewedTransfer.fee))
   )
-  const unshieldMaxChanges = Boolean(
-    nativeUnshieldMax &&
-    reviewedUnshieldMax &&
-    feeReady &&
-    (amount !== reviewedUnshieldMax.amount || selectedFeeZec !== reviewedUnshieldMax.fee)
-  )
-  const reviewChanged = transferReviewChanged || unshieldMaxChanges
   const latestFee = useRef({
     selectedFeeQuote,
     selectedFeeZec,
@@ -847,11 +835,6 @@ export function useZcashTransfer({
       if (isConfidentialMove) beginMoveReview()
       setReviewedTransfer(isConfidentialMove ? null : { amount, fee: selectedFeeZec })
       setReviewFeeRefreshed(false)
-      setReviewedUnshieldMax(nativeUnshieldMax ? { amount, fee: selectedFeeZec } : null)
-      if (shieldReceive?.actionLabel) {
-        if (isMaxFeeMode) void maxTransfer.request(true)
-        else feeEstimate.retry()
-      }
       setShowReview(true)
     }
   }
@@ -875,7 +858,7 @@ export function useZcashTransfer({
       !currentAccount ||
       syncBlocked ||
       moveUnavailable ||
-      (!isConfidentialMove && (!reviewedTransfer || reviewChanged)) ||
+      (!isConfidentialMove && (!reviewedTransfer || transferReviewChanged)) ||
       (isConfidentialMove && !moveReviewReady)
     )
       return
@@ -1428,7 +1411,7 @@ export function useZcashTransfer({
       changes: moveReviewStatus.changes,
       error:
         waitingNotice ??
-        (reviewChanged && !reviewInsufficient
+        (transferReviewChanged && !reviewInsufficient
           ? { message: 'The amount or network fee changed. Review the updated transfer.' }
           : nativeMoveMax && feeError
             ? { message: feeErrorMessage, onRetry: retryFeeEstimate }
@@ -1454,9 +1437,11 @@ export function useZcashTransfer({
                       : null),
       confirmLabel: isHardwareSigning
         ? 'Waiting for wallet...'
-        : (moveReviewStatus.acceptLabel ?? (reviewChanged ? 'Accept changes' : 'Confirm')),
+        : (moveReviewStatus.acceptLabel ?? (transferReviewChanged ? 'Accept changes' : 'Confirm')),
       confirmTone:
-        moveReviewStatus.acceptLabel || reviewChanged ? ('warning' as const) : ('default' as const),
+        moveReviewStatus.acceptLabel || transferReviewChanged
+          ? ('warning' as const)
+          : ('default' as const),
       preparing:
         showReview && !syncBlocked && (moveQuoteLoading || (!nativeMoveMax && feeCalculating)),
       confirming: isConfirming,
@@ -1473,10 +1458,9 @@ export function useZcashTransfer({
       onCancel: () => setReviewOpen(false),
       onConfirm: moveReviewStatus.acceptLabel
         ? acceptMoveReview
-        : reviewChanged
+        : transferReviewChanged
           ? () => {
               setReviewedTransfer({ amount, fee: selectedFeeZec })
-              setReviewedUnshieldMax(nativeUnshieldMax ? { amount, fee: selectedFeeZec } : null)
               setReviewFeeRefreshed(false)
             }
           : () => void handleConfirm()

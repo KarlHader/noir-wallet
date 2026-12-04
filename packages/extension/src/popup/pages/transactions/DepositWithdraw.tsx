@@ -209,17 +209,6 @@ import {
 
 type TransferAsset = { asset: PortfolioAssetView; chain: PortfolioChainView }
 
-function ConfidentialAssetBadge({ children, size }: { children: ReactNode; size: number }) {
-  return (
-    <span className="relative inline-flex shrink-0">
-      {children}
-      <span className="absolute -bottom-0.5 -right-0.5 overflow-hidden rounded-full border border-background">
-        <ShieldProviderLogo provider="near-confidential" size={size} />
-      </span>
-    </span>
-  )
-}
-
 type TransferPickerRow =
   | ReturnType<typeof listBalanceTransferAssetPickerRows>[number]
   | ShieldTokenPickerItem
@@ -383,7 +372,6 @@ function MethodCard({
           ) : (
             <>
               <span className="block">{fee.value}</span>
-              {fee.detail && <span className="block text-muted">{fee.detail}</span>}
             </>
           )}
         </span>
@@ -419,32 +407,6 @@ export function DepositWithdraw({
       receiveEntry={receiveEntry}
       fixedShield={fixedShield}
     />
-  )
-}
-
-function TransferReviewSkeleton({ action }: { action: string }) {
-  return (
-    <div
-      role="status"
-      aria-label={`Preparing ${action} review`}
-      className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden px-4 pt-2 pb-4"
-    >
-      <div className="flex shrink-0 items-center gap-3">
-        <Skeleton className="size-9 rounded-full" />
-        <Skeleton className="h-7 w-28" />
-      </div>
-      <div className="space-y-3 rounded-xl bg-card px-3 py-3">
-        <div className="flex justify-between gap-4">
-          <Skeleton className="h-3 w-12" />
-          <Skeleton className="h-3 w-24" />
-        </div>
-        <div className="flex justify-between gap-4">
-          <Skeleton className="h-3 w-16" />
-          <Skeleton className="h-3 w-20" />
-        </div>
-      </div>
-      <Skeleton className="mt-auto h-11 w-full shrink-0 rounded-lg" />
-    </div>
   )
 }
 
@@ -630,7 +592,6 @@ function DepositWithdrawForm({
   }, [])
   const [retry, setRetry] = useState(0)
   const [assetPickerOpen, setAssetPickerOpen] = useState(startsWithPicker)
-  const [shieldAwaitingReview, setShieldAwaitingReview] = useState(false)
   const [networkPickerOpen, setNetworkPickerOpen] = useState(false)
   const [destinationAssetId, setDestinationAssetId] = useState<string | null>(
     initialDraft.destinationAssetId ?? null
@@ -863,7 +824,6 @@ function DepositWithdrawForm({
     setDestinationAssetId(draft.destinationAssetId ?? null)
     setAmount(draft.amount)
     setShieldSlippageBps(1)
-    setShieldAwaitingReview(false)
     setMethod(draft.method)
     setEvmMoveFee({ kind: 'tier', tier: 'standard' })
     setMaxSelected(draft.maxSelected)
@@ -989,6 +949,7 @@ function DepositWithdrawForm({
     nearMoveChainIds,
     moveChainIds,
     shieldEntry,
+    intent,
     fixedDirection,
     currentNetwork
   ])
@@ -1733,23 +1694,17 @@ function DepositWithdrawForm({
     nearDirectNative && nearDirectHold?.key === nearDirectHoldKey ? nearDirectHold.raw : null
   const maximumBalanceRaw = fundingRoute ? shieldSourceRaw : source?.availableRaw
   const maximumRaw =
-    nearDirectMaximumRaw !== null
-      ? nearDirectMaximumRaw
-      : nativeShieldMaxEstimate
-        ? shieldMaxEstimate.value
-        : selected?.asset.asset.kind === 'native' &&
-            selected.chain.chain.family === 'evm' &&
-            source &&
-            from !== 'shield' &&
-            fixedDirection !== 'shield'
-          ? resolveNativeRouteMaximum({
-              family: 'evm',
-              chainId: selected.chain.chain.id,
-              availableRaw: source.availableRaw,
-              decimals: selected.asset.metadata.decimals,
-              priceUsd: findAssetPrice(assetPrices, selected.asset.asset.id)?.priceUsd
-            })
-          : null
+    selected && maximumBalanceRaw != null
+      ? resolveTransferMaximum({
+          mode: 'reserve',
+          family: selected.chain.chain.family,
+          chainId: selected.chain.chain.id,
+          availableRaw: maximumBalanceRaw,
+          decimals: selected.asset.metadata.decimals,
+          priceUsd: findAssetPrice(assetPrices, selected.asset.asset.id)?.priceUsd,
+          payFeeFromAsset: from !== 'shield' && selected.asset.asset.kind === 'native'
+        })
+      : null
   const available =
     selected && source
       ? resolvePortfolioTransferAvailability({
@@ -1782,28 +1737,6 @@ function DepositWithdrawForm({
       managed: managedAsset!,
       slippageBps
     })
-  const exactClusterMaximum =
-    clusterSelected &&
-    selected?.asset.asset.kind === 'native' &&
-    selected.chain.chain.family === 'evm'
-  const clusterMax = useBalanceTransferEstimate({
-    enabled: Boolean(
-      maxSelected && exactClusterMaximum && shieldAvailable && managedAsset && effective && eligible
-    ),
-    requestKey: `${routeKey}:${shieldAvailable?.amountRaw ?? ''}:${JSON.stringify(evmMoveFee)}:${retry}`,
-    estimate: signal =>
-      estimateNativeClusterMaximum({
-        availableRaw: shieldAvailable!.amountRaw,
-        probeRaw: maximumRaw,
-        estimateNetworkFee: amountRaw =>
-          confidentialFundingClient.previewClusterNetworkFee({
-            ...buildClusterPreviewRequest(amountRaw),
-            feeSelection: evmMoveFee
-          }),
-        signal
-      })
-  })
-  const resolvedMaxRaw = exactClusterMaximum ? clusterMax.value : maximumRaw
   const maxAmount =
     selected && maximumRaw !== null
       ? formatBaseUnitDecimalAmount(maximumRaw, selected.asset.metadata.decimals)
@@ -1980,7 +1913,8 @@ function DepositWithdrawForm({
     clusterUnavailable,
     directUnavailable,
     clusterQuoted,
-    directQuoted
+    methodAvailable,
+    clusterEstimate.error
   ])
   const shieldReviewKeyForFee = (feeSelection: EvmFeeSelection) =>
     JSON.stringify([
@@ -2015,9 +1949,7 @@ function DepositWithdrawForm({
   }, [fixedDirection, scopeKey])
   const stateChange = useRef(fixedShield?.onStateChange)
   stateChange.current = fixedShield?.onStateChange
-  const reviewing = Boolean(
-    shieldAwaitingReview || activeShieldReview || shieldActivity || nativeReceiveState.reviewing
-  )
+  const reviewing = Boolean(activeShieldReview || shieldActivity || nativeReceiveState.reviewing)
   const busy = preparingShield || confirmingShield || cancellingShield || nativeReceiveState.busy
   const submittingShield =
     confirmingShield && confirmAttemptedPlanId.current === activeShieldReview?.planId
@@ -2622,7 +2554,6 @@ function DepositWithdrawForm({
   const exitForm = fixedShield?.onBack ?? goBack
   const openShieldReview = () => {
     if (!canReviewShield || preparingShieldRef.current) return
-    setShieldAwaitingReview(true)
     void prepareShield()
   }
   if (shieldActivity && draftScope === scopeKey) {
@@ -2838,10 +2769,7 @@ function DepositWithdrawForm({
             feeRefresh !== null ||
             (!confirmUncertain && activeShieldReview.expiresAt <= Date.now())
           }
-          onCancel={() => {
-            setShieldAwaitingReview(false)
-            void cancelShieldReview()
-          }}
+          onCancel={() => void cancelShieldReview()}
           onConfirm={() => void confirmShield()}
         />
       </div>
@@ -2852,16 +2780,7 @@ function DepositWithdrawForm({
     receiveZec || fixedZec
       ? 'ZEC'
       : symbol || formatSymbol(externalAsset?.token.symbol ?? pendingAssetHint?.symbol)
-  const confidentialAssetSource = !receiveEntry && from === 'shield'
-  const selectedConfidentialAssetKey = fixedDirection
-    ? fixedNearZecWithdraw
-      ? `near-confidential:${zcashAssetId}`
-      : fixedAssetId
-    : (selected?.asset.asset.id ?? selectedAssetId ?? undefined)
-  const showConfidentialAssetBadge = (key: string | null | undefined) =>
-    confidentialAssetSource && !(fixedDirection && key === zcashAssetId)
-  const confidentialFormBadge = showConfidentialAssetBadge(selectedConfidentialAssetKey)
-  const assetTokenIcon = (
+  const assetIcon = (
     <TokenIcon
       assetId={
         selected?.asset.asset.id ?? receiveAssetId ?? fixedAssetId ?? selectedAssetId ?? undefined
@@ -2880,14 +2799,8 @@ function DepositWithdrawForm({
               )
             : networkIcon
       }
-      showChainBadge={!confidentialFormBadge}
       size={26}
     />
-  )
-  const assetIcon = confidentialFormBadge ? (
-    <ConfidentialAssetBadge size={14}>{assetTokenIcon}</ConfidentialAssetBadge>
-  ) : (
-    assetTokenIcon
   )
   const assetControl = (
     <button
@@ -2985,31 +2898,6 @@ function DepositWithdrawForm({
     </div>
   )
   const shieldHasQuote = fixedDirection === 'shield' && fixedProvider === 'near-confidential'
-
-  if (
-    shieldAwaitingReview &&
-    draftScope === scopeKey &&
-    !fixedNativeRetryPath &&
-    (preparingShield || shieldError)
-  ) {
-    return (
-      <div className="page-container">
-        <PageHeader
-          title={`Confirm ${actionLabel}`}
-          showBack
-          onBack={() => setShieldAwaitingReview(false)}
-          backDisabled={preparingShield}
-        />
-        {preparingShield ? (
-          <TransferReviewSkeleton action={actionLabel} />
-        ) : (
-          <div className="p-4" aria-live="polite">
-            <TransactionNotice message={shieldError!} onRetry={openShieldReview} />
-          </div>
-        )}
-      </div>
-    )
-  }
 
   if (shieldPair && eligible && !showNativeMove && needsShieldHardwareTab(hardwareShield)) {
     const nextParams = new URLSearchParams(params)
@@ -3382,7 +3270,7 @@ function DepositWithdrawForm({
                   selectedEstimate.loading) ||
                 (crossChainPrivateTransfer && directEstimate.loading)
               }
-              onClick={fundingRoute ? () => void prepareShield() : review}
+              onClick={fundingRoute ? openShieldReview : review}
             >
               {clusterSelected ? `Review ${actionLabel}` : actionLabel}
             </Button>
@@ -3466,17 +3354,7 @@ function DepositWithdrawForm({
           }
           toItem={item => {
             if ('key' in item) {
-              if (!showConfidentialAssetBadge(item.key)) {
-                return shieldTokenSelectionItem(item, balancesHidden)
-              }
-              const row = shieldTokenSelectionItem(
-                { ...item, badgeBlockchain: undefined },
-                balancesHidden
-              )
-              return {
-                ...row,
-                icon: <ConfidentialAssetBadge size={14}>{row.icon}</ConfidentialAssetBadge>
-              }
+              return shieldTokenSelectionItem(item, balancesHidden)
             }
             return {
               key: item.asset.asset.id,

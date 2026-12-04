@@ -70,25 +70,6 @@ function nearProtocolAssetId(address: string): string | null {
   }
 }
 
-function nearDepositContractId(address: string): string {
-  if (address === 'near' || address === 'native' || address === WRAP_NEAR_CONTRACT_ID) {
-    return WRAP_NEAR_CONTRACT_ID
-  }
-  const contractId = parseNearAccountId(address, 'Confidential NEAR token')
-  if (!isNearFungibleContractId(contractId)) {
-    throw new Error('Confidential transfer asset is unavailable')
-  }
-  return contractId
-}
-
-function nearProtocolAssetId(address: string): string | null {
-  try {
-    return `nep141:${nearDepositContractId(address)}`
-  } catch {
-    return null
-  }
-}
-
 function resolveAsset(asset: AssetRef, tokens: readonly SwapToken[]): SwapToken {
   const nearProtocolId = asset.chain === 'near' ? nearProtocolAssetId(asset.address) : null
   const evm = /^[1-9]\d*$/.test(asset.chain)

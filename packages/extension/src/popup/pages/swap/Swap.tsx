@@ -5877,7 +5877,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       await openModal({
         showCloseButton: false,
         scroll: 'body',
-        fixedHeight: true,
+        fixedHeight: crossChainSendRequested,
         className: 'gap-0 p-0',
         body: resolve => (
           <TokenSelectorContent

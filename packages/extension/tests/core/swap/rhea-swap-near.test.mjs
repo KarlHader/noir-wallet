@@ -713,7 +713,6 @@ test('native NEAR wraps only the amount missing from the wrapped balance', async
   const harness = createHarness({
     rpc: {
       async getFungibleTokenBalance() {
-        balanceReads += 1
         return { contractId: 'wrap.near', accountId: sender, amountRaw: '400' }
       }
     }

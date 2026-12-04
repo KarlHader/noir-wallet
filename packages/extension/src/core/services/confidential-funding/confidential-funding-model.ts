@@ -179,9 +179,16 @@ export type ConfidentialFundingOperation =
   | 'swap'
   | 'confidential-transfer'
 
+export const CONFIDENTIAL_FUNDING_PURPOSES = [
+  'move',
+  'native-zec-swap',
+  'same-asset-zec-swap'
+] as const
+export type ConfidentialFundingPurpose = (typeof CONFIDENTIAL_FUNDING_PURPOSES)[number]
+
 export interface ConfidentialFundingPlan {
   readonly schemaVersion: 1
-  readonly purpose?: 'move' | 'native-zec-swap'
+  readonly purpose?: ConfidentialFundingPurpose
   readonly operation?: ConfidentialFundingOperation
   readonly sourceDomain?: 'public' | 'private' | 'shield'
   readonly destinationDomain?: 'public' | 'private' | 'shield'
@@ -267,7 +274,7 @@ export function canRetryConfidentialSubmission(
 
 export interface ConfidentialFundingReview {
   readonly planId: string
-  readonly purpose?: 'move' | 'native-zec-swap'
+  readonly purpose?: ConfidentialFundingPurpose
   readonly operation?: ConfidentialFundingOperation
   readonly sourceDomain?: 'public' | 'private' | 'shield'
   readonly destinationDomain?: 'public' | 'private' | 'shield'

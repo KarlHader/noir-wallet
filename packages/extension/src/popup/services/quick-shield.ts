@@ -122,20 +122,14 @@ export function getQuickShieldAssets({
   return rows
 }
 
-export function summarizeQuickShieldAssets(assets: readonly QuickShieldAsset[]) {
-  let pricedCount = 0
-  let total = new Big(0)
+export function getQuickShieldTotalUsd(assets: readonly QuickShieldAsset[]): string | null {
+  let total: Big | null = null
   for (const { asset, availableRaw, priceUsd } of assets) {
     if (priceUsd === null) continue
     const amount = formatBaseUnitDecimalAmount(availableRaw, asset.metadata.decimals)
     const valueUsd = calculateTokenFiatValue(amount, priceUsd)
     if (valueUsd === null) continue
-    total = total.plus(valueUsd)
-    pricedCount++
+    total = total === null ? new Big(valueUsd) : total.plus(valueUsd)
   }
-  return { totalUsd: pricedCount ? total.toFixed() : null, partial: pricedCount < assets.length }
-}
-
-export function getQuickShieldTotalUsd(assets: readonly QuickShieldAsset[]): string | null {
-  return summarizeQuickShieldAssets(assets).totalUsd
+  return total?.toFixed() ?? null
 }

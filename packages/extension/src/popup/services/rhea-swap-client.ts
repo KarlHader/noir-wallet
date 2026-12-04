@@ -62,6 +62,9 @@ export class RheaSwapClientError extends Error {
 }
 
 export function getRheaSwapErrorMessage(error: unknown): string {
+  if (error instanceof EvmWalletClientError && error.code === 'network-unavailable') {
+    return 'Could not reach the source network. Please try again shortly.'
+  }
   if (isSwapQuotePriceMoved(error))
     return getSwapQuoteFailureMessage(error) ?? classifyError(error).userMessage
   if (!(error instanceof RheaSwapClientError)) return classifyError(error).userMessage
