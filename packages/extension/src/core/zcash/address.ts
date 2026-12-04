@@ -14,6 +14,8 @@ type AddressFormat = Readonly<{
   network: Network
   scheme: string
   receiver?: RegExp
+  /** Bech32 payload length; the decoded HRP must equal `prefix` exactly. */
+  bech32Bytes?: number
   texVersion?: readonly [number, number]
   supportsMemo?: boolean
 }>
@@ -49,21 +51,34 @@ const ADDRESS_FORMATS: readonly AddressFormat[] = [
     receiver: UNIFIED_RECEIVER,
     supportsMemo: true
   },
+  // Sapling payment addresses are Bech32 (ZIP 173) over a 43-byte payload, so
+  // their data part can contain `0` and `l`, which Base58 excludes.
   {
     prefix: 'zs',
     network: 'mainnet',
     scheme: 'zcash-sapling',
-    receiver: /^[a-km-zA-HJ-NP-Z1-9]{76}$/,
+    bech32Bytes: 43,
     supportsMemo: true
   },
   {
     prefix: 'ztestsapling',
     network: 'testnet',
     scheme: 'zcash-sapling',
-    receiver: /^[a-km-zA-HJ-NP-Z1-9]{60,}$/,
+    bech32Bytes: 43,
     supportsMemo: true
   }
 ]
+
+function matchesAddressFormat(format: AddressFormat, value: string, receiver: string): boolean {
+  if (!value.startsWith(format.prefix)) return false
+  if (format.bech32Bytes === undefined) return Boolean(format.receiver?.test(receiver))
+  try {
+    const { prefix, bytes } = bech32.decodeToBytes(value)
+    return prefix === format.prefix && bytes.length === format.bech32Bytes
+  } catch {
+    return false
+  }
+}
 
 function getAddressFormat(value: string): AddressFormat | undefined {
   const lower = value.toLowerCase()
@@ -117,7 +132,7 @@ export function parseZcashRecipient(
     }
   }
 
-  if (format?.receiver?.test(receiver) && value.startsWith(format.prefix)) {
+  if (format && matchesAddressFormat(format, value, receiver)) {
     if (format.network !== network) throw new Error('Zcash address belongs to a different network.')
     return {
       kind: 'address',
