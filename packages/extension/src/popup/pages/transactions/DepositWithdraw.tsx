@@ -1455,8 +1455,7 @@ function DepositWithdrawForm({
             availableRaw: (from === 'private' ? privateRaw : publicRaw) ?? '0',
             sender: nearMove.sender,
             recipient: nearMove.recipient,
-            executionMode: nearMove.executionMode,
-            sourceLabel: (from === 'private' ? 'Incognito' : 'Public') as 'Public' | 'Incognito'
+            executionMode: nearMove.executionMode
           }
         : null
   const shieldPair =
@@ -1548,9 +1547,7 @@ function DepositWithdrawForm({
           : Boolean(managedAsset))
   })
   const nativeReceive = receiveEntry && receiveZec && !externalReceive && receiveProvider !== null
-  const clusterAvailable = Boolean(
-    clusterPair && !crossChainPrivateTransfer && managedAsset && effective
-  )
+  const clusterAvailable = Boolean(clusterPair && managedAsset && effective)
   const destinationOptions = useMemo(() => {
     if (from !== 'shield' || !selected || !managedAsset) return []
     if (fixedDirection === 'unshield') return [{ ...selected, managed: managedAsset }]
@@ -1683,6 +1680,8 @@ function DepositWithdrawForm({
       ? 'supported'
       : 'unsupported'
   const methodAvailable = supportedPair && routeState === 'supported'
+  const showClusterMethod = clusterPair && (!nearPublicPrivate || clusterAvailable)
+  const showDirectMethod = clusterPair && (!nearPublicPrivate || methodAvailable)
   const nearDirectNative =
     nearPublicPrivate && selected?.asset.asset.kind === 'native' && method === 'directly'
   const nearDirectHoldKey = `${selected?.asset.asset.id ?? ''}:${source?.sender ?? ''}:${method}`
@@ -2553,7 +2552,6 @@ function DepositWithdrawForm({
 
   const exitForm = fixedShield?.onBack ?? goBack
   const openShieldReview = () => {
-    if (!canReviewShield || preparingShieldRef.current) return
     void prepareShield()
   }
   if (shieldActivity && draftScope === scopeKey) {
@@ -3141,57 +3139,50 @@ function DepositWithdrawForm({
                 </span>
               </div>
             )}
-            {(selected?.chain.chain.family === 'evm' || nearPublicPrivate) &&
-              clusterPair &&
-              (clusterAvailable || methodAvailable) && (
-                <div
-                  role="radiogroup"
-                  aria-label="Transfer method"
-                  className={cn(
-                    'mt-auto grid shrink-0 gap-2.5 pt-4',
-                    clusterAvailable && methodAvailable
-                      ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]'
-                      : 'grid-cols-1'
-                  )}
-                >
-                  {clusterAvailable && (
-                    <MethodCard
-                      title="Cluster"
-                      detail="Multiple transactions"
-                      recommended
-                      selected={method === 'cluster'}
-                      disabled={clusterUnavailable}
-                      unavailableReason={clusterMinimumError}
-                      estimate={clusterEstimate.value}
-                      loading={canEstimateMethods && clusterEstimate.loading}
-                      fee={formatBalanceTransferFee(
-                        clusterEstimateWithFee,
-                        selected?.asset ?? null
-                      )}
-                      onClick={() => {
-                        userPickedMethod.current = true
-                        setMethod('cluster')
-                      }}
-                    />
-                  )}
-                  {methodAvailable && (
-                    <MethodCard
-                      title="Directly"
-                      detail="One transaction"
-                      recommended={false}
-                      selected={method === 'directly'}
-                      disabled={directUnavailable}
-                      estimate={directEstimate.value}
-                      loading={canEstimateMethods && methodAvailable && directEstimate.loading}
-                      fee={formatBalanceTransferFee(directEstimate.value, selected?.asset ?? null)}
-                      onClick={() => {
-                        userPickedMethod.current = true
-                        setMethod('directly')
-                      }}
-                    />
-                  )}
-                </div>
-              )}
+            {(showClusterMethod || showDirectMethod) && (
+              <div
+                role="radiogroup"
+                aria-label="Transfer method"
+                className={cn(
+                  'mt-auto grid shrink-0 gap-2.5 pt-4',
+                  showClusterMethod && showDirectMethod ? 'grid-cols-2' : 'grid-cols-1'
+                )}
+              >
+                {showClusterMethod && (
+                  <MethodCard
+                    title="Cluster"
+                    detail="Multiple transactions"
+                    recommended
+                    selected={clusterSelected}
+                    disabled={clusterUnavailable}
+                    unavailableReason={clusterMinimumError}
+                    estimate={clusterEstimate.value}
+                    loading={canEstimateMethods && clusterEstimate.loading}
+                    fee={formatBalanceTransferFee(clusterEstimateWithFee, selected?.asset ?? null)}
+                    onClick={() => {
+                      userPickedMethod.current = true
+                      setMethod('cluster')
+                    }}
+                  />
+                )}
+                {showDirectMethod && (
+                  <MethodCard
+                    title="Directly"
+                    detail="One transaction"
+                    recommended={false}
+                    selected={!clusterSelected}
+                    disabled={!methodAvailable || directUnavailable}
+                    estimate={directEstimate.value}
+                    loading={canEstimateMethods && methodAvailable && directEstimate.loading}
+                    fee={formatBalanceTransferFee(directEstimate.value, selected?.asset ?? null)}
+                    onClick={() => {
+                      userPickedMethod.current = true
+                      setMethod('directly')
+                    }}
+                  />
+                )}
+              </div>
+            )}
             {clusterSelected &&
               selected?.chain.chain.family === 'evm' &&
               clusterNetworkFee &&

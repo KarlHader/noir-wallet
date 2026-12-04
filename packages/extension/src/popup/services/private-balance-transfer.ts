@@ -330,27 +330,19 @@ export function resolvePrivateBalanceTransferSource(input: {
   readonly privateBalanceRaw: string
   readonly mainAddress: string
   readonly privateAddress: string
-}): Readonly<{
-  availableRaw: string
-  sender: string
-  recipient: string
-  executionMode: 'main' | 'private'
-  sourceLabel: 'Public' | 'Incognito'
-}> {
+}) {
   return input.direction === 'main-to-private'
     ? {
         availableRaw: input.mainBalanceRaw,
         sender: input.mainAddress,
         recipient: input.privateAddress,
-        executionMode: 'main' as const,
-        sourceLabel: 'Public' as const
+        executionMode: 'main' as const
       }
     : {
         availableRaw: input.privateBalanceRaw,
         sender: input.privateAddress,
         recipient: input.mainAddress,
-        executionMode: 'private' as const,
-        sourceLabel: 'Incognito' as const
+        executionMode: 'private' as const
       }
 }
 
