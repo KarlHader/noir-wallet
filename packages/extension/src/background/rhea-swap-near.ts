@@ -45,9 +45,9 @@ import {
   createConfiguredNearRpcClient,
   formatNearBalanceShortage,
   NearRpcError,
-  type NearBroadcastRpc,
   type NearReadRpc
 } from '@/infrastructure/chains/near'
+import type { NearCommitBroadcastRpc } from '@/infrastructure/chains/near/near-rpc-types'
 import type { NearMultichainSigningClient } from '@/infrastructure/keyring/multichain/near-signing-client'
 import { NearMultichainSigningClient as NearSigner } from '@/infrastructure/keyring/multichain/near-signing-client'
 import {
@@ -115,6 +115,47 @@ class NearSwapCommitError extends Error {
 function isRetryableNearBroadcastError(error: unknown): boolean {
   if (error instanceof NearRpcError) return RETRYABLE_NEAR_BROADCAST_CODES.has(error.code)
   return !(error instanceof NearSwapCommitError)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function boundedNearFailure(value: unknown): string {
+  let text = 'unreadable'
+  try {
+    text = typeof value === 'string' ? value : JSON.stringify(value)
+  } catch {
+    text = 'unreadable'
+  }
+  const compact = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim()
+  return compact.length > 240 ? `${compact.slice(0, 240)}…` : compact
+}
+
+function assertNearCommitSucceeded(
+  result: Readonly<Record<string, unknown>>,
+  sourceHash: string
+): void {
+  const transaction = result.transaction
+  const hash = isRecord(transaction) && typeof transaction.hash === 'string' ? transaction.hash : ''
+  if (hash !== sourceHash) {
+    throw new NearSwapCommitError(
+      'RHEA Swap NEAR committed transaction hash does not match',
+      'invalid'
+    )
+  }
+  const status = result.status
+  if (!isRecord(status)) {
+    throw new NearSwapCommitError('RHEA Swap NEAR transaction did not execute', 'invalid')
+  }
+  if (typeof status.SuccessValue === 'string' && Object.keys(status).length === 1) return
+  if ('Failure' in status) {
+    throw new NearSwapCommitError(
+      `RHEA Swap NEAR transaction failed: ${boundedNearFailure(status.Failure)}`,
+      'reverted'
+    )
+  }
+  throw new NearSwapCommitError('RHEA Swap NEAR transaction did not execute', 'invalid')
 }
 
 type PendingNearCommand = Readonly<{
@@ -328,7 +369,7 @@ export interface RheaSwapNearCoordinatorOptions {
     | 'getFungibleTokenBalance'
     | 'isFungibleTokenAccountRegistered'
   > &
-    Pick<NearBroadcastRpc, 'broadcastSignedTransaction'>
+    Pick<NearCommitBroadcastRpc, 'broadcastSignedTransactionAndWait'>
   readonly pending: RheaSwapPendingStore<PendingNearExecution>
   readonly repository: Pick<TransactionRepository, 'create' | 'get' | 'applySegmentEvent'>
   readonly loadContext: () => Promise<ActiveNearTransferContext | null>
@@ -681,27 +722,31 @@ export class RheaSwapNearCoordinator {
       let accepted = false
       let failure: { readonly code: 'invalid' | 'reverted'; readonly message: string } | null = null
       try {
-        accepted =
-          (await this.options.rpc.broadcastSignedTransaction(signed.transaction)) ===
-          signed.sourceHash
+        const result = await this.options.rpc.broadcastSignedTransactionAndWait(signed.transaction)
+        assertNearCommitSucceeded(result, signed.sourceHash)
+        accepted = true
       } catch (error) {
-        const observed = await this.options.rpc
-          .getTransactionStatus(signed.sourceHash, sender)
-          .catch(() => null)
-        if (observed?.status === 'failed') {
-          failure = {
-            code: 'reverted',
-            message: 'RHEA Swap NEAR transaction failed on chain'
-          }
-        } else if (observed !== null && observed.status !== 'unknown') {
-          accepted = true
-        } else if (!isRetryableNearBroadcastError(error)) {
-          failure = {
-            code: 'invalid',
-            message:
-              error instanceof Error && error.message.length > 0
-                ? error.message
-                : 'RHEA Swap NEAR transaction was rejected'
+        if (error instanceof NearSwapCommitError) {
+          failure = { code: error.failureCode, message: error.message }
+        } else {
+          const observed = await this.options.rpc
+            .getTransactionStatus(signed.sourceHash, sender)
+            .catch(() => null)
+          if (observed?.status === 'final') {
+            accepted = true
+          } else if (observed?.status === 'failed') {
+            failure = {
+              code: 'reverted',
+              message: 'RHEA Swap NEAR transaction failed on chain'
+            }
+          } else if (!isRetryableNearBroadcastError(error)) {
+            failure = {
+              code: 'invalid',
+              message:
+                error instanceof Error && error.message.length > 0
+                  ? error.message
+                  : 'RHEA Swap NEAR transaction was rejected'
+            }
           }
         }
       }
