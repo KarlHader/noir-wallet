@@ -131,7 +131,8 @@ export class BalanceStore {
     customNetworks: PortfolioConfiguration[1],
     userAssets: PortfolioConfiguration[2],
     protocolAssets: PortfolioConfiguration[3],
-    settings: PortfolioConfiguration[4]
+    settings: PortfolioConfiguration[4],
+    nearPortfolioOptions?: PortfolioConfiguration[5]
   ): void {
     this.portfolioRecovery.reset()
     this.confidentialRecovery.reset()
@@ -142,6 +143,7 @@ export class BalanceStore {
       userAssets,
       protocolAssets,
       settings,
+      nearPortfolioOptions,
       async (model, refresh) => {
         try {
           return (

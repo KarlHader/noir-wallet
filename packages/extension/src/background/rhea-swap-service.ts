@@ -25,6 +25,7 @@ import {
   toRheaSwapExecutionView,
   toRheaSwapToken,
   toRheaSwapProtocolRequest,
+  usesPublicConfidentialTransferAdapter,
   type RheaSwapQuoteView,
   type RheaSwapReviewView,
   type RheaSwapOrderStatusView,
@@ -825,9 +826,19 @@ export class RheaSwapService {
     const record = await this.requireSession(quoteHandle)
     const submission = record.submission
     if (!submission) throw new Error('RHEA Swap has not been submitted')
-    const status = this.isOneClickOrder(record)
-      ? ((await this.readPublicConfidentialObservation(record, submission.orderId, signal)) ?? {})
-      : await this.readOrderObservation(submission, signal)
+    let status: SwapOrderStatusDataRaw
+    if (
+      usesPublicConfidentialTransferAdapter({
+        referral: record.request.extensions?.referral
+      })
+    ) {
+      if (!this.client.getPublicConfidentialTransferStatus || !submission.orderId) {
+        throw new Error('Confidential transfer order is unavailable')
+      }
+      status = await this.client.getPublicConfidentialTransferStatus(submission.orderId, signal)
+    } else {
+      status = await this.readOrderObservation(submission, signal)
+    }
     return Object.freeze({
       quoteHandle: record.quoteHandle,
       orderId: record.submission.orderId,

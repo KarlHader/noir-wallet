@@ -12,6 +12,7 @@ import {
   type AssetDefinitionInput
 } from '@/core/chains/registry'
 import { EvmPortfolioCoordinator } from '@/infrastructure/chains/evm'
+import { createNearSupplementalAssetRegistry } from '@/infrastructure/chains/near/near-supplemental-asset-registry'
 import { EvmMultichainSigningClient } from '@/infrastructure/keyring/multichain/evm-signing-client'
 import { parseEvmAccountBinding } from '@/infrastructure/chains/evm/evm-account'
 import {
@@ -24,7 +25,7 @@ import {
   DEFAULT_CHAIN_ENDPOINT_SETTINGS,
   getChainEndpointRuntimeKey
 } from '@/core/chains/chain-endpoint-settings'
-import { parseAccountId } from '@/core/accounts/domain'
+import { parseAccountId, type ChainAccount } from '@/core/accounts/domain'
 import { parseKeyDomainId } from '@/core/keyring/domain'
 import {
   IndexedDbPortfolioCacheRepository,
@@ -55,6 +56,10 @@ export function createBackgroundPortfolioCoordinator(
   userEvmAssets: readonly AssetDefinitionInput[] = [],
   protocolAssets: readonly AssetDefinitionInput[] = [],
   endpointSettings?: ChainEndpointSettings,
+  nearPortfolioOptions: Readonly<{
+    detectedAssets?: readonly AssetDefinitionInput[]
+    resolvePrivateExecutionAddress?: (chainAccount: ChainAccount) => Promise<string | null>
+  }> = {},
   enrich: (
     model: PortfolioReadModel,
     refresh: false | 'if-stale' | true
@@ -66,16 +71,20 @@ export function createBackgroundPortfolioCoordinator(
   const chains = createBuildAddressGatedChainRegistry(
     createInitialProductChainRegistry(DEFAULT_NETWORK, customEvmNetworks)
   )
-  const assets = createAssetRegistry(
-    chains,
-    filterAssetDefinitionsForChains(
-      [
-        ...getBundledInitialProductAssetDefinitions(DEFAULT_NETWORK, customEvmNetworks),
-        ...userEvmAssets,
-        ...protocolAssets
-      ],
-      chains
-    )
+  const assets = createNearSupplementalAssetRegistry(
+    createAssetRegistry(
+      chains,
+      filterAssetDefinitionsForChains(
+        [
+          ...getBundledInitialProductAssetDefinitions(DEFAULT_NETWORK, customEvmNetworks),
+          ...userEvmAssets,
+          ...protocolAssets,
+          ...(nearPortfolioOptions.detectedAssets ?? [])
+        ],
+        chains
+      )
+    ),
+    chains
   )
   const peaSigner = new EvmMultichainSigningClient({ credentials: credentialSession })
   const isNetworkEnabled = (
@@ -134,7 +143,11 @@ export function createBackgroundPortfolioCoordinator(
         isNetworkEnabled
       })
     : undefined
-  const nearSource = createNearBalanceSource(DEFAULT_NETWORK, endpointSettings)
+  const nearSource = createNearBalanceSource(
+    DEFAULT_NETWORK,
+    endpointSettings,
+    nearPortfolioOptions
+  )
   const nearPortfolio = chains.get(parseChainId(nearSource.chainId).id)
     ? new SingleChainPortfolioCoordinator({
         canCommit: () => runtimeActive,

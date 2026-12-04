@@ -150,12 +150,13 @@ export function TokenIcon({
         </span>
       </div>
       {iconUrl && (
+        // Same plate as the letter placeholder, so transparent artwork does not reveal it.
         <img
           key={iconIdentity}
           src={iconUrl}
           crossOrigin="anonymous"
           alt={symbol}
-          className="absolute inset-0 h-full w-full rounded-full object-cover"
+          className="absolute inset-0 h-full w-full rounded-full bg-[#34343f] object-cover"
           onLoad={() => {
             clearTokenIconUrlFailure(iconUrl)
           }}

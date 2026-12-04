@@ -253,7 +253,7 @@ test('settled Shield and Cluster events use observed output instead of quoted ou
 
 test('Zcash collector context follows the on-chain funding and recipient domains', () => {
   const transparent = `t1${'A'.repeat(33)}`
-  const shielded = `zs${'A'.repeat(76)}`
+  const shielded = 'zs1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle75c8v35z'
   assert.deepEqual(zcashOperationCollector('shield', undefined, '1.25'), {
     inputAmount: '1.25',
     sourceDomain: 'public',

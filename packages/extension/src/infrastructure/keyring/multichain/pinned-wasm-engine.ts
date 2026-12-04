@@ -2,8 +2,8 @@ import init, { WalletEngine } from '../../generated/wasm/multichain/wallet_wasm.
 import manifest from '../../generated/wasm/multichain/wasm-integrity.json'
 import { fetchArrayBufferWithTimeout } from '@/lib/fetch-utils'
 
-export const PINNED_MULTICHAIN_ABI_VERSION = 'wallet-engine-cbd8ffb-v5'
-export const PINNED_MULTICHAIN_SOURCE_COMMIT = 'cbd8ffbb192d67a3bd19eb5a4dcc38669f5e4f7a'
+export const PINNED_MULTICHAIN_ABI_VERSION = 'wallet-engine-197c7c2-v1'
+export const PINNED_MULTICHAIN_SOURCE_COMMIT = '197c7c25c81bec4fdee3c62d362f285648b9a075'
 export const PINNED_MULTICHAIN_CAPABILITIES = Object.freeze(
   [
     'account.bitcoin.batch-derive',

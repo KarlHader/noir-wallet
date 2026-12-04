@@ -27,6 +27,7 @@ import {
 } from '@/core/services/rhea-swap'
 import type { RheaSwapTransactionBinding } from '@/core/transactions/domain'
 import { classifyError, isRpcEndpointError } from '@/lib/errors'
+import { withNearNativeCatalogToken } from '@/core/services/rhea-swap/rhea-swap-near-wrap'
 import { EvmWalletClientError } from './evm-wallet-client'
 import {
   getSwapQuoteFailureMessage,
@@ -61,9 +62,6 @@ export class RheaSwapClientError extends Error {
 }
 
 export function getRheaSwapErrorMessage(error: unknown): string {
-  if (error instanceof EvmWalletClientError && error.code === 'network-unavailable') {
-    return 'Could not reach the source network. Please try again shortly.'
-  }
   if (isSwapQuotePriceMoved(error))
     return getSwapQuoteFailureMessage(error) ?? classifyError(error).userMessage
   if (!(error instanceof RheaSwapClientError)) return classifyError(error).userMessage
@@ -104,6 +102,7 @@ interface RuntimeMessenger {
 
 const MAXIMUM_TOKEN_CATALOG_ENTRIES = RHEA_SWAP_CHAIN_CATALOG.length * 2
 const MAXIMUM_CONCURRENT_TOKEN_CATALOG_REQUESTS = 4
+const RHEA_SWAP_TOKEN_CATALOG_TTL_MS = 60 * 60 * 1_000
 
 function tokenCatalogKey(input: {
   readonly direction: 'from' | 'cross-chain-to'
@@ -113,6 +112,30 @@ function tokenCatalogKey(input: {
     input.direction,
     [...input.tokenListChainIds].sort((left, right) => left - right)
   ])
+}
+
+function presentFromCatalog(
+  direction: 'from' | 'cross-chain-to',
+  result: RheaSwapCatalogResult
+): RheaSwapCatalogResult {
+  if (direction !== 'from') return result
+  const tokens = withNearNativeCatalogToken(result.tokens)
+  if (tokens === result.tokens) return result
+  return Object.freeze({
+    tokens: Object.freeze(tokens),
+    failedChainIds: result.failedChainIds
+  })
+}
+
+function parseNearDirectNativeHold(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('RHEA Swap NEAR native hold is invalid')
+  }
+  const holdRaw = Reflect.get(value, 'holdRaw')
+  if (typeof holdRaw !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(holdRaw)) {
+    throw new Error('RHEA Swap NEAR native hold is invalid')
+  }
+  return holdRaw
 }
 
 function unwrap<T>(value: unknown, parse: (input: unknown) => T): T {
@@ -132,7 +155,10 @@ function unwrap<T>(value: unknown, parse: (input: unknown) => T): T {
 }
 
 export function createRheaSwapClient(send: RuntimeMessenger) {
-  const tokenCatalog = new Map<string, RheaSwapCatalogResult>()
+  const tokenCatalog = new Map<
+    string,
+    Readonly<{ value: RheaSwapCatalogResult; expiresAt: number }>
+  >()
   const tokenCatalogRequests = new Map<string, Promise<RheaSwapCatalogResult>>()
   const readCachedTokens = (input: {
     readonly direction: 'from' | 'cross-chain-to'
@@ -150,7 +176,13 @@ export function createRheaSwapClient(send: RuntimeMessenger) {
         failedChainIds: Object.freeze([])
       })
     }
-    return tokenCatalog.get(tokenCatalogKey(input)) ?? null
+    const key = tokenCatalogKey(input)
+    const cached = tokenCatalog.get(key)
+    if (!cached || cached.expiresAt <= Date.now()) {
+      tokenCatalog.delete(key)
+      return null
+    }
+    return presentFromCatalog(input.direction, cached.value)
   }
   const listTokens = async (
     input: {
@@ -171,14 +203,17 @@ export function createRheaSwapClient(send: RuntimeMessenger) {
     )
     if (request.tokens.length > 0 && request.failedChainIds.length === 0) {
       tokenCatalog.delete(key)
-      tokenCatalog.set(key, request)
+      tokenCatalog.set(
+        key,
+        Object.freeze({ value: request, expiresAt: Date.now() + RHEA_SWAP_TOKEN_CATALOG_TTL_MS })
+      )
       while (tokenCatalog.size > MAXIMUM_TOKEN_CATALOG_ENTRIES) {
         const oldest = tokenCatalog.keys().next().value
         if (oldest === undefined) break
         tokenCatalog.delete(oldest)
       }
     }
-    return request
+    return presentFromCatalog(input.direction, request)
   }
 
   const getTokens = (
@@ -221,7 +256,7 @@ export function createRheaSwapClient(send: RuntimeMessenger) {
     const key = tokenCatalogKey(input)
     const existing = tokenCatalogRequests.get(key)
     if (existing) return existing
-    const cached = options.refresh ? null : tokenCatalog.get(key)
+    const cached = options.refresh ? null : readCachedTokens(input)
     if (cached) return Promise.resolve(cached)
     const request = listTokens(input, options.refresh).finally(() =>
       tokenCatalogRequests.delete(key)
@@ -352,6 +387,11 @@ export function createRheaSwapClient(send: RuntimeMessenger) {
       unwrap(
         await send({ type: 'PREPARE_RHEA_SWAP_NEAR', quoteHandle, binding }),
         parseRheaSwapNearTransactionBatchReview
+      ),
+    readNearDirectNativeHold: async (quoteHandle: string, sender: string): Promise<string> =>
+      unwrap(
+        await send({ type: 'READ_RHEA_SWAP_NEAR_NATIVE_HOLD', quoteHandle, sender }),
+        parseNearDirectNativeHold
       ),
     confirmNearTransactionBatch: async (
       quoteHandle: string,

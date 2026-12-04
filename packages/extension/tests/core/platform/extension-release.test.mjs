@@ -302,6 +302,7 @@ describe('Extension release artifacts', () => {
       /exactly one changelog section/
     )
     writeFileSync(path.join(source, 'CHANGELOG.md'), '## [2.0.0]\n\n- Current fix\n')
+    env.COMMIT_HISTORY = JSON.stringify([{ sha: PR_HEAD_SHA, subject: 'feat(web): update site' }])
     const metadata = await packageReleaseArtifact(source, output, env)
     assert.equal(metadata.artifactLabel, 'v2.0.0-rc.12345.2.aaaaaaa')
     assert.equal(metadata.buildChannel, 'production')
@@ -309,10 +310,20 @@ describe('Extension release artifacts', () => {
       metadata.assets.map(asset => asset.name),
       ['noir-wallet-v2.0.0.zip']
     )
-    assert.match(readFileSync(path.join(output, 'release-body.md'), 'utf8'), /Current fix/)
     const acceptedBody = readFileSync(path.join(output, 'release-body.md'), 'utf8')
     const checksums = readFileSync(path.join(output, 'SHA256SUMS'), 'utf8')
     const notes = prereleaseNotes(output)
+    assert.match(notes, /Commit log \(1 commits\)/)
+    assert.match(notes, /update site/)
+    const production = spawnSync(process.execPath, [SCRIPT, 'production-notes', output], {
+      encoding: 'utf8'
+    })
+    assert.equal(production.status, 0, production.stderr)
+    assert.match(production.stdout, /- Current fix/)
+    assert.doesNotMatch(production.stdout, /Commit log|update site/)
+    for (const name of [...metadata.assets.map(asset => asset.name), 'SHA256SUMS']) {
+      assert.ok(production.stdout.includes(`/releases/download/v2.0.0/${name}`))
+    }
     const download = `https://github.com/${metadata.repository}/releases/download/${metadata.artifactLabel}`
     for (const name of [...metadata.assets.map(asset => asset.name), 'SHA256SUMS']) {
       assert.ok(notes.includes(`${download}/${name}`))

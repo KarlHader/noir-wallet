@@ -253,8 +253,6 @@ export interface ShieldDappOperationDetails {
   readonly source?: ShieldDappOperationAsset
   readonly destination?: ShieldDappOperationAsset
   readonly references?: ShieldDappOperationReferences
-  readonly depositAddress?: string
-  readonly depositMemo?: string
 }
 
 export interface ShieldDappOperationReport {
@@ -266,6 +264,8 @@ export interface ShieldDappOperationReport {
   readonly source?: ShieldDappOperationAsset
   readonly destination?: ShieldDappOperationAsset
   readonly references?: ShieldDappOperationReferences
+  readonly depositAddress?: string
+  readonly depositMemo?: string
 }
 
 const SHIELD_REFUND_IN_PROGRESS = 'PENDING_REFUND'
@@ -508,9 +508,7 @@ export function shieldDappOperationReport(
     ...(projection.providerStatus ? { providerStatus: projection.providerStatus } : {}),
     ...(details?.source ? { source: details.source } : {}),
     ...(details?.destination ? { destination: details.destination } : {}),
-    ...(details?.references ? { references: details.references } : {}),
-    ...(details?.depositAddress ? { depositAddress: details.depositAddress } : {}),
-    ...(details?.depositMemo ? { depositMemo: details.depositMemo } : {})
+    ...(details?.references ? { references: details.references } : {})
   })
 }
 

@@ -205,3 +205,82 @@ test('shows an all-EVM recipient on each EVM chain and prefers a scoped contact 
   expect(buildSavedRecipientList([shared], 'eip155:11155111', 'testnet')).toEqual([])
   expect(buildSavedRecipientList([shared, ethereum], BITCOIN, 'mainnet')).toEqual([])
 })
+
+const NEAR = 'near:mainnet'
+const nearMain = 'alice.near'
+const nearImplicit = '11'.repeat(32)
+const nearPea = 'cd'.repeat(32)
+const otherNearPea = 'ab'.repeat(32)
+
+function nearAccount(walletId, accountId, active, mainAddress, pea) {
+  return {
+    walletId,
+    walletDisplayName: `Wallet ${walletId}`,
+    walletSource: { kind: 'software' },
+    accountId,
+    accountDisplayName: `Account ${accountId}`,
+    accountIndex: Number(accountId),
+    active,
+    networks: [
+      {
+        chain: { id: NEAR, family: 'near' },
+        addresses: [
+          {
+            value: mainAddress,
+            scheme: 'near',
+            privacy: 'transparent',
+            preferredForReceive: true
+          }
+        ],
+        ...(pea ? { privateExecutionAddress: pea } : {})
+      }
+    ]
+  }
+}
+
+test('keeps the current NEAR account and lists its public and incognito addresses', () => {
+  const scope = {
+    generationId: 'generation-1',
+    accounts: [
+      nearAccount('1', '0', true, nearMain, nearPea),
+      nearAccount('1', '1', false, nearImplicit, otherNearPea),
+      nearAccount('2', '0', false, 'bob.near')
+    ]
+  }
+  const groups = buildMyAccountRecipientGroups(scope, NEAR)
+
+  expect(groups.map(group => group.key)).toEqual(['1:0', '1:1', '2:0'])
+  expect(groups[0].addresses).toMatchObject([
+    { value: nearMain, scheme: 'near', executionMode: 'main' },
+    { value: nearPea, scheme: 'near', executionMode: 'private' }
+  ])
+  expect(groups[1].addresses.map(item => item.executionMode)).toEqual(['main', 'private'])
+  expect(groups[2].addresses).toMatchObject([{ value: 'bob.near', executionMode: 'main' }])
+  expect(
+    buildMyAccountRecipientGroups(scope, NEAR, [nearPea.toUpperCase()])[0].addresses.map(
+      item => item.value
+    )
+  ).toEqual([nearMain, nearPea])
+})
+
+test('marks the NEAR sending address and incognito recipients unavailable for a public send', () => {
+  const scope = {
+    generationId: 'generation-1',
+    accounts: [nearAccount('1', '0', true, nearMain, nearPea)]
+  }
+  const [current] = buildMyAccountRecipientGroups(scope, NEAR)
+  const [publicAddress, incognitoAddress] = current.addresses
+
+  expect(getMyAccountRecipientUnavailableReason(publicAddress, nearMain)).toBe(
+    'This is the sending address.'
+  )
+  expect(getMyAccountRecipientUnavailableReason(incognitoAddress, nearMain, true, 'main')).toBe(
+    'Incognito addresses cannot be selected for Send.'
+  )
+  expect(getMyAccountRecipientUnavailableReason(publicAddress, nearPea, false, 'private')).toBe(
+    'Only Incognito accounts can be selected for this Send.'
+  )
+  expect(getMyAccountRecipientUnavailableReason(incognitoAddress, nearMain, false, 'private')).toBe(
+    null
+  )
+})

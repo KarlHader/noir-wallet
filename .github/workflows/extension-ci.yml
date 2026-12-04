@@ -16,6 +16,8 @@ on:
       - 'scripts/extension-preview-comment.mjs'
       - 'scripts/wasm-package.mjs'
       - 'scripts/lib/wasm-package-integrity.mjs'
+      - 'scripts/sync-wasm-pkg.js'
+      - 'scripts/zcash-wasm-source.lock.json'
       - 'scripts/run-core-tests.mjs'
       - 'scripts/register-test-loader.mjs'
       - 'scripts/typescript-test-loader.mjs'

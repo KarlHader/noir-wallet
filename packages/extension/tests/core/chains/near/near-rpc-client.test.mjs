@@ -293,10 +293,37 @@ test.describe('NEAR JSON-RPC client', () => {
               send_sir: 108059500000
             },
             action_creation_config: {
+              create_account_cost: {
+                execution: 385000000000,
+                send_not_sir: 99606000000,
+                send_sir: 99606000001
+              },
               transfer_cost: {
                 execution: 115123062500,
                 send_not_sir: 115123062500,
                 send_sir: 115123062500
+              },
+              add_key_cost: {
+                full_access_cost: {
+                  execution: 101765125000,
+                  send_not_sir: 101765125001,
+                  send_sir: 101765125002
+                },
+                function_call_cost: {
+                  execution: 102217625000,
+                  send_not_sir: 102217625000,
+                  send_sir: 102217625000
+                }
+              },
+              function_call_cost: {
+                execution: 780000000000,
+                send_not_sir: 200000000000,
+                send_sir: 200000000000
+              },
+              function_call_cost_per_byte: {
+                execution: 2235934,
+                send_not_sir: 47683715,
+                send_sir: 2235934
               }
             }
           }
@@ -317,6 +344,26 @@ test.describe('NEAR JSON-RPC client', () => {
         executionGas: '115123062500',
         sendNotSirGas: '115123062500',
         sendSirGas: '115123062500'
+      },
+      createAccount: {
+        executionGas: '385000000000',
+        sendNotSirGas: '99606000000',
+        sendSirGas: '99606000001'
+      },
+      addFullAccessKey: {
+        executionGas: '101765125000',
+        sendNotSirGas: '101765125001',
+        sendSirGas: '101765125002'
+      },
+      functionCall: {
+        executionGas: '780000000000',
+        sendNotSirGas: '200000000000',
+        sendSirGas: '200000000000'
+      },
+      functionCallPerByte: {
+        executionGas: '2235934',
+        sendNotSirGas: '47683715',
+        sendSirGas: '2235934'
       }
     })
     expect(state.calls[0].body).toEqual({
@@ -348,6 +395,44 @@ test.describe('NEAR JSON-RPC client', () => {
     await expect(mismatch.client.getNativeTransferCostConfig()).rejects.toMatchObject({
       code: 'chain-mismatch'
     })
+
+    const fee = () => ({ execution: 1, send_not_sir: 1, send_sir: 1 })
+    const implicitGasConfig = () => ({
+      chain_id: 'testnet',
+      runtime_config: {
+        min_gas_purchase_price: '1',
+        storage_amount_per_byte: '1',
+        transaction_costs: {
+          action_receipt_creation_config: fee(),
+          action_creation_config: {
+            create_account_cost: fee(),
+            transfer_cost: fee(),
+            function_call_cost: fee(),
+            function_call_cost_per_byte: fee(),
+            add_key_cost: { full_access_cost: fee(), function_call_cost: fee() }
+          }
+        }
+      }
+    })
+    const actionCreation = config => config.runtime_config.transaction_costs.action_creation_config
+    for (const mutate of [
+      config => {
+        delete actionCreation(config).create_account_cost
+      },
+      config => {
+        delete actionCreation(config).add_key_cost.full_access_cost
+      },
+      config => {
+        actionCreation(config).add_key_cost.full_access_cost = { execution: 1, send_not_sir: 1 }
+      }
+    ]) {
+      const config = implicitGasConfig()
+      mutate(config)
+      const invalid = harness(body => jsonResult(body, config))
+      await expect(invalid.client.getNativeTransferCostConfig()).rejects.toMatchObject({
+        code: 'invalid-response'
+      })
+    }
   })
 
   test('broadcasts only a bounded canonical signed transaction', async () => {
@@ -441,6 +526,37 @@ test.describe('NEAR JSON-RPC client', () => {
     )
     await expect(unknown.client.getTransactionStatus(blockHash, 'alice.testnet')).resolves.toEqual({
       status: 'unknown'
+    })
+
+    const rejected = harness(
+      () =>
+        new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            error: {
+              name: 'HANDLER_ERROR',
+              cause: { name: 'INVALID_TRANSACTION' },
+              code: -32000,
+              message: 'Server error',
+              data: {
+                TxExecutionError: {
+                  InvalidTxError: {
+                    NotEnoughBalance: {
+                      signer_id: 'alice.testnet',
+                      balance: '110041690122572998999988',
+                      cost: '1129706865694300000000001'
+                    }
+                  }
+                }
+              }
+            }
+          })
+        )
+    )
+    await expect(rejected.client.broadcastSignedTransactionAndWait('AQ==')).rejects.toMatchObject({
+      code: 'rpc-error',
+      message: 'Not enough NEAR. Available 0.110042 NEAR. Required 1.129707 NEAR.'
     })
 
     const malformed = harness(body =>

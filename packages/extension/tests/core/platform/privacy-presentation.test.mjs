@@ -1061,6 +1061,26 @@ test('home asset domains count each EVM and Zcash balance once', () => {
     privateUsdPartial: false
   })
   expect(getAssetDomainRaw({ ...evmAsset, balance: { totalRaw: '100' } }, 'public')).toBeNull()
+  const nearAsset = {
+    asset: { id: 'near:mainnet/slip44:397', chainId: 'near:mainnet' },
+    metadata: { decimals: 24, symbol: 'NEAR' },
+    balance: { totalRaw: '9', mainRaw: '4', privateRaw: '5', pendingRaw: '0' }
+  }
+  expect(getAssetDomainRaw(nearAsset, 'all')).toBe('9')
+  expect(getAssetDomainRaw(nearAsset, 'public')).toBe('9')
+  expect(getAssetDomainRaw(nearAsset, 'shield')).toBe('0')
+  expect(getAssetDomainRaw(nearAsset, 'private')).toBe('0')
+  expect(
+    getAssetDetailCategories(nearAsset, { assets: [nearAsset], chains: [] }, true).domains
+  ).toEqual(['all', 'public'])
+  expect(
+    getAssetDetailCategories(nearAsset, { assets: [nearAsset], chains: [] }, true).raw
+  ).toEqual({
+    all: '9',
+    public: '9',
+    shield: null,
+    private: null
+  })
   expect(getHomeAssetBreakdown({ ...input, livePortfolioTotal: false })).toBeNull()
 })
 

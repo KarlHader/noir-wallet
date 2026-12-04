@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Icon } from '@iconify/react'
 import { formatSortAddress } from '@/lib/format'
 import { resolveEvmAddressRole } from '@/core/accounts/evm-address-role'
+import { resolveNearDirectoryAddressRole } from '@/core/accounts/near-address-role'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import {
   accountNetworksClient,
@@ -192,6 +193,7 @@ export function RecipientSelector({
     return accounts.length > 0 ? [{ ...wallet, accounts }] : []
   })
   const isEvm = chainId.startsWith('eip155:')
+  const showsExecutionAccounts = isEvm || chainId.startsWith('near:')
   const visibleRecipients = savedRecipients.filter(contact =>
     `${contact.name} ${contact.address}`.toLowerCase().includes(normalizedQuery)
   )
@@ -263,7 +265,7 @@ export function RecipientSelector({
                                 address,
                                 sendingAddress,
                                 disablePrivateExecutionAddresses,
-                                isEvm ? recipientExecutionMode : undefined
+                                showsExecutionAccounts ? recipientExecutionMode : undefined
                               )
                               const addressButton = (
                                 <button
@@ -286,7 +288,7 @@ export function RecipientSelector({
                                       {schemeLabel}
                                     </span>
                                   )}
-                                  {isEvm && address.executionMode && (
+                                  {showsExecutionAccounts && address.executionMode && (
                                     <span className="flex shrink-0 items-center gap-1.5 text-sm">
                                       {address.executionMode === 'private' ? (
                                         <ExecutionAccountBadge mode="private" iconOnly />
@@ -302,12 +304,12 @@ export function RecipientSelector({
                                     </span>
                                   )}
                                   <p
-                                    className={`min-w-0 flex-1 truncate font-mono text-xs text-foreground ${isEvm ? 'text-right' : ''}`}
+                                    className={`min-w-0 flex-1 truncate font-mono text-xs text-foreground ${showsExecutionAccounts ? 'text-right' : ''}`}
                                     title={address.value}
                                   >
                                     {formatSortAddress(address.value)}
                                   </p>
-                                  {!isEvm && (
+                                  {!showsExecutionAccounts && (
                                     <Icon
                                       icon="lucide:arrow-right"
                                       width={14}
@@ -380,20 +382,22 @@ export function RecipientSelector({
             {visibleRecipients.map(contact => {
               const recipientRole = isEvm
                 ? resolveEvmAddressRole(contact.address, chainId, catalog?.accounts)
-                : 'unknown'
+                : chainId.startsWith('near:')
+                  ? resolveNearDirectoryAddressRole(contact.address, chainId, catalog?.accounts)
+                  : 'unknown'
               const unavailableReason = getMyAccountRecipientUnavailableReason(
                 {
                   value: contact.address,
                   executionMode:
                     recipientRole === 'public'
                       ? 'main'
-                      : recipientRole === 'confidential'
+                      : recipientRole === 'confidential' || recipientRole === 'incognito'
                         ? 'private'
                         : undefined
                 },
                 sendingAddress,
                 disablePrivateExecutionAddresses,
-                isEvm ? recipientExecutionMode : undefined
+                showsExecutionAccounts ? recipientExecutionMode : undefined
               )
               const addressButton = (
                 <button

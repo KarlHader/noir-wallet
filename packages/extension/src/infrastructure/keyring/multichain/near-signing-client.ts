@@ -12,6 +12,7 @@ import {
 } from '@/core/keyring/ports'
 import { parseNearAccountId, parseNearBase58, parseNearPublicKey } from '@/core/chains/near'
 import { parseChainId } from '@/core/chains/registry'
+import type { LedgerConfidentialSigningPurpose } from '@/core/keyring/protocol/ledger-signing'
 import { ed25519 } from '@noble/curves/ed25519'
 import * as utils from 'near-api-js/lib/utils/index.js'
 import { base64ToBytes } from '@/lib/bytes'
@@ -31,6 +32,7 @@ import {
 import type { NearSigningPreparePayload } from './signing-adapter-near'
 import {
   assertExactKeys,
+  parseRawNearPeaAccount,
   readBoolean,
   readLiteral,
   readRecord,
@@ -53,6 +55,18 @@ export type NearMessageSigningPreparePayload = Extract<
   NearSigningPreparePayload,
   { readonly kind: 'near-nep413-message' }
 >
+
+export interface NearPeaAccount {
+  readonly address: string
+  readonly publicKey: string
+  readonly curve: 'ed25519'
+  readonly derivationScheme: 'pea_v2'
+  readonly parent: Readonly<{ readonly accountIndex: number }>
+}
+
+function nearSigningOperation(kind: NearSigningPreparePayload['kind']): 'transaction' | 'message' {
+  return kind === 'near-transaction' || kind === 'pea-near-transaction' ? 'transaction' : 'message'
+}
 
 export interface NearSigningCredentialBindingProvider {
   readonly getCredentialBinding: (
@@ -113,7 +127,7 @@ function parsePreparedNearSigning(
   if (record.chainId !== payload.chainId) {
     throw new Error('Prepared NEAR signing chain does not match the request')
   }
-  const operation = payload.kind === 'near-transaction' ? 'transaction' : 'message'
+  const operation = nearSigningOperation(payload.kind)
   readLiteral(record.operation, [operation], 'NEAR signing operation')
   const fingerprint = readRecord(record.payloadFingerprint, 'NEAR signing payload fingerprint')
   assertExactKeys(fingerprint, ['algorithm', 'digestHex'], [], 'NEAR signing fingerprint')
@@ -218,12 +232,41 @@ export class NearMultichainSigningClient {
     )
   }
 
+  async deriveNearPea(
+    keyDomainId: KeyDomainId,
+    accountIndex: number,
+    signal?: AbortSignal
+  ): Promise<NearPeaAccount> {
+    const binding = await this.options.credentials.getCredentialBinding(keyDomainId)
+    return this.commandClient.execute(
+      {
+        operation: 'account.derive-public',
+        binding,
+        payload: { family: 'near-pea', accountIndex },
+        signal
+      },
+      value => {
+        const account = parseRawNearPeaAccount(value, accountIndex)
+        return Object.freeze({
+          address: account.address,
+          publicKey: account.publicKey,
+          curve: account.curve,
+          derivationScheme: account.derivationScheme,
+          parent: account.parent
+        })
+      }
+    )
+  }
+
   async prepare(
     keyDomainId: KeyDomainId,
     payload: NearSigningPreparePayload,
     signal?: AbortSignal
   ): Promise<PreparedSigningCommand> {
-    if (this.options.ledger) {
+    if (
+      this.options.ledger &&
+      (payload.kind === 'near-transaction' || payload.kind === 'near-nep413-message')
+    ) {
       const account = await this.options.ledger.resolveAccount(
         keyDomainId,
         payload.chainId,
@@ -288,7 +331,8 @@ export class NearMultichainSigningClient {
     signal?: AbortSignal,
     origin?: string,
     execution?: SigningExecution,
-    resume?: LedgerSigningResume<NearSigningPreparePayload>
+    resume?: LedgerSigningResume<NearSigningPreparePayload>,
+    purpose?: LedgerConfidentialSigningPurpose
   ): Promise<SigningResult> {
     if (this.confirming.has(commandId))
       throw new Error('NEAR signing command is already confirming')
@@ -301,6 +345,9 @@ export class NearMultichainSigningClient {
         this.options.ledger
       ) {
         const { payload, prepared } = resume
+        if (payload.kind === 'pea-near-transaction' || payload.kind === 'pea-near-message') {
+          throw new Error('NEAR private execution cannot use a hardware signer')
+        }
         const account = await this.options.ledger.resolveAccount(
           keyDomainId,
           payload.chainId,
@@ -362,6 +409,7 @@ export class NearMultichainSigningClient {
             throw new Error('Ledger NEAR account changed')
         }
         await validate()
+        const confidentialPurpose = confidentialNearPurpose(purpose)
         const response = await this.options.ledger.requestSignature(pending.request, {
           scope: {
             keyDomainId,
@@ -373,7 +421,10 @@ export class NearMultichainSigningClient {
           summary: pending.prepared.summary,
           validate,
           ...(origin === undefined ? {} : { origin }),
-          ...(signal === undefined ? {} : { signal })
+          ...(signal === undefined ? {} : { signal }),
+          ...(confidentialPurpose !== undefined && pending.request.kind === 'near-nep413-message'
+            ? { purpose: confidentialPurpose }
+            : {})
         })
         await validate()
         if (
@@ -453,4 +504,12 @@ export class NearMultichainSigningClient {
   destroy(): Promise<void> {
     return this.commandClient.destroy()
   }
+}
+
+function confidentialNearPurpose(
+  purpose: LedgerConfidentialSigningPurpose | undefined
+): LedgerConfidentialSigningPurpose | undefined {
+  return purpose === 'confidential-session' || purpose === 'confidential-order-status'
+    ? purpose
+    : undefined
 }

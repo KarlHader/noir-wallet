@@ -8,7 +8,7 @@ import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import type { Network } from '@/types/wallet'
 import type { AccountNetworksView } from './account-networks-client'
 import { getAssetDomainRaw, type ShieldProvider } from './asset-domains'
-import { getShieldTransferChainIds } from './shield-transfer'
+import { canAuthorizeNearConfidentialShield } from './shield-login'
 import { listDepositTokenChoices } from './shield-deposit-options'
 import { listExternalShieldReceiveAssets } from './shield-deposit-route'
 import { parseTokenBalanceDecimal } from './token-balance-format'
@@ -38,7 +38,7 @@ export interface ShieldReceiveToken {
 }
 
 export function canReceiveNearShield(network: Network, account: AccountNetworksView): boolean {
-  return getShieldTransferChainIds(account, network === 'mainnet').length > 0
+  return canAuthorizeNearConfidentialShield(account, network === 'mainnet')
 }
 
 export function listShieldReceiveTokens(

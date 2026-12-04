@@ -253,11 +253,15 @@ export function parseLedgerPendingSigning(value: unknown, now = Date.now()): Led
   const chainId = parseChainId(bounded(scope.chainId, 'Ledger chain ID', 64)).id
   const parsedRequest = request(item.request, chainId)
   const purpose = item.purpose
+  const confidentialPurpose =
+    purpose === 'confidential-session' || purpose === 'confidential-order-status'
+      ? purpose
+      : undefined
+  const confidentialMessage =
+    parsedRequest.kind === 'personal-sign' || parsedRequest.kind === 'near-nep413-message'
   if (
     purpose !== undefined &&
-    ((purpose !== 'confidential-session' && purpose !== 'confidential-order-status') ||
-      parsedRequest.kind !== 'personal-sign' ||
-      item.origin !== undefined)
+    (confidentialPurpose === undefined || !confidentialMessage || item.origin !== undefined)
   )
     throw new Error('Invalid Ledger Confidential signing purpose')
   const fingerprint = readRecord(item.payloadFingerprint, 'Ledger payload fingerprint')
@@ -317,7 +321,7 @@ export function parseLedgerPendingSigning(value: unknown, now = Date.now()): Led
     payloadFingerprint: Object.freeze({ algorithm: 'sha256', digestHex: fingerprint.digestHex }),
     expiresAt,
     ...(origin === undefined ? {} : { origin }),
-    ...(purpose === undefined ? {} : { purpose }),
+    ...(confidentialPurpose === undefined ? {} : { purpose: confidentialPurpose }),
     summary: parsedSummary,
     requestDigest,
     ...(tabId === undefined ? {} : { tabId })

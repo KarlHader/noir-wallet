@@ -49,6 +49,11 @@ export interface DerivedEd25519NetworkAccount {
   readonly derivationPath: string
   readonly implicitAddress?: string
   readonly accountIds?: readonly string[]
+  /**
+   * `unavailable` means named-account lookup failed. An existing named identity
+   * stays in place so the next unlock can retry. A resolved lookup may replace it.
+   */
+  readonly namedAccountDiscovery?: 'resolved' | 'unavailable'
 }
 
 export interface NetworkAccountMetadataCoordinatorOptions {
@@ -86,6 +91,7 @@ interface NetworkChainAccountDefinition {
   readonly identity: string
   readonly addresses: readonly NetworkAddressDefinition[]
   readonly reconcileExisting?: boolean
+  readonly preserveExistingOnDiscoveryFailure?: boolean
 }
 
 async function sha256(value: string): Promise<string> {
@@ -175,6 +181,16 @@ function normalizeEd25519Account(
     ).map(accountId => parseNearAccountId(accountId))
   )
   if (
+    value.namedAccountDiscovery !== undefined &&
+    value.namedAccountDiscovery !== 'resolved' &&
+    value.namedAccountDiscovery !== 'unavailable'
+  ) {
+    throw new Error('Network Account metadata NEAR discovery status is invalid')
+  }
+  if (value.namedAccountDiscovery === 'unavailable' && address !== implicitAddress) {
+    throw new Error('Network Account metadata NEAR identity mismatch')
+  }
+  if (
     storedImplicitAddress !== implicitAddress ||
     !accountIds.includes(address) ||
     !accountIds.includes(implicitAddress) ||
@@ -188,7 +204,10 @@ function normalizeEd25519Account(
     publicKey,
     derivationPath: expectedPath,
     implicitAddress,
-    accountIds
+    accountIds,
+    ...(value.namedAccountDiscovery === undefined
+      ? {}
+      : { namedAccountDiscovery: value.namedAccountDiscovery })
   })
 }
 
@@ -400,7 +419,9 @@ export class NetworkAccountMetadataCoordinator {
                     privacy: 'transparent' as const,
                     walletCompatibility: 'broad' as const
                   })),
-                  reconcileExisting: true
+                  reconcileExisting: true,
+                  preserveExistingOnDiscoveryFailure:
+                    input.near.namedAccountDiscovery === 'unavailable'
                 }
               ])
         ]
@@ -408,6 +429,7 @@ export class NetworkAccountMetadataCoordinator {
         for (const definition of definitions) {
           const scopeKey = `${scope}:${definition.chainId}`
           const existing = existingScopes.get(scopeKey)
+          if (existing && definition.preserveExistingOnDiscoveryFailure) continue
           if (existing) {
             if (
               existing.identity.kind !== 'account-identifier' ||

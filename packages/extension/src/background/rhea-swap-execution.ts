@@ -7,6 +7,7 @@ import {
   parseTransactionSegmentId,
   type RheaSwapTransactionBinding,
   type TransactionAccountScope,
+  type TransactionFailureCode,
   type TransactionGraph,
   type TransactionSegmentId
 } from '@/core/transactions/domain'
@@ -127,6 +128,49 @@ export async function applyRheaSwapNativeBroadcast(input: {
     }
   }
   throw new Error(`${label} broadcast evidence conflicted during persistence`)
+}
+
+export async function applyRheaSwapNativeFailure(input: {
+  repository: Pick<TransactionRepository, 'get' | 'applySegmentEvent'>
+  chain: NativeChain
+  graph: TransactionGraph
+  originId?: TransactionSegmentId
+  sourceHash: string
+  failureCode: Extract<TransactionFailureCode, 'invalid' | 'reverted'>
+  createId: () => string
+  now: () => number
+}): Promise<TransactionGraph> {
+  const { repository, chain, graph, originId, sourceHash, failureCode, createId, now } = input
+  const label = `RHEA Swap ${sourceNames[chain]}`
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const current = attempt === 0 ? graph : await repository.get(graph.root.scope, graph.root.id)
+    const origin = current?.segments.find(segment =>
+      originId ? segment.id === originId : segment.role === 'origin'
+    )
+    if (!current || !origin) throw new Error(`${label} graph was not found`)
+    if (origin.status === 'failed') return current
+    const observedAt = now()
+    const result = await writeLocalActivity('applySegmentEvent', repository, {
+      scope: current.root.scope,
+      transactionId: current.root.id,
+      segmentId: origin.id,
+      event: Object.freeze({
+        id: parseTransactionEventId(`event:rhea-${chain}:failed:${createId()}`),
+        status: 'failed',
+        cause: 'failure',
+        observedAt,
+        evidence: Object.freeze({ transactionHash: sourceHash, requiredConfirmations: 1 }),
+        failure: Object.freeze({ code: failureCode, occurredAt: observedAt })
+      }),
+      expectedRootRevision: current.root.revision,
+      expectedSegmentRevision: origin.revision
+    })
+    if (result.status === 'applied' && result.graph) return result.graph
+    if (result.status !== 'revision-conflict') {
+      throw new Error(`${label} failure evidence could not be persisted`)
+    }
+  }
+  throw new Error(`${label} failure evidence conflicted during persistence`)
 }
 
 type CompletionOptions = Readonly<{

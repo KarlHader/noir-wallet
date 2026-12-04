@@ -432,6 +432,14 @@ export function verifyReleaseArtifact(directory, expected = {}) {
   return metadata
 }
 
+export function productionNotes(directory) {
+  verifyReleaseArtifact(directory, { mode: 'candidate' })
+  const body = readFileSync(path.join(directory, 'release-body.md'), 'utf8')
+  const commitLog =
+    /\n\n<details>\n<summary>Commit log \(\d+ commits\)<\/summary>\n\n(?:- [^\n]*\n|No eligible commits to list\.\n)+\n<\/details>\n$/
+  return body.replace(commitLog, '\n')
+}
+
 export function prereleaseNotes(directory) {
   const metadata = verifyReleaseArtifact(directory)
   if (!['beta', 'candidate'].includes(metadata.mode)) {
@@ -499,9 +507,11 @@ if (isCli) {
       verifyReleaseArtifact(path.resolve(args[0]), expected)
     } else if (command === 'prerelease-notes' && args.length === 1) {
       process.stdout.write(prereleaseNotes(path.resolve(args[0])))
+    } else if (command === 'production-notes' && args.length === 1) {
+      process.stdout.write(productionNotes(path.resolve(args[0])))
     } else {
       throw new Error(
-        'Usage: extension-release.mjs package <sourceDir> <outputDir> [networkBuildDir] | verify <artifactDir> | prerelease-notes <artifactDir>'
+        'Usage: extension-release.mjs package <sourceDir> <outputDir> [networkBuildDir] | verify <artifactDir> | prerelease-notes <artifactDir> | production-notes <artifactDir>'
       )
     }
   } catch (error) {

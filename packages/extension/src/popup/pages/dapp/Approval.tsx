@@ -45,7 +45,6 @@ import {
 import { EvmAddNetworkDetails } from '@/popup/components/dapp/EvmAddNetworkDetails'
 import {
   ApprovalCheckIcon,
-  ApprovalContextCard,
   ApprovalDetailCard,
   ConnectionPermissionSummary,
   DAppConnectionHeader,
@@ -120,63 +119,6 @@ function ApprovalBackIcon() {
         strokeLinejoin="round"
       />
     </svg>
-  )
-}
-
-function ViewingKeyShareConfirmation({
-  isLoading,
-  onConfirm
-}: {
-  readonly isLoading: boolean
-  readonly onConfirm: () => void
-}) {
-  const [acknowledged, setAcknowledged] = useState(false)
-
-  return (
-    <Dialog onOpenChange={open => !open && setAcknowledged(false)}>
-      <DialogTrigger asChild>
-        <Button
-          type="button"
-          variant="destructive"
-          className="flex-1"
-          size="lg"
-          disabled={isLoading}
-        >
-          Share viewing key
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="rounded-2xl bg-card px-5 pb-5 pt-10 sm:max-w-sm">
-        <div className="space-y-3 text-center">
-          <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-danger/10 text-danger">
-            <Icon icon="lucide:triangle-alert" className="size-7" aria-hidden="true" />
-          </div>
-          <DialogTitle className="leading-snug">Share your viewing key?</DialogTitle>
-          <DialogDescription className="leading-relaxed text-danger">
-            This site can see past and future shielded transactions, amounts, and readable memos for
-            this account. It can keep using the key after you disconnect.
-          </DialogDescription>
-        </div>
-        <LabeledCheckbox
-          checked={acknowledged}
-          onChange={checked => setAcknowledged(checked === true)}
-          label="I understand the privacy risk."
-          className="mt-2 min-h-11 gap-3 px-1 [&_[role=checkbox]]:size-5 [&>span]:text-foreground"
-          disabled={isLoading}
-        />
-        <Button
-          type="button"
-          variant="destructive"
-          size="lg"
-          disabled={!acknowledged}
-          isLoading={isLoading}
-          onClick={() => {
-            if (acknowledged) onConfirm()
-          }}
-        >
-          Share viewing key
-        </Button>
-      </DialogContent>
-    </Dialog>
   )
 }
 
@@ -1863,27 +1805,6 @@ export function Approval() {
         onDecision={approved => void handleDecision(approved)}
       />
     )
-  }
-
-  let confirmLabel = 'Approve'
-  if (isMultichainConnect) {
-    confirmLabel = 'Connect'
-  } else if (MULTI_ACCOUNT_CONNECT_ACTIONS.has(action)) {
-    confirmLabel = connectLabel
-  } else if (
-    action === 'connect' ||
-    isEvmConnect ||
-    isBitcoinConnect ||
-    isSolanaConnect ||
-    isNearConnect
-  ) {
-    confirmLabel = 'Connect'
-  } else if (isEvmNetwork) {
-    confirmLabel = data.action === 'add' ? 'Add Network' : 'Switch Network'
-  } else if (isEvmMessage || isSolanaMessage || isNearMessage || action === 'signMessage') {
-    confirmLabel = 'Sign message'
-  } else if (isEvmTransaction || isSend || isShield) {
-    confirmLabel = 'Confirm'
   }
 
   return (

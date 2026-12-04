@@ -11,7 +11,7 @@ import {
   shouldAutoRefreshExternalShieldDeposit
 } from '@/core/services/confidential-funding/confidential-external-deposit'
 import type { Network } from '@/types'
-import { formatSortAddress, formatSymbol } from '@/lib/format'
+import { formatSortAddress, formatShieldSymbol } from '@/lib/format'
 import { resolveChainIconAlias } from '@/lib/chain-icon'
 import { resolveEvmChainIconAlias } from '@/config/icons'
 import { cn } from '@/lib/utils'
@@ -151,7 +151,12 @@ export function ShieldReceiveAddress({
       : null
   const payment = currentRecord ? depositPaymentProgress(currentRecord, now) : null
   const canPay = payment?.canPay ?? false
-  const appFeeBps = currentRecord?.quoteAppFeeBps ?? 0
+  const appFeeBps =
+    currentRecord &&
+    'quoteAppFeeBps' in currentRecord &&
+    typeof currentRecord.quoteAppFeeBps === 'number'
+      ? currentRecord.quoteAppFeeBps
+      : 0
   const refundAddress = defaultDepositRefundAddress(asset?.chain ?? null, account?.networks ?? [])
   const sourceAssetId = asset ? depositSourceAssetId(asset.token, asset.chain) : null
   const nearReady =
@@ -361,24 +366,31 @@ export function ShieldReceiveAddress({
     }
   }
 
+  const nearRefund = currentRecord?.source.chainId.startsWith('near:') === true
   const refundAccount = currentRecord
     ? accountCatalog?.accounts.find(candidate =>
         candidate.networks.some(
           item =>
-            item.chain.id === currentRecord.source.chainId &&
+            (item.chain.id === currentRecord.source.chainId ||
+              (nearRefund && item.chain.family === 'evm')) &&
             (item.privateExecutionAddress?.toLowerCase() ===
               currentRecord.refundAddress.toLowerCase() ||
               item.addresses.some(
                 address =>
                   address.value === currentRecord.refundAddress ||
-                  (item.chain.family === 'evm' &&
+                  ((item.chain.family === 'evm' || nearRefund) &&
                     address.value.toLowerCase() === currentRecord.refundAddress.toLowerCase())
               ))
         )
       )
     : undefined
-  const refundNetwork = refundAccount?.networks.find(
-    item => item.chain.id === currentRecord?.source.chainId
+  const refundNetwork = refundAccount?.networks.find(item =>
+    nearRefund
+      ? item.chain.family === 'evm' &&
+        item.addresses.some(
+          address => address.value.toLowerCase() === currentRecord?.refundAddress.toLowerCase()
+        )
+      : item.chain.id === currentRecord?.source.chainId
   )
   const refundIsPrivate =
     Boolean(currentRecord) &&
@@ -446,7 +458,7 @@ export function ShieldReceiveAddress({
               {currentRecord ? (
                 <TokenIcon
                   assetId={currentRecord.source.assetId}
-                  symbol={formatSymbol(symbol)}
+                  symbol={formatShieldSymbol(symbol)}
                   icon={asset ? resolveSwapTokenIconUrl(asset.token) : undefined}
                   blockchain={sourceChain ? chainIcon(sourceChain) : undefined}
                   size={40}
@@ -828,7 +840,342 @@ export function ShieldReceiveAddress({
           <DialogDescription className="sr-only">
             Address and QR code for the selected asset
           </DialogDescription>
-          {addressContent}
+          <ReceivingAddressLayout
+            onClose={() => setOpen(false)}
+            qrSize={160}
+            headerAction={
+              currentRecord && (
+                <button
+                  type="button"
+                  aria-label="Check deposit status"
+                  title="Check deposit status"
+                  onClick={() => void checkStatus()}
+                  disabled={refreshing}
+                  aria-busy={refreshing || undefined}
+                  className="wallet-interactive flex size-8 items-center justify-center rounded-lg text-wallet-secondary hover:bg-wallet-selected focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-45"
+                >
+                  <Icon
+                    icon="lucide:scan-search"
+                    width={17}
+                    height={17}
+                    className={refreshing ? 'animate-spin' : undefined}
+                  />
+                </button>
+              )
+            }
+            identity={
+              <div className="flex flex-col items-center gap-4">
+                <div className="flex items-center gap-5">
+                  {currentRecord ? (
+                    <TokenIcon
+                      assetId={currentRecord.source.assetId}
+                      symbol={formatShieldSymbol(symbol)}
+                      icon={asset ? resolveSwapTokenIconUrl(asset.token) : undefined}
+                      blockchain={sourceChain ? chainIcon(sourceChain) : undefined}
+                      size={40}
+                    />
+                  ) : (
+                    <TokenIcon symbol="ZEC" nativeChain="zcash" blockchain="zcash" size={40} />
+                  )}
+                  <Icon icon="lucide:arrow-right" width={20} className="text-muted" />
+                  <ShieldProviderLogo provider={provider} size={40} />
+                </div>
+                <p className="text-center text-base text-muted">
+                  {symbol} on {SHIELD_PROVIDERS[provider].name}
+                </p>
+              </div>
+            }
+            beforeQr={
+              currentRecord && canPay && !payment?.hasDeposit ? (
+                <p className="text-center text-base font-medium">
+                  {currentRecord.amountMode === 'minimum' ? 'Send at least' : 'Send exactly'}{' '}
+                  {(currentRecord.amountMode === 'minimum'
+                    ? formatMinimumDepositPaymentAmount
+                    : formatDepositAmount)(
+                    currentRecord.amountRaw,
+                    currentRecord.sourceDecimals
+                  )}{' '}
+                  {symbol}
+                </p>
+              ) : undefined
+            }
+            qrValue={
+              currentRecord ? (canPay ? currentRecord.depositAddress : undefined) : zcashAddress
+            }
+            qrLabel={
+              currentRecord
+                ? 'One-time receiving address QR code'
+                : 'Zcash shielded receiving address QR code'
+            }
+            warning={
+              (!currentRecord || canPay) && (
+                <div className="flex items-start gap-2 text-sm leading-5 text-muted">
+                  <span
+                    aria-hidden="true"
+                    className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-wallet-selected font-bold text-foreground"
+                  >
+                    !
+                  </span>
+                  <p>
+                    Only send {symbol} on {displayNetwork}. Sending other assets or using a
+                    different network will result in loss of funds.
+                  </p>
+                </div>
+              )
+            }
+          >
+            {currentRecord ? (
+              <div className="mt-7 w-full text-sm">
+                {canPay && (
+                  <>
+                    <p
+                      className="text-warning"
+                      title={`Valid until ${new Date(currentRecord.expiresAt).toLocaleString()}`}
+                    >
+                      One-time receive address
+                    </p>
+                    <div className="mt-2 flex min-h-12 items-center gap-2 rounded-lg bg-wallet-surface px-3">
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono"
+                        title={currentRecord.depositAddress}
+                      >
+                        {formatSortAddress(currentRecord.depositAddress)}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Copy address"
+                        disabled={!canPayShieldDeposit(currentRecord, now)}
+                        onClick={() => {
+                          if (canPayShieldDeposit(currentRecord, Date.now()))
+                            void copyToClipboard(
+                              currentRecord.depositAddress,
+                              `deposit-address:${currentRecord.depositId}`
+                            )
+                        }}
+                        className="wallet-interactive flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-wallet-selected px-3 disabled:opacity-45"
+                      >
+                        <CopyFeedbackIcon
+                          copied={isCopied(`deposit-address:${currentRecord.depositId}`)}
+                          width={14}
+                        />
+                        {isCopied(`deposit-address:${currentRecord.depositId}`) ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                    {currentRecord.depositMemo && (
+                      <div className="mt-2 flex min-h-11 items-center gap-2 rounded-lg bg-wallet-surface px-3">
+                        <span
+                          className="min-w-0 flex-1 truncate font-mono text-xs"
+                          title={currentRecord.depositMemo}
+                        >
+                          Memo: {currentRecord.depositMemo}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Copy memo"
+                          disabled={!canPayShieldDeposit(currentRecord, now)}
+                          onClick={() => {
+                            if (
+                              currentRecord.depositMemo &&
+                              canPayShieldDeposit(currentRecord, Date.now())
+                            )
+                              void copyToClipboard(
+                                currentRecord.depositMemo,
+                                `deposit-memo:${currentRecord.depositId}`
+                              )
+                          }}
+                          className="wallet-interactive flex h-8 shrink-0 items-center gap-1 rounded-lg bg-wallet-selected px-2 disabled:opacity-45"
+                        >
+                          <CopyFeedbackIcon
+                            copied={isCopied(`deposit-memo:${currentRecord.depositId}`)}
+                            width={14}
+                          />
+                          {isCopied(`deposit-memo:${currentRecord.depositId}`) ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+                <div className="mt-6 flex items-start justify-between gap-3">
+                  <span className="flex shrink-0 items-center gap-1 text-muted">
+                    Refund address
+                    <button
+                      type="button"
+                      aria-label="About refund address"
+                      aria-expanded={showRefundInfo}
+                      title="About refund address"
+                      onClick={() => setShowRefundInfo(value => !value)}
+                      className="wallet-interactive flex size-5 items-center justify-center rounded-full"
+                    >
+                      <Icon icon="lucide:circle-help" width={15} height={15} />
+                    </button>
+                  </span>
+                  <span className="min-w-0 text-right">
+                    {refundAccount && (
+                      <span className="flex items-center justify-end gap-2">
+                        <span className="truncate">{refundAccount.accountDisplayName}</span>
+                        <span className="shrink-0 text-xs text-muted">
+                          {refundIsPrivate
+                            ? 'Incognito'
+                            : refundNetwork?.chain.family === 'zcash'
+                              ? 'Transparent'
+                              : 'Public'}
+                        </span>
+                      </span>
+                    )}
+                    <span
+                      className="mt-1 block truncate font-mono text-xs text-muted"
+                      title={currentRecord.refundAddress}
+                    >
+                      {formatSortAddress(currentRecord.refundAddress)}
+                    </span>
+                  </span>
+                </div>
+                {showRefundInfo && (
+                  <p className="mt-2 text-xs text-muted">
+                    If this deposit cannot complete, funds return to this address on the sending
+                    network.
+                  </p>
+                )}
+                {(!canPay || payment?.hasDeposit) && (
+                  <div className="mt-5 flex items-center justify-between gap-3">
+                    <h2
+                      role="status"
+                      className={`text-base font-medium ${hasDepositSettlementShortfall(currentRecord) ? 'text-warning' : ''}`}
+                    >
+                      {depositStatusLabel(currentRecord, now)}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecord(null)
+                        setOpen(false)
+                        setError(null)
+                        requestIdRef.current = null
+                      }}
+                      className="wallet-interactive text-sm text-primary hover:underline"
+                    >
+                      New address
+                    </button>
+                  </div>
+                )}
+                {currentRecord.phase === 'awaiting-payment' &&
+                  hasExternalShieldDepositFunding(currentRecord) &&
+                  now >= currentRecord.expiresAt && (
+                    <p role="status" className="mt-1 text-xs text-muted">
+                      Payment window closed
+                    </p>
+                  )}
+                {(!canPay || payment?.hasDeposit || currentRecord.settledOutputRaw) && (
+                  <div className="mt-5 space-y-2 border-t border-white/10 pt-4">
+                    {!canPay && (
+                      <p className="flex justify-between gap-4">
+                        <span className="text-muted">Amount</span>
+                        <span className="break-all text-right">
+                          {formatDepositAmount(
+                            payment?.paymentAmountRaw ?? currentRecord.amountRaw,
+                            currentRecord.sourceDecimals
+                          ) ?? '-'}{' '}
+                          {symbol}
+                        </span>
+                      </p>
+                    )}
+                    {payment?.hasDeposit && currentRecord.phase === 'awaiting-payment' && (
+                      <>
+                        <p className="flex justify-between gap-4">
+                          <span className="text-muted">Deposited</span>
+                          <span className="break-all text-right">
+                            {formatDepositAmount(
+                              currentRecord.depositedAmountRaw ?? '0',
+                              currentRecord.sourceDecimals
+                            ) ?? '-'}{' '}
+                            {symbol}
+                          </span>
+                        </p>
+                        <p className="flex justify-between gap-4">
+                          <span className="text-muted">Remaining</span>
+                          <span className="break-all text-right">
+                            {formatDepositAmount(
+                              payment.remainingRaw,
+                              currentRecord.sourceDecimals
+                            ) ?? '-'}{' '}
+                            {symbol}
+                          </span>
+                        </p>
+                      </>
+                    )}
+                    {!canPay && (
+                      <>
+                        <p className="flex justify-between gap-4">
+                          <span className="text-muted">Estimated receive</span>
+                          <span className="break-all text-right">
+                            {formatDepositAmount(
+                              currentRecord.expectedOutputRaw,
+                              currentRecord.sourceDecimals
+                            ) ?? '-'}{' '}
+                            {symbol}
+                          </span>
+                        </p>
+                        <p className="flex justify-between gap-4">
+                          <span className="text-muted">Minimum receive</span>
+                          <span className="break-all text-right">
+                            {formatDepositAmount(
+                              currentRecord.minimumOutputRaw,
+                              currentRecord.sourceDecimals
+                            ) ?? '-'}{' '}
+                            {symbol}
+                          </span>
+                        </p>
+                      </>
+                    )}
+                    {currentRecord.settledOutputRaw && (
+                      <p className="flex justify-between gap-4">
+                        <span className="text-muted">Received</span>
+                        <span className="break-all text-right">
+                          {formatDepositAmount(
+                            currentRecord.settledOutputRaw,
+                            currentRecord.sourceDecimals
+                          ) ?? '-'}{' '}
+                          {symbol}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                )}
+                {checked && (
+                  <p role="status" className="mt-3 text-xs text-muted">
+                    Checked: {depositStatusLabel(currentRecord, now)}
+                  </p>
+                )}
+                <InlineError
+                  message={checkError}
+                  onRetry={checkError ? () => void checkStatus() : undefined}
+                  retrying={refreshing}
+                  className="mt-3"
+                />
+              </div>
+            ) : (
+              <div className="mt-8 w-full">
+                <p className="mb-2 text-base text-muted">Receive address</p>
+                <div className="flex min-h-12 items-center gap-2 rounded-lg bg-wallet-surface px-3">
+                  <span className="min-w-0 flex-1 truncate font-mono text-sm" title={zcashAddress}>
+                    {zcashAddress ? formatSortAddress(zcashAddress) : ''}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Copy Zcash shielded address"
+                    disabled={!zcashAddress}
+                    onClick={() =>
+                      zcashAddress && void copyToClipboard(zcashAddress, 'zcash-shield-address')
+                    }
+                    className="wallet-interactive flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-wallet-selected px-3 disabled:opacity-45"
+                  >
+                    <CopyFeedbackIcon copied={isCopied('zcash-shield-address')} width={16} />
+                    {isCopied('zcash-shield-address') ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </ReceivingAddressLayout>
         </DialogContent>
       </Dialog>
       <CopyToast show={showToast} />

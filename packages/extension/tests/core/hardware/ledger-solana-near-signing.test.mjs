@@ -78,6 +78,7 @@ it('binds NEAR transaction and NEP-413 signatures to the registered public key',
   const address = Buffer.from(publicKey).toString('hex')
   const account = { accountId, path: "m/44'/397'/0'/0'/1'", publicKey: nearKey, address }
   const requests = []
+  const bindings = []
   const client = new NearMultichainSigningClient({
     credentials,
     ledger: {
@@ -85,6 +86,7 @@ it('binds NEAR transaction and NEP-413 signatures to the registered public key',
       requestSignature: async (request, binding) => {
         await binding.validate()
         requests.push(request)
+        bindings.push(binding)
         const payload = Buffer.from(request.payloadBase64, 'base64')
         const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload))
         return {
@@ -136,6 +138,78 @@ it('binds NEAR transaction and NEP-413 signatures to the registered public key',
     Buffer.from(requests[1].payloadBase64, 'base64').subarray(0, 4),
     Buffer.from([0x9d, 1, 0, 0x80])
   )
+  const byteNonce = Array.from({ length: 32 }, (_, index) => index)
+  const preparedByteNonce = await client.prepare(keyDomainId, {
+    kind: 'near-nep413-message',
+    chainId,
+    accountIndex: 0,
+    request: {
+      chainId,
+      accountIndex: 0,
+      accountId: address,
+      message: 'Sign in',
+      recipient: 'intents.near',
+      nonce: byteNonce,
+      callbackUrl: null,
+      state: null
+    }
+  })
+  const signedByteNonce = await client.confirm(keyDomainId, preparedByteNonce.commandId)
+  assert.equal(signedByteNonce.kind, 'signature')
+  assert.equal(signedByteNonce.address, address)
+  assert.equal(
+    preparedByteNonce.summary.fields.nonceBase64,
+    Buffer.from(byteNonce).toString('base64')
+  )
+  assert.deepEqual(
+    Buffer.from(requests[2].payloadBase64, 'base64').subarray(0, 4),
+    Buffer.from([0x9d, 1, 0, 0x80])
+  )
+  assert.ok(bindings.every(binding => binding.purpose === undefined))
+  const preparedSession = await client.prepare(keyDomainId, {
+    kind: 'near-nep413-message',
+    chainId,
+    accountIndex: 0,
+    request: {
+      chainId,
+      accountIndex: 0,
+      accountId: address,
+      message: 'Authorize NEAR Confidential',
+      recipient: 'intents.near',
+      nonce: Buffer.alloc(32, 4).toString('base64'),
+      callbackUrl: null,
+      state: null
+    }
+  })
+  const signedSession = await client.confirm(
+    keyDomainId,
+    preparedSession.commandId,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    'confidential-session'
+  )
+  assert.equal(signedSession.kind, 'signature')
+  assert.equal(bindings.at(-1).purpose, 'confidential-session')
+  assert.equal(requests.at(-1).kind, 'near-nep413-message')
+  const preparedPurposeTx = await client.prepare(keyDomainId, {
+    kind: 'near-transaction',
+    chainId,
+    accountIndex: 0,
+    transaction
+  })
+  await client.confirm(
+    keyDomainId,
+    preparedPurposeTx.commandId,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    'confidential-session'
+  )
+  assert.equal(bindings.at(-1).purpose, undefined)
+  assert.equal(requests.at(-1).kind, 'near-transaction')
   await client.destroy()
 })
 

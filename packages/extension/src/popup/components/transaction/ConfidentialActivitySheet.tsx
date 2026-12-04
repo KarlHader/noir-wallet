@@ -5,7 +5,7 @@ import { fullHeightTransactionDialogClassName, TransactionResult } from './Trans
 import { AmountDisplay } from '../common/AmountDisplay'
 import { openModal } from '@/popup/provider/ModalManager'
 import { evmWalletClient } from '@/popup/services/evm-wallet-client'
-import { formatSymbol } from '@/lib/format'
+import { formatShieldSymbol } from '@/lib/format'
 import { getOwnExtensionSenderContext } from '@/lib/runtime-message-security'
 import { useWalletStore } from '@/store/wallet-store'
 import { useSettingsStore } from '@/store/settings-store'
@@ -55,6 +55,33 @@ export interface ConfidentialActivityDisplay {
   readonly network?: string
 }
 
+const CLOSED_NEAR_DEPOSIT_PHASES = new Set<ConfidentialFundingPlan['phase']>([
+  'ready',
+  'failed',
+  'cancelled',
+  'expired',
+  'refunded'
+])
+
+function isNearShieldDepositObservingPhase(plan: ConfidentialFundingPlan): boolean {
+  return (
+    plan.phase === 'deposit-signed' ||
+    plan.phase === 'deposit-confirming' ||
+    (plan.phase === 'needs-auth' &&
+      (plan.resumePhase === 'deposit-signed' || plan.resumePhase === 'deposit-confirming'))
+  )
+}
+
+function isOpenNearShieldDeposit(plan: ConfidentialFundingPlan): boolean {
+  if (!plan.source.chainId.startsWith('near:') || CLOSED_NEAR_DEPOSIT_PHASES.has(plan.phase)) {
+    return false
+  }
+  if (plan.operation === 'deposit') return true
+  return (
+    plan.operation === 'cluster' && plan.requiresDeposit && isNearShieldDepositObservingPhase(plan)
+  )
+}
+
 export function ConfidentialActivityView({
   plan,
   display,
@@ -75,6 +102,7 @@ export function ConfidentialActivityView({
   const [confidentialPlan, setConfidentialPlan] = useState<ConfidentialFundingPlan | null>(null)
   const activityRef = useRef<ActivityItem | null>(null)
   const targetRef = useRef('')
+  const depositStatusPlanId = useRef<string | null>(null)
   const [stillLoading, setStillLoading] = useState(false)
   const endpointSettings = useSettingsStore(state => state.chainEndpointSettings)
   const catalog = useMemo(
@@ -246,6 +274,12 @@ export function ConfidentialActivityView({
     confidentialPlan.accountId === plan.accountId
       ? confidentialPlan
       : null
+  useEffect(() => {
+    if (!matchesAccount || !scopedPlan || !isOpenNearShieldDeposit(scopedPlan)) return
+    if (depositStatusPlanId.current === scopedPlan.planId) return
+    depositStatusPlanId.current = scopedPlan.planId
+    void confidentialFundingClient.ensureDepositOrderStatus(scopedPlan.planId).catch(() => {})
+  }, [matchesAccount, scopedPlan])
   const refunded = scopedPlan?.phase === 'refunded' || scopedActivity?.failureCode === 'refunded'
   const activityView = scopedActivity
     ? buildActivityTransactionView({
@@ -259,12 +293,12 @@ export function ConfidentialActivityView({
         ...(refunded ? { statusLabel: 'Refunded', statusTone: 'neutral' as const } : {}),
         fallback: display
           ? {
-              source: { value: display.amount, symbol: formatSymbol(display.symbol) },
+              source: { value: display.amount, symbol: formatShieldSymbol(display.symbol) },
               ...(display.receiveAmount && display.receiveSymbol
                 ? {
                     destination: {
                       value: display.receiveAmount,
-                      symbol: formatSymbol(display.receiveSymbol)
+                      symbol: formatShieldSymbol(display.receiveSymbol)
                     }
                   }
                 : {}),
@@ -318,7 +352,7 @@ export function ConfidentialActivityView({
                   ? 'Transaction Failed'
                   : progressTitle
         }
-        onClose={inDialog ? undefined : onDone}
+        onClose={!inDialog && display?.operation === 'swap' ? onDone : undefined}
         footer={
           <div className="space-y-2">
             {scopedActivity && (
@@ -385,7 +419,7 @@ export function ConfidentialActivityView({
                 <span className="text-muted">Amount</span>
                 <AmountDisplay
                   value={display.amount}
-                  symbol={formatSymbol(display.symbol)}
+                  symbol={formatShieldSymbol(display.symbol)}
                   prefix={display.operation === 'swap' || display.operation === 'send' ? '−' : ''}
                   className="min-w-0 justify-end text-sm font-medium"
                 />
@@ -398,7 +432,7 @@ export function ConfidentialActivityView({
                 </span>
                 <AmountDisplay
                   value={display.receiveAmount}
-                  symbol={formatSymbol(display.receiveSymbol)}
+                  symbol={formatShieldSymbol(display.receiveSymbol)}
                   className="min-w-0 justify-end text-sm font-medium"
                 />
               </div>

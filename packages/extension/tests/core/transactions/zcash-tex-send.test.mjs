@@ -11,6 +11,11 @@ import { resolveZcashSendRecipientInput } from '../../../src/popup/services/zcas
 const mainnet = 'tex1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5a8q78l'
 const testnet = 'textest1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5yflgzy'
 const transparentMainnet = 't1Hxw6JqWMnhDK5jRCieg5bFHM2qt7UtQvu'
+// Sapling encoding vectors from librustzcash `zcash_keys/src/encoding.rs`.
+const saplingMainnet =
+  'zs1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle75c8v35z'
+const saplingTestnet =
+  'ztestsapling1qqqqqqqqqqqqqqqqqqcguyvaw2vjk4sdyeg0lc970u659lvhqq7t0np6hlup5lusxle75ss7jnk'
 
 test('valid TEX bypasses name lookup and preserves the reviewed address', () => {
   for (const address of [mainnet, mainnet.toUpperCase()]) {
@@ -69,4 +74,31 @@ test('omitted funding defaults to transparent only for a TEX recipient', () => {
   assert.equal(resolveZcashTransferFundingSource(regular, 'transparent'), 'transparent')
   assert.throws(() => resolveZcashTransferFundingSource(tex, 'shielded'), /transparent/)
   assert.throws(() => resolveZcashTransferFundingSource(tex, null), /fundingSource/)
+})
+
+test('Sapling addresses are validated as Bech32, including data characters 0 and l', () => {
+  for (const [address, network] of [
+    [saplingMainnet, 'mainnet'],
+    [saplingTestnet, 'testnet']
+  ]) {
+    const { recipient, formatError } = resolveZcashSendRecipientInput(address, network)
+    assert.equal(formatError, null)
+    assert.equal(recipient?.scheme, 'zcash-sapling')
+    assert.equal(zcashTransferOutputAddress(address, network, 'shielded', 'memo'), address)
+  }
+  assert.throws(() => parseZcashRecipient(saplingMainnet, 'testnet'), /different network/)
+  assert.throws(() => parseZcashRecipient(saplingTestnet, 'mainnet'), /different network/)
+})
+
+test('malformed Sapling addresses are rejected before transaction construction', () => {
+  const { words } = bech32.decode(saplingMainnet)
+  for (const address of [
+    `${saplingMainnet.slice(0, -1)}q`,
+    bech32.encode('zs', bech32.toWords(new Uint8Array(42))),
+    bech32m.encode('zs', words),
+    bech32.encode('zsx', words)
+  ]) {
+    assert.equal(resolveZcashSendRecipientInput(address, 'mainnet').recipient, null)
+    assert.throws(() => zcashTransferOutputAddress(address, 'mainnet', 'shielded'))
+  }
 })

@@ -8,10 +8,13 @@ import {
   requestLedgerSignature,
   submitLedgerSigningResponse
 } from '../../../src/background/ledger-signing-coordinator.ts'
+import { ed25519 } from '@noble/curves/ed25519'
+import { utils } from 'near-api-js'
 import { ledgerEvmPersonalSummary } from '../../../src/background/ledger-evm-dapp-review.ts'
 import { ledgerBitcoinMessageSummary } from '../../../src/background/ledger-bitcoin-dapp-review.ts'
 import { getBitcoinChainId } from '../../../src/core/chains/registry/index.ts'
 import { parseLedgerPendingSigning } from '../../../src/core/keyring/protocol/ledger-signing.ts'
+import { buildLedgerNearMessage } from '../../../src/infrastructure/keyring/multichain/ledger-near-summary.ts'
 
 const records = new Map()
 const removedListeners = []
@@ -220,6 +223,82 @@ it('rejects a pending signing view with a mismatched request chain or summary', 
     () => parseLedgerPendingSigning({ ...active.record, expiresAt: Date.now() - 1 }),
     /expired/
   )
+})
+
+it('accepts a confidential purpose on NEAR NEP-413 messages only', async () => {
+  const privateKey = new Uint8Array(32).fill(7)
+  const publicKey = ed25519.getPublicKey(privateKey)
+  const nearKey = `ed25519:${utils.serialize.base_encode(publicKey)}`
+  const address = Buffer.from(publicKey).toString('hex')
+  const chainId = 'near:mainnet'
+  const built = await buildLedgerNearMessage(
+    {
+      kind: 'near-nep413-message',
+      chainId,
+      accountIndex: 0,
+      request: {
+        chainId,
+        accountIndex: 0,
+        accountId: address,
+        message: 'Authorize NEAR Confidential',
+        recipient: 'intents.near',
+        nonce: Buffer.alloc(32, 4).toString('base64'),
+        callbackUrl: null,
+        state: null
+      }
+    },
+    nearKey,
+    address
+  )
+  const pending = {
+    requestId: crypto.randomUUID(),
+    request: {
+      kind: 'near-nep413-message',
+      chainId,
+      path: "m/44'/397'/0'/0'/1'",
+      payloadBase64: built.payloadBase64,
+      expectedPublicKey: nearKey
+    },
+    scope: { ...scope, chainId },
+    payloadFingerprint: { algorithm: 'sha256', digestHex: 'a'.repeat(64) },
+    expiresAt: Date.now() + 5_000,
+    summary: built.summary,
+    requestDigest: 'b'.repeat(64)
+  }
+  for (const purpose of ['confidential-session', 'confidential-order-status']) {
+    assert.equal(parseLedgerPendingSigning({ ...pending, purpose }).purpose, purpose)
+  }
+  assert.throws(
+    () =>
+      parseLedgerPendingSigning({
+        ...pending,
+        purpose: 'confidential-session',
+        origin: 'https://example.test'
+      }),
+    /purpose/
+  )
+  assert.throws(
+    () =>
+      parseLedgerPendingSigning({
+        ...pending,
+        request: { ...pending.request, kind: 'near-transaction' },
+        purpose: 'confidential-session'
+      }),
+    /purpose/
+  )
+  assert.throws(
+    () =>
+      parseLedgerPendingSigning({
+        ...pending,
+        request: { ...pending.request, kind: 'near-transaction' },
+        purpose: 'confidential-order-status'
+      }),
+    /purpose/
+  )
+  assert.equal(parseLedgerPendingSigning(pending).purpose, undefined)
+  const personal = await begin({ purpose: 'confidential-session' })
+  assert.equal(parseLedgerPendingSigning(personal.record).purpose, 'confidential-session')
+  await cancelAllLedgerSigning('Test cleanup')
 })
 
 it('preserves empty and whitespace-bearing BIP-322 messages in pending signing views', async () => {

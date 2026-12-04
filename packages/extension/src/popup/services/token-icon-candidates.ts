@@ -1,4 +1,8 @@
 import type { SwapToken } from '@/core/services/intents-api'
+import {
+  NEAR_MAINNET_NATIVE_ASSET_ID,
+  NEAR_WRAPPED_PROTOCOL_ASSET_ID
+} from '@/core/chains/near/near-portfolio-assets'
 import { MARKET_ASSETS } from '@/config/asset-market-assets'
 import {
   findBundledWalletMarketAssetId,
@@ -58,6 +62,11 @@ const nativeAssetIconUrls: Readonly<Record<string, string>> = Object.freeze({
   [MARKET_ASSETS.near]:
     'https://coin-images.coingecko.com/coins/images/10365/large/near.jpg?1696510367'
 })
+
+/** Native NEAR and Intents wrap.near share one icon. On-chain wNEAR does not. */
+function isCanonicalNearTokenAsset(assetId: string | undefined): boolean {
+  return assetId === NEAR_MAINNET_NATIVE_ASSET_ID || assetId === NEAR_WRAPPED_PROTOCOL_ASSET_ID
+}
 
 function getBundledNativeIconFallback(
   assetId: string | undefined,
@@ -162,7 +171,9 @@ export function getTokenIconCandidates({
   const preferredNativeIcon =
     assetId && findBundledWalletMarketAssetId(assetId) === MARKET_ASSETS.avax
       ? nativeIcon
-      : undefined
+      : isCanonicalNearTokenAsset(assetId)
+        ? nativeAssetIconUrls[MARKET_ASSETS.near]
+        : undefined
   const candidates = [
     formatTokenIcon({ assetId, token, symbol }),
     bundledIcon,

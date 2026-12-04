@@ -10,10 +10,11 @@ import { formatBaseUnitDecimalAmount, parseDisplayUnitAmount } from '@/lib/numbe
 import type { Network, ZcashBalance } from '@/types'
 import { formatDisplayTokenAmount } from '@/popup/services/portfolio-format'
 import {
-  getAssetDomainRaw,
-  getAssetShieldProvider,
-  type AssetDomain
-} from '@/popup/services/asset-domains'
+  domainBalanceFamily,
+  selectAssetDetailDomainRaw,
+  selectAssetDetailDomains
+} from '@/core/portfolio/domain-balance-policy'
+import { type AssetDomain } from '@/popup/services/asset-domains'
 
 export function getNativeZcashDetailFallback(
   network: Network,
@@ -83,41 +84,57 @@ export function getAssetDetailCategories(
     model = visibleModel
     asset = model?.assets.find(candidate => candidate.asset.id === asset.asset.id) ?? asset
   }
-  const evm = asset.asset.chainId.startsWith('eip155:')
-  const zcash = getAssetShieldProvider(asset) === 'zcash-shield'
-  const raw: Record<AssetDomain, string | null> = {
-    all: asset.balance.totalRaw,
-    public: getAssetDomainRaw(asset, 'public'),
-    shield: zcash ? getAssetDomainRaw(asset, 'shield') : null,
-    private: evm ? getAssetDomainRaw(asset, 'private') : null
-  }
-  if (evm && model?.confidential?.status === 'ready') {
-    const candidates = model.confidential.assets.filter(entry => entry.assetId === asset.asset.id)
+  const family = domainBalanceFamily(asset)
+  const evm = family === 'evm'
+  const near = family === 'near'
+  const raw: Record<AssetDomain, string | null> = { ...selectAssetDetailDomainRaw(asset) }
+  let shieldPriceUsd: string | undefined
+
+  const confidential =
+    (evm || (near && asset.balance.mainRaw !== undefined)) &&
+    model?.confidential?.status === 'ready'
+      ? model.confidential
+      : null
+
+  if (confidential) {
+    const candidates = confidential.assets.filter(entry => entry.assetId === asset.asset.id)
     if (
       candidates.length === 1 &&
       candidates[0]!.chainId === asset.asset.chainId &&
       candidates[0]!.decimals === asset.metadata.decimals
     ) {
       raw.shield = candidates[0]!.availableRaw
+      const candidatePrice = (candidates[0] as { readonly priceUsd?: string }).priceUsd
+      if (
+        candidatePrice &&
+        candidatePrice.length <= 128 &&
+        /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(candidatePrice) &&
+        new Big(candidatePrice).gt(0)
+      ) {
+        shieldPriceUsd = candidatePrice
+      }
     } else if (candidates.length === 0 && asset.balance.confidentialRaw === '0') {
       raw.shield = '0'
     }
   }
 
-  const domains: AssetDomain[] = ['all', 'public']
-  if (zcash) domains.push('shield')
-  if (evm && (shieldEligible || (raw.shield !== null && BigInt(raw.shield) > 0n))) {
-    domains.push('shield')
-  }
-  if (evm && (privateEligible || (raw.private !== null && BigInt(raw.private) > 0n))) {
-    domains.push('private')
+  const domains = [...selectAssetDetailDomains(family, raw, privateEligible)].filter(
+    domain =>
+      domain !== 'shield' ||
+      family !== 'evm' ||
+      shieldEligible ||
+      (raw.shield !== null && BigInt(raw.shield) > 0n)
+  )
+  if (family === 'evm' && shieldEligible && !domains.includes('shield')) {
+    domains.splice(2, 0, 'shield')
   }
 
   const fiat = Object.fromEntries(
-    (['all', 'public', 'shield', 'private'] as const).map(domain => [
-      domain,
-      getAssetDetailBalanceFiat(raw[domain], asset.metadata.decimals, priceUsd)
-    ])
+    (['all', 'public', 'shield', 'private'] as const).map(domain => {
+      const amount = raw[domain]
+      const quote = domain === 'shield' ? (priceUsd ?? shieldPriceUsd) : priceUsd
+      return [domain, getAssetDetailBalanceFiat(amount, asset.metadata.decimals, quote)]
+    })
   ) as Record<AssetDomain, string | null>
   return { domains, raw, fiat }
 }

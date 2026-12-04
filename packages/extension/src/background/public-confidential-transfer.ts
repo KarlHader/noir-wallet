@@ -7,6 +7,18 @@ import {
 } from '@/config/intents'
 import { parseZcashAddress } from '@/core/address-book/address-book'
 import { getEvmRouteAssetIdentity } from '@/core/chains/cross-chain-asset-group'
+import {
+  buildNearConfidentialFungibleDepositActions,
+  isNearFungibleContractId,
+  NEAR_FT_TRANSFER_DEPOSIT_YOCTO,
+  NEAR_FT_TRANSFER_GAS,
+  NEAR_STORAGE_DEPOSIT_GAS,
+  NEAR_STORAGE_DEPOSIT_YOCTO,
+  parseNearAccountId,
+  WRAP_NEAR_CONTRACT_ID,
+  type NearIntentsDepositAction
+} from '@/core/chains/near'
+import { acceptNearDirectDeposit } from '@/core/chains/near/near-incognito-move'
 import type { SwapToken } from '@/core/services/intents-api'
 import { backgroundSwapTokenCatalog } from './swap-token-catalog'
 import { isDeprecatedIntentsToken } from '@/core/services/intents-evm-assets'
@@ -39,7 +51,46 @@ export type ResolvePrivateWithdrawRefundAddress = (
   scope: Pick<PublicConfidentialBuildScope, 'walletId' | 'accountId'>
 ) => Promise<string>
 
+function nearDepositContractId(address: string): string {
+  if (address === 'near' || address === 'native' || address === WRAP_NEAR_CONTRACT_ID) {
+    return WRAP_NEAR_CONTRACT_ID
+  }
+  const contractId = parseNearAccountId(address, 'Confidential NEAR token')
+  if (!isNearFungibleContractId(contractId)) {
+    throw new Error('Confidential transfer asset is unavailable')
+  }
+  return contractId
+}
+
+function nearProtocolAssetId(address: string): string | null {
+  try {
+    return `nep141:${nearDepositContractId(address)}`
+  } catch {
+    return null
+  }
+}
+
+function nearDepositContractId(address: string): string {
+  if (address === 'near' || address === 'native' || address === WRAP_NEAR_CONTRACT_ID) {
+    return WRAP_NEAR_CONTRACT_ID
+  }
+  const contractId = parseNearAccountId(address, 'Confidential NEAR token')
+  if (!isNearFungibleContractId(contractId)) {
+    throw new Error('Confidential transfer asset is unavailable')
+  }
+  return contractId
+}
+
+function nearProtocolAssetId(address: string): string | null {
+  try {
+    return `nep141:${nearDepositContractId(address)}`
+  } catch {
+    return null
+  }
+}
+
 function resolveAsset(asset: AssetRef, tokens: readonly SwapToken[]): SwapToken {
+  const nearProtocolId = asset.chain === 'near' ? nearProtocolAssetId(asset.address) : null
   const evm = /^[1-9]\d*$/.test(asset.chain)
   const identity = evm
     ? getEvmRouteAssetIdentity(
@@ -59,6 +110,7 @@ function resolveAsset(asset: AssetRef, tokens: readonly SwapToken[]): SwapToken 
     )
       return false
     if (asset.chain === 'zcash') return token.assetId === ZEC_ZCASH_ASSET && asset.address === 'zec'
+    if (nearProtocolId !== null) return token.assetId === nearProtocolId
     if (evm)
       return canonicalId !== null && resolveRheaSwapCanonicalAssetId(token.assetId) === canonicalId
     return (
@@ -76,6 +128,45 @@ function resolveAsset(asset: AssetRef, tokens: readonly SwapToken[]): SwapToken 
   })
   if (matches.length !== 1) throw new Error('Confidential transfer asset is unavailable')
   return matches[0]!
+}
+
+function nearBatchAction(action: NearIntentsDepositAction) {
+  return {
+    methodName: action.methodName,
+    args: action.args,
+    gas: action.gas,
+    deposit: action.depositYocto
+  }
+}
+
+/** Estimate batch. Recipient storage is included so Max keeps the registration deposit. */
+function conservativeNearDepositActions(
+  contractId: string,
+  depositAddress: string,
+  amount: string
+): readonly NearIntentsDepositAction[] {
+  if (contractId === WRAP_NEAR_CONTRACT_ID) {
+    return [
+      {
+        methodName: 'storage_deposit',
+        args: { account_id: depositAddress, registration_only: true },
+        gas: NEAR_STORAGE_DEPOSIT_GAS.toString(),
+        depositYocto: NEAR_STORAGE_DEPOSIT_YOCTO.toString()
+      },
+      {
+        methodName: 'ft_transfer',
+        args: { receiver_id: depositAddress, amount },
+        gas: NEAR_FT_TRANSFER_GAS.toString(),
+        depositYocto: NEAR_FT_TRANSFER_DEPOSIT_YOCTO.toString()
+      }
+    ]
+  }
+  return buildNearConfidentialFungibleDepositActions({
+    contractId,
+    depositAddress,
+    amountRaw: BigInt(amount),
+    recipientRegistered: false
+  }).actions
 }
 
 export class PublicConfidentialTransfer {
@@ -168,13 +259,16 @@ export class PublicConfidentialTransfer {
       result.quote
     if (depositMemo || !depositAddress)
       throw new Error('Unsupported confidential deposit instructions')
+    const near = quote.fromChain === 'near'
     const zcash = quote.fromChain === 'zcash'
-    const tx = zcash
-      ? this.zcashTransfer(depositAddress, amountIn)
-      : this.evmTransfer(quote.tokenIn, depositAddress, amountIn, request.sender)
+    const tx = near
+      ? this.nearTransfer(quote.tokenIn, depositAddress, amountIn, request.recipient ?? '')
+      : zcash
+        ? this.zcashTransfer(depositAddress, amountIn)
+        : this.evmTransfer(quote.tokenIn, depositAddress, amountIn, request.sender)
     return {
       router: ROUTER,
-      chainType: zcash ? 'zcash' : 'evm',
+      chainType: near ? 'near' : zcash ? 'zcash' : 'evm',
       isCrossChain: quote.fromChain !== quote.toChain,
       fromChain: quote.fromChain,
       toChain: quote.toChain,
@@ -224,13 +318,23 @@ export class PublicConfidentialTransfer {
     signal?: AbortSignal
   ) {
     const referral = request.extensions?.referral
+    if (!isNoirPublicConfidentialTransferReferral(referral) && referral !== NOIR_SWAP_REFERRAL) {
+      throw new Error('Confidential transfer route is invalid')
+    }
     if (
-      (!isNoirPublicConfidentialTransferReferral(referral) && referral !== NOIR_SWAP_REFERRAL) ||
       request.confidentiality !== 'basic' ||
       !request.recipient ||
-      (!/^[1-9]\d*$/.test(request.fromChain) && request.fromChain !== 'zcash')
+      (!/^[1-9]\d*$/.test(request.fromChain) &&
+        request.fromChain !== 'zcash' &&
+        request.fromChain !== 'near')
     ) {
       throw new Error('Confidential transfer route is invalid')
+    }
+    if (
+      request.fromChain === 'near' &&
+      parseNearAccountId(request.sender, 'Confidential NEAR sender') !== request.sender
+    ) {
+      throw new Error('Confidential NEAR sender is invalid')
     }
     const binding = {
       referral,
@@ -240,8 +344,8 @@ export class PublicConfidentialTransfer {
         ? request.recipient.toLowerCase()
         : request.recipient,
       amountRaw: request.amountIn,
-      depositType: 'ORIGIN_CHAIN',
-      recipientType: 'DESTINATION_CHAIN',
+      depositType: 'ORIGIN_CHAIN' as const,
+      recipientType: 'DESTINATION_CHAIN' as const,
       slippageBps: request.slippageBps
     } as const
     if (scope && isPrivateWithdrawPurpose(scope.purpose)) {
@@ -264,13 +368,36 @@ export class PublicConfidentialTransfer {
     return this.api.quote(
       {
         ...binding,
-        signerId: request.fromChain === 'zcash' ? request.sender : request.sender.toLowerCase(),
+        signerId:
+          request.fromChain === 'zcash' || request.fromChain === 'near'
+            ? request.sender
+            : request.sender.toLowerCase(),
         refundType: 'ORIGIN_CHAIN',
         ...ownership,
         ...(referral === NOIR_SWAP_REFERRAL ? { settlement: 'onchain-transfer' as const } : {})
       },
       signal
     )
+  }
+
+  private nearTransfer(token: AssetRef, depositAddress: string, amount: string, recipient: string) {
+    const accepted = acceptNearDirectDeposit({ depositAddress })
+    if (!accepted.ok || !recipient || accepted.depositAddress === recipient) {
+      throw new Error(
+        accepted.ok
+          ? 'Confidential deposit address cannot be the Incognito account'
+          : accepted.error
+      )
+    }
+    const contractId = nearDepositContractId(token.address)
+    return [
+      {
+        receiverId: contractId,
+        actions: conservativeNearDepositActions(contractId, accepted.depositAddress, amount).map(
+          nearBatchAction
+        )
+      }
+    ]
   }
 
   private zcashTransfer(depositAddress: string, amount: string) {

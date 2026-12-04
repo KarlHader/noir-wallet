@@ -1,16 +1,16 @@
 # Confidential DeFi Development and Troubleshooting
 
-This guide covers local setup, data sources, recovery, and diagnosis for Global PEA, NEAR Confidential Shield, and dApp Confidential transfers. Shield supports mnemonic, imported EVM private-key, and supported Ledger and Keystone EVM accounts on Mainnet. Global PEA requires a mnemonic or imported EVM private-key account. Account capabilities are defined in `packages/extension/src/core/chains/evm/execution-capability.ts`.
+This guide covers local setup, data sources, recovery, and diagnosis for Global PEA, NEAR Confidential Shield, Confidential Send/Swap, and dApp Confidential transfers. Mnemonic and imported EVM keys share the EVM Shield account. An imported NEAR key at account index 0 and a Ledger with NEAR capability sign in with that NEAR address using NEP-413, stored separately from the EVM erc191 session. EVM-only Ledger and Keystone accounts still sign the EVM personal message. Hardware accounts still have no Global PEA. Account capabilities are defined in `packages/extension/src/core/chains/evm/execution-capability.ts`; funding boundaries are enforced in `packages/extension/src/core/services/confidential-funding/`.
 
 ## 1. Account and Balance Model
 
-| Concept                                 | Meaning                                                                                                                                          |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Main                                    | Public EVM account. It signs Confidential login and Intents requests. Deposits can be funded by Main or Global PEA.                              |
-| Confidential                            | NEAR Intents abstract balance associated with the Main signer. It is not an on-chain address and cannot directly sign an EVM transaction.        |
-| Global PEA                              | EVM execution address controlled by an independent WASM child key. It holds on-chain assets and Gas and executes dApp and protocol transactions. |
-| Displayed Private and Shield balances   | Private shows Global PEA on-chain assets; Shield shows the Confidential abstract balance separately.                                             |
-| Directly spendable Confidential balance | Only the Global PEA's `privateOnchainRaw`.                                                                                                       |
+| Concept                                 | Meaning                                                                                                                                                                             |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Main                                    | Public EVM account. It signs EVM Confidential login and Intents requests. A NEAR-to-NEAR route uses the current NEAR account instead. Deposits can be funded by Main or Global PEA. |
+| Confidential                            | NEAR Intents abstract balance associated with the Main signer. It is not an on-chain address and cannot directly sign an EVM transaction.                                           |
+| Global PEA                              | EVM execution address controlled by an independent WASM child key. It holds on-chain assets and Gas and executes dApp and protocol transactions.                                    |
+| Displayed Private and Shield balances   | Private shows Global PEA on-chain assets; Shield shows the Confidential abstract balance separately.                                                                                |
+| Directly spendable Confidential balance | Only the Global PEA's `privateOnchainRaw`.                                                                                                                                          |
 
 The UI separates Public / Private usage modes from Public / Shield / Private asset categories. Internal names such as `private`, `PrivateExecution`, and `privateOnchainRaw` do not make abstract balances spendable from the PEA.
 

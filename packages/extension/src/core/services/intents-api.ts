@@ -1,6 +1,10 @@
 import Big from 'big.js'
 import type { QuoteBinding } from '@/types/wallet'
+import { fetchWithTimeout } from '@/lib/fetch-utils'
+import { assertMainnetProtocolFeature } from '@/lib/runtime-network'
 import type { OneClickViewer } from './near-intents/one-click-order'
+
+const INTENTS_API_BASE = 'https://api.rhea.finance/api/1click'
 
 export interface SwapToken {
   assetId: string
@@ -220,4 +224,20 @@ export type SwapIconRefreshState = Readonly<
 export function isZecToken(token: SwapToken | null): boolean {
   if (!token) return false
   return token.blockchain === 'zec' || token.blockchain === 'zcash'
+}
+
+export async function postExactNearIntentsQuote(
+  body: object,
+  signal?: AbortSignal
+): Promise<unknown> {
+  assertMainnetProtocolFeature('Swap')
+  const response = await fetchWithTimeout(`${INTENTS_API_BASE}/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    timeoutMs: 20000,
+    maxBytes: 1024 * 1024,
+    signal
+  })
+  return response.json() as unknown
 }

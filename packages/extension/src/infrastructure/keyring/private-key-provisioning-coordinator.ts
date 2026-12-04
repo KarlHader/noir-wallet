@@ -7,6 +7,7 @@ import {
   type KeyringCommandPayload
 } from '@/core/keyring/ports'
 import { bytesToHex } from '@/lib/bytes'
+import { formatWalletLogPrefix } from '@/lib/log-format'
 import { parseAccountId, parseAddressId, parseChainAccountId } from '@/core/accounts/domain'
 import {
   parseSupportedBitcoinAddress,
@@ -14,9 +15,15 @@ import {
 } from '@/core/chains/bitcoin'
 import {
   nearImplicitAccountIdFromPublicKey,
+  nearPublicKeyFromImplicitAccountId,
   parseNearAccountId,
   parseNearPublicKey
 } from '@/core/chains/near'
+import {
+  createConfiguredNearRpcClient,
+  discoverNearAccounts,
+  type NearAccountDiscoveryResult
+} from '@/infrastructure/chains/near'
 import { getBitcoinChainId, parseChainId } from '@/core/chains/registry'
 import { parseSolanaPublicKey } from '@/core/chains/solana'
 import {
@@ -95,11 +102,24 @@ export interface PrivateKeyProvisioningResult {
   readonly accountId: string
 }
 
+export interface ImportedNearAccountDiscoveryInput {
+  readonly network: Network
+  readonly publicKey: string
+}
+
 export interface PrivateKeyProvisioningCoordinatorOptions {
   readonly credentialRepository: CredentialRepository
   readonly storageRepository: StorageV2Repository
   readonly now?: () => number
   readonly createEpochId?: () => string
+  readonly discoverNearAccounts?: (
+    input: ImportedNearAccountDiscoveryInput
+  ) => Promise<NearAccountDiscoveryResult>
+}
+
+export interface ReconcileImportedNearAccountsResult {
+  readonly status: 'unchanged' | 'synchronized'
+  readonly upgradedAccounts: number
 }
 
 interface DerivedPublicAccount {
@@ -128,6 +148,7 @@ interface ProvisioningIdentity {
 }
 
 const PRIVATE_KEY_VAULT_FORMAT_VERSION = 2
+const MAX_NEAR_RECONCILE_ATTEMPTS = 3
 const TEXT_ENCODER = new TextEncoder()
 const BITCOIN_ADDRESS_TYPES = Object.freeze(['p2pkh', 'p2sh-p2wpkh', 'p2wpkh', 'p2tr'] as const)
 
@@ -198,7 +219,66 @@ function assertAdvanced(status: string, label: string): void {
 }
 
 function entityId(identity: ProvisioningIdentity, kind: string, scope: string): string {
-  return `${kind}:private-key-v2:${identity.suffix}:${scope}`
+  return entityIdFromSuffix(identity.suffix, kind, scope)
+}
+
+function entityIdFromSuffix(suffix: string, kind: string, scope: string): string {
+  return `${kind}:private-key-v2:${suffix}:${scope}`
+}
+
+function privateKeyIdentitySuffix(keyDomainId: string): string {
+  const prefix = 'wallet:private-key-v2:'
+  if (!keyDomainId.startsWith(prefix)) {
+    throw new Error('Imported NEAR account is not a private-key Wallet')
+  }
+  const hash = keyDomainId.slice(prefix.length)
+  if (!/^[0-9a-f]{64}$/.test(hash)) {
+    throw new Error('Imported NEAR account is not a private-key Wallet')
+  }
+  return hash.slice(0, 32)
+}
+
+async function discoverConfiguredNearAccounts(
+  input: ImportedNearAccountDiscoveryInput
+): Promise<NearAccountDiscoveryResult> {
+  const config = getNearNetworkConfig(input.network)
+  return discoverNearAccounts({
+    network: input.network,
+    publicKey: input.publicKey,
+    rpc: createConfiguredNearRpcClient({ chainId: config.chainId, rpcUrl: config.rpcUrl })
+  })
+}
+
+function withDiscoveredNearAccounts(
+  derived: readonly DerivedPublicAccount[],
+  discovered: NearAccountDiscoveryResult | null
+): readonly DerivedPublicAccount[] {
+  if (discovered === null || discovered.primaryAccountId === discovered.implicitAccountId) {
+    return derived
+  }
+  const nearAccounts = derived.filter(item => item.addressScheme === 'near')
+  const source = nearAccounts[0]
+  if (
+    nearAccounts.length !== 1 ||
+    source === undefined ||
+    source.address !== discovered.implicitAccountId ||
+    !discovered.accountIds.includes(discovered.primaryAccountId) ||
+    !discovered.accountIds.includes(discovered.implicitAccountId)
+  ) {
+    throw new Error('Imported NEAR private-key account is invalid')
+  }
+  const replacement = discovered.accountIds.map(accountId =>
+    Object.freeze({ ...source, address: accountId })
+  )
+  return Object.freeze(derived.flatMap(item => (item === source ? replacement : [item])))
+}
+
+interface NearIdentityUpgrade {
+  readonly chainAccountId: StorageV2Snapshot['chainAccounts'][number]['id']
+  readonly primaryAccountId: string
+  readonly accountIds: readonly string[]
+  readonly suffix: string
+  readonly chainId: string
 }
 
 function rawBitcoinAddressType(addressType: BitcoinSupportedAddressType) {
@@ -365,14 +445,22 @@ function buildSnapshot(
     })
     addresses.push(
       ...items.map(item => ({
-        id: parseAddressId(entityId(identity, 'address', `${chainId}:${item.addressScheme}`)),
+        id: parseAddressId(
+          entityId(
+            identity,
+            'address',
+            items.filter(candidate => candidate.addressScheme === item.addressScheme).length > 1
+              ? `${chainId}:${item.addressScheme}:${item.address}`
+              : `${chainId}:${item.addressScheme}`
+          )
+        ),
         chainAccountId,
         value: item.address,
         scheme: item.addressScheme,
         purpose:
           item.addressScheme === 'evm' ||
           item.addressScheme === 'solana' ||
-          item.addressScheme === 'near'
+          (item.addressScheme === 'near' && item === preferred)
             ? ('identity' as const)
             : ('receive' as const),
         derivation: { scheme: 'imported', path: 'm' },
@@ -421,11 +509,15 @@ function buildSnapshot(
 export class PrivateKeyProvisioningCoordinator {
   private readonly now: () => number
   private readonly createEpochId: () => string
+  private readonly discoverNearAccounts: (
+    input: ImportedNearAccountDiscoveryInput
+  ) => Promise<NearAccountDiscoveryResult>
   private queue: Promise<void> = Promise.resolve()
 
   constructor(private readonly options: PrivateKeyProvisioningCoordinatorOptions) {
     this.now = options.now ?? Date.now
     this.createEpochId = options.createEpochId ?? (() => crypto.randomUUID())
+    this.discoverNearAccounts = options.discoverNearAccounts ?? discoverConfiguredNearAccounts
   }
 
   provision(input: PrivateKeyProvisioningInput): Promise<PrivateKeyProvisioningResult> {
@@ -441,11 +533,14 @@ export class PrivateKeyProvisioningCoordinator {
     const result = this.queue
       .catch(() => {})
       .then(async () => {
-        const { derived } = await this.derive(input)
+        const { derived, scope } = await this.derive(input)
+        const discovered = await this.lookupNearBinding(input.network, scope, derived)
+        const presented = withDiscoveredNearAccounts(derived, discovered)
+        const primaryNear = presented.find(item => item.addressScheme === 'near')
         return Object.freeze({
           chainFamily: input.chainFamily,
           addresses: Object.freeze(
-            derived.map(item =>
+            presented.map(item =>
               Object.freeze({
                 chainId: item.chainId,
                 address: item.address,
@@ -453,8 +548,8 @@ export class PrivateKeyProvisioningCoordinator {
                 preferredForReceive:
                   item.addressScheme === 'evm' ||
                   item.addressScheme === 'solana' ||
-                  item.addressScheme === 'near' ||
-                  item.addressScheme === 'bitcoin-p2wpkh'
+                  item.addressScheme === 'bitcoin-p2wpkh' ||
+                  item === primaryNear
               })
             )
           )
@@ -669,7 +764,18 @@ export class PrivateKeyProvisioningCoordinator {
       ) {
         throw new Error('Existing imported Wallet credential source is inconsistent')
       }
-      return this.result('already-committed', source, keyDomainId, existingSet.record.transactionId)
+      await this.reconcileImplicitNearAccountsNow(input.network)
+      const activeAfterReconcile = await this.options.storageRepository.getActivePointer()
+      const reconciled = activeAfterReconcile
+        ? await this.options.storageRepository.getSnapshot(activeAfterReconcile.generationId)
+        : null
+      if (!reconciled) throw new Error('Active Storage V2 generation is missing')
+      return this.result(
+        'already-committed',
+        reconciled,
+        keyDomainId,
+        existingSet.record.transactionId
+      )
     }
     const transactionFingerprint = await sha256(
       JSON.stringify([
@@ -702,6 +808,8 @@ export class PrivateKeyProvisioningCoordinator {
       `storage-v2:private-key-v2:${sourceFingerprint}`
     )
     const createdAt = this.now()
+    const nearAccounts = await this.lookupNearBinding(input.network, scope, derived)
+    const presented = withDiscoveredNearAccounts(derived, nearAccounts)
     const accountId = parseAccountId(entityId(identity, 'account', '0'))
     const firstDerivedAccount = derived[0]
     if (!firstDerivedAccount) throw new Error('Imported private-key Wallet has no public account')
@@ -777,7 +885,7 @@ export class PrivateKeyProvisioningCoordinator {
       identity,
       scope,
       input.displayName,
-      derived,
+      presented,
       generationId,
       sourceFingerprint,
       createdAt
@@ -825,6 +933,246 @@ export class PrivateKeyProvisioningCoordinator {
       keyDomainId: identity.keyDomainId,
       accountId
     })
+  }
+
+  reconcileImplicitNearAccounts(network: Network): Promise<ReconcileImportedNearAccountsResult> {
+    const result = this.queue
+      .catch(() => {})
+      .then(() => this.reconcileImplicitNearAccountsNow(network))
+    this.queue = result.then(
+      () => undefined,
+      () => undefined
+    )
+    return result
+  }
+
+  private async lookupNearBinding(
+    network: Network,
+    scope: PrivateKeyCredentialScope,
+    derived: readonly DerivedPublicAccount[]
+  ): Promise<NearAccountDiscoveryResult | null> {
+    if (scope.chainFamily !== 'near') return null
+    const nearAccounts = derived.filter(item => item.addressScheme === 'near')
+    const account = nearAccounts[0]
+    if (nearAccounts.length !== 1 || account === undefined) {
+      throw new Error('Imported NEAR private-key account is invalid')
+    }
+    const implicitAccountId = nearImplicitAccountIdFromPublicKey(account.publicKey)
+    if (account.address !== implicitAccountId) {
+      throw new Error('Imported NEAR private-key account is invalid')
+    }
+    try {
+      const discovered = await this.discoverNearAccounts({
+        network,
+        publicKey: account.publicKey
+      })
+      if (discovered.implicitAccountId !== implicitAccountId) {
+        throw new Error('Imported NEAR private-key account is invalid')
+      }
+      return discovered
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === 'Imported NEAR private-key account is invalid'
+      ) {
+        throw error
+      }
+      console.warn(
+        'NEAR named account discovery failed; the implicit account remains available for retry',
+        error
+      )
+      return null
+    }
+  }
+
+  private async reconcileImplicitNearAccountsNow(
+    network: Network
+  ): Promise<ReconcileImportedNearAccountsResult> {
+    for (let attempt = 0; attempt < MAX_NEAR_RECONCILE_ATTEMPTS; attempt += 1) {
+      const pointer = await this.options.storageRepository.getActivePointer()
+      if (!pointer) {
+        return Object.freeze({ status: 'unchanged', upgradedAccounts: 0 })
+      }
+      const source = await this.options.storageRepository.getSnapshot(pointer.generationId)
+      if (!source) throw new Error('Active Storage V2 generation is missing')
+      const upgrades = await this.collectImplicitNearUpgrades(source, network)
+      if (upgrades.length === 0) {
+        return Object.freeze({ status: 'unchanged', upgradedAccounts: 0 })
+      }
+      const committed = await this.commitNearUpgrades(source, pointer.generationId, upgrades)
+      if (committed === 'committed') {
+        return Object.freeze({ status: 'synchronized', upgradedAccounts: upgrades.length })
+      }
+      if (committed === 'retry') continue
+      throw new Error(`Imported NEAR account update failed: ${committed}`)
+    }
+    throw new Error('Imported NEAR account update changed concurrently too many times')
+  }
+
+  private async collectImplicitNearUpgrades(
+    source: StorageV2Snapshot,
+    network: Network
+  ): Promise<readonly NearIdentityUpgrade[]> {
+    const nearChainId = parseChainId(getNearNetworkConfig(network).chainId).id
+    const upgrades: NearIdentityUpgrade[] = []
+    for (const keyDomain of source.keyDomains) {
+      if (keyDomain.source.kind !== 'private-key' || keyDomain.source.chainFamily !== 'near') {
+        continue
+      }
+      const chainAccount = source.chainAccounts.find(
+        item => item.scope.keyDomainId === keyDomain.id && item.scope.chainId === nearChainId
+      )
+      if (!chainAccount || chainAccount.identity.kind !== 'account-identifier') continue
+      if (!/^[0-9a-f]{64}$/.test(chainAccount.identity.value)) continue
+      let publicKey: string
+      try {
+        publicKey = nearPublicKeyFromImplicitAccountId(chainAccount.identity.value)
+      } catch (error) {
+        console.warn(
+          `${formatWalletLogPrefix('Wallet', keyDomain.id)} NEAR implicit account could not be reconciled`,
+          error
+        )
+        continue
+      }
+      let discovered: NearAccountDiscoveryResult
+      try {
+        discovered = await this.discoverNearAccounts({ network, publicKey })
+      } catch (error) {
+        console.warn(
+          `${formatWalletLogPrefix('Wallet', keyDomain.id)} NEAR named account discovery failed; using the implicit account`,
+          error
+        )
+        continue
+      }
+      if (
+        discovered.implicitAccountId !== chainAccount.identity.value ||
+        discovered.primaryAccountId === discovered.implicitAccountId ||
+        !discovered.accountIds.includes(discovered.primaryAccountId) ||
+        !discovered.accountIds.includes(discovered.implicitAccountId) ||
+        new Set(discovered.accountIds).size !== discovered.accountIds.length
+      ) {
+        continue
+      }
+      upgrades.push({
+        chainAccountId: chainAccount.id,
+        primaryAccountId: parseNearAccountId(discovered.primaryAccountId),
+        accountIds: discovered.accountIds.map(accountId => parseNearAccountId(accountId)),
+        suffix: privateKeyIdentitySuffix(keyDomain.id),
+        chainId: nearChainId
+      })
+    }
+    return upgrades
+  }
+
+  private async commitNearUpgrades(
+    source: StorageV2Snapshot,
+    expectedGenerationId: StorageV2Snapshot['manifest']['generationId'],
+    upgrades: readonly NearIdentityUpgrade[]
+  ): Promise<'committed' | 'retry' | string> {
+    const byChainAccount = new Map(upgrades.map(item => [item.chainAccountId, item]))
+    const nextChainAccounts = source.chainAccounts.map(account => {
+      const upgrade = byChainAccount.get(account.id)
+      if (!upgrade) return account
+      return {
+        ...account,
+        identity: { kind: 'account-identifier' as const, value: upgrade.primaryAccountId }
+      }
+    })
+    const replaced = new Set(byChainAccount.keys())
+    const nextAddresses = [
+      ...source.addresses.filter(address => !replaced.has(address.chainAccountId)),
+      ...upgrades.flatMap(upgrade =>
+        upgrade.accountIds.map(accountId => ({
+          id: parseAddressId(
+            entityIdFromSuffix(
+              upgrade.suffix,
+              'address',
+              upgrade.accountIds.length > 1
+                ? `${upgrade.chainId}:near:${accountId}`
+                : `${upgrade.chainId}:near`
+            )
+          ),
+          chainAccountId: upgrade.chainAccountId,
+          value: accountId,
+          scheme: 'near' as const,
+          purpose:
+            accountId === upgrade.primaryAccountId ? ('identity' as const) : ('receive' as const),
+          derivation: { scheme: 'imported' as const, path: 'm' },
+          rotatable: false,
+          preferredForReceive: accountId === upgrade.primaryAccountId,
+          privacy: 'transparent' as const,
+          walletCompatibility: 'broad' as const
+        }))
+      )
+    ]
+    const sourceFingerprint = parseStorageV2SourceFingerprint(
+      await sha256(
+        JSON.stringify({
+          schema: 'imported-near-account-v1',
+          sourceGenerationId: source.manifest.generationId,
+          accounts: upgrades.map(item => [
+            item.chainAccountId,
+            item.primaryAccountId,
+            item.accountIds
+          ])
+        })
+      )
+    )
+    const generationId = parseStorageV2GenerationId(
+      `storage-v2:imported-near-accounts:${sourceFingerprint}`
+    )
+    const timestamp = Math.max(source.manifest.verifiedAt ?? 0, this.now())
+    const target = parseStorageV2Snapshot({
+      manifest: {
+        ...source.manifest,
+        generationId,
+        sourceFingerprint,
+        counts: {
+          keyDomains: source.keyDomains.length,
+          accounts: source.accounts.length,
+          chainAccounts: nextChainAccounts.length,
+          addresses: nextAddresses.length
+        },
+        createdAt: timestamp,
+        verifiedAt: timestamp
+      },
+      keyDomains: source.keyDomains,
+      accounts: source.accounts,
+      chainAccounts: nextChainAccounts,
+      addresses: nextAddresses
+    })
+    await this.options.storageRepository.stage(target)
+    let status: string
+    try {
+      status = await commitCredentialBoundStorageV2Pointer(
+        this.options.storageRepository,
+        this.options.credentialRepository,
+        {
+          schemaVersion: STORAGE_V2_SCHEMA_VERSION,
+          generationId,
+          sourceFingerprint,
+          committedAt: timestamp
+        },
+        expectedGenerationId
+      )
+    } catch (error) {
+      if (
+        (await this.options.storageRepository.getActivePointer())?.generationId === generationId
+      ) {
+        return 'committed'
+      }
+      await this.options.storageRepository.discardUncommittedGeneration(generationId)
+      throw error
+    }
+    if (status === 'committed') return 'committed'
+    if (status === 'active-generation-changed') {
+      const active = await this.options.storageRepository.getActivePointer()
+      if (active?.generationId === generationId) return 'committed'
+      await this.options.storageRepository.discardUncommittedGeneration(generationId)
+      return 'retry'
+    }
+    await this.options.storageRepository.discardUncommittedGeneration(generationId)
+    return status
   }
 
   private result(

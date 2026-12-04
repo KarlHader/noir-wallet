@@ -1,4 +1,5 @@
 import type { SwapToken } from '@/core/services/intents-api'
+import { swapTokenBalanceKey } from './swap-page-model'
 import { parseTokenBalanceDecimal } from './token-balance-format'
 
 interface RankedToken {
@@ -16,14 +17,20 @@ interface TokenBalanceOrderOptions {
   readonly defaultOrder?: ReadonlyMap<string, number>
 }
 
+function tokenOrderKey(token: SwapToken): string {
+  return `${token.blockchain}:${token.assetId}`
+}
+
 function rankToken(
   token: SwapToken,
   index: number,
   { balances, priceForToken }: TokenBalanceOrderOptions
 ): RankedToken {
-  const hasBalance = balances?.has(token.assetId) ?? false
-  const amount = hasBalance ? parseTokenBalanceDecimal(balances?.get(token.assetId)) : null
-  const price = amount?.gt(0) ? parseTokenBalanceDecimal(priceForToken?.(token)) : null
+  const balanceKey = swapTokenBalanceKey(token)
+  const hasBalance = balances?.has(balanceKey) ?? false
+  const amount = hasBalance ? parseTokenBalanceDecimal(balances?.get(balanceKey)) : null
+  const quoted = priceForToken ? priceForToken(token) : token.price
+  const price = amount?.gt(0) ? parseTokenBalanceDecimal(quoted) : null
   const fiatValue = price?.gt(0) ? (amount?.times(price) ?? null) : null
   const tier = fiatValue?.gt(0) ? 0 : amount?.gt(0) ? 1 : hasBalance ? 2 : 3
   return Object.freeze({ token, index, tier, amount, fiatValue })
@@ -43,8 +50,8 @@ export function sortTokensByBalanceValue(
       .sort((left, right) => {
         if (left.tier !== right.tier) return left.tier - right.tier
         if (previousOrder) {
-          const leftIndex = previousOrder.get(`${left.token.blockchain}:${left.token.assetId}`)
-          const rightIndex = previousOrder.get(`${right.token.blockchain}:${right.token.assetId}`)
+          const leftIndex = previousOrder.get(tokenOrderKey(left.token))
+          const rightIndex = previousOrder.get(tokenOrderKey(right.token))
           if (leftIndex !== undefined || rightIndex !== undefined) {
             if (leftIndex === undefined) return 1
             if (rightIndex === undefined) return -1
@@ -58,10 +65,8 @@ export function sortTokensByBalanceValue(
           return left.amount.gt(right.amount) ? -1 : 1
         }
         if (defaultOrder) {
-          const leftOrder =
-            defaultOrder.get(`${left.token.blockchain}:${left.token.assetId}`) ?? Infinity
-          const rightOrder =
-            defaultOrder.get(`${right.token.blockchain}:${right.token.assetId}`) ?? Infinity
+          const leftOrder = defaultOrder.get(tokenOrderKey(left.token)) ?? Infinity
+          const rightOrder = defaultOrder.get(tokenOrderKey(right.token)) ?? Infinity
           if (leftOrder !== rightOrder) return leftOrder < rightOrder ? -1 : 1
         }
         const symbolOrder = left.token.symbol.localeCompare(right.token.symbol)

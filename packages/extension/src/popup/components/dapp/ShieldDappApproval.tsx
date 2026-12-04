@@ -2,9 +2,13 @@ import { formatSortAddress } from '@/lib/format'
 import { Button } from '../ui/button'
 import { WarningBox } from '../ui/WarningBox'
 import { ApprovalWindowLayout } from './ApprovalWindowLayout'
-import { QuoteFeeAmount } from '../transaction/QuoteFeeAmount'
-import { AmountDisplay } from '../common/AmountDisplay'
-import { ApprovalDetailCard, DAppRequestHeader } from './ApprovalRequestPresentation'
+import { ShieldProviderLogo } from '../portfolio/shield-providers'
+import {
+  ApprovalDetailCard,
+  ConnectionPermissionSummary,
+  DAppConnectionHeader,
+  DAppRequestHeader
+} from './ApprovalRequestPresentation'
 
 type ShieldDappApprovalAction = 'shieldReceive' | 'shieldTransfer'
 
@@ -36,7 +40,6 @@ export function ShieldDappApproval(props: ShieldDappApprovalProps) {
   const expectedSymbolText = readText(record, 'expectedSymbol')
   const expectedSymbol = expectedSymbolText.length > 0 ? expectedSymbolText : symbol
   const quoteDifference = readText(record, 'quoteDifference')
-  const feeBps = Number(readText(record, 'feeBps'))
   const networkFee = readText(record, 'networkFee')
   const networkFeeSymbol = readText(record, 'networkFeeSymbol')
   const destinationSymbolValue = record.destinationSymbol
@@ -145,24 +148,20 @@ export function ShieldDappApproval(props: ShieldDappApprovalProps) {
                   {expectedReceive} {expectedSymbol}
                 </span>
               </div>
-              {quoteDifference.length > 0 || feeBps > 0 ? (
+              {quoteDifference.length > 0 ? (
                 <div className="flex justify-between gap-3">
-                  <span className="text-muted">Fee</span>
-                  <span className="text-right">
-                    <QuoteFeeAmount
-                      sourceAmountRaw={readText(record, 'feeSourceAmountRaw')}
-                      decimals={Number(readText(record, 'feeSourceDecimals'))}
-                      symbol={symbol}
-                      bps={feeBps}
-                      fallbackAmount={quoteDifference || null}
-                    />
+                  <span className="text-muted">Quote difference</span>
+                  <span className="font-sans tabular-nums">
+                    {quoteDifference} {symbol}
                   </span>
                 </div>
               ) : null}
               {networkFee.length > 0 && networkFeeSymbol.length > 0 ? (
                 <div className="flex justify-between gap-3">
-                  <span className="text-muted">Network fee</span>
-                  <AmountDisplay value={networkFee} symbol={networkFeeSymbol} profile="fee" />
+                  <span className="text-muted">Max network fee</span>
+                  <span className="font-sans tabular-nums">
+                    {networkFee} {networkFeeSymbol}
+                  </span>
                 </div>
               ) : null}
             </div>

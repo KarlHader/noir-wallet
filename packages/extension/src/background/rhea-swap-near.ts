@@ -2,7 +2,20 @@ import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import type { ChainEndpointSettings } from '@/core/chains/chain-endpoint-settings'
 import { resolveNearRuntimeNetworkConfig } from '@/core/chains/solana-near-runtime-config'
 import { parseAccountId } from '@/core/accounts/domain'
-import { parseNearAccountId, parseNearBase58 } from '@/core/chains/near'
+import {
+  buildNearConfidentialFungibleDepositActions,
+  buildNearIntentsDepositActions,
+  isNearFungibleContractId,
+  NEAR_MAINNET_NATIVE_ASSET_ID,
+  NEAR_MAINNET_WRAPPED_ASSET_ID,
+  nearAccountStorageReserveYocto,
+  nearPublicKeyFromImplicitAccountId,
+  parseNearAccountId,
+  parseNearBase58,
+  supportsNearPrivateExecution,
+  WRAP_NEAR_CONTRACT_ID,
+  type NearIntentsDepositAction
+} from '@/core/chains/near'
 import { parseKeyDomainId } from '@/core/keyring/domain'
 import { parseSigningCommandId, type SigningCommandId } from '@/core/keyring/ports'
 import type {
@@ -13,15 +26,25 @@ import type {
 import type { RheaSwapService } from './rhea-swap-service'
 import {
   isNearWrapSwapSource,
-  prependRheaSwapNearWrap
+  nearDirectNativeHoldYocto,
+  nearSwapNativeRequiredYocto,
+  prependRheaSwapNearWrap,
+  spendRheaSwapWrappedNear,
+  type NearWrapTransaction
 } from '@/core/services/rhea-swap/rhea-swap-near-wrap'
+import { NEAR_INCOGNITO_UNFUNDED_ERROR } from '@/core/services/rhea-swap/rhea-swap-near-private-route'
+import { acceptNearDirectDeposit } from '@/core/chains/near/near-incognito-move'
 import {
   parseRheaSwapTransactionBinding,
+  parseTransactionId,
   type RheaSwapTransactionBinding,
-  type TransactionAccountScope
+  type TransactionAccountScope,
+  type TransactionFailureCode
 } from '@/core/transactions/domain'
 import {
   createConfiguredNearRpcClient,
+  formatNearBalanceShortage,
+  NearRpcError,
   type NearBroadcastRpc,
   type NearReadRpc
 } from '@/infrastructure/chains/near'
@@ -34,7 +57,11 @@ import {
 import type { TransactionRepository } from '@/ports/repositories'
 import { credentialSession } from './credential-session'
 import { nearLedgerSigningBridge } from './ledger-signing-bridge'
-import { encodeNearDAppFunctionArgs, parseNearDAppTransactionBatch } from './near-dapp-codecs'
+import {
+  encodeNearDAppFunctionArgs,
+  parseNearDAppTransactionBatch,
+  type NearTransactionRequest
+} from './near-dapp-codecs'
 import { loadActiveNearTransferContext, type ActiveNearTransferContext } from './near-transfer'
 import { NEAR_TRANSACTION_MONITOR_ALARM } from './native-transaction-monitor'
 import { RHEA_SWAP_TRANSACTION_MONITOR_ALARM } from './rhea-swap-transaction-monitor'
@@ -45,6 +72,7 @@ import {
 } from './rhea-swap-pending-store'
 import {
   applyRheaSwapNativeBroadcast,
+  applyRheaSwapNativeFailure,
   completeRheaSwapExecution,
   persistRheaSwapNativeGraph,
   recoverRheaSwapExecutions,
@@ -53,6 +81,41 @@ import {
 
 const MAXIMUM_U64 = 18_446_744_073_709_551_615n
 const MAXIMUM_SIGNED_TRANSACTION_BYTES = 256 * 1024
+const RETRYABLE_NEAR_BROADCAST_CODES = new Set([
+  'timeout',
+  'network-unavailable',
+  'rate-limited',
+  'cancelled'
+])
+const NEAR_NATIVE_HOLD_TOKENS = new Set([
+  'native',
+  'near',
+  'wrap.near',
+  'nep141:wrap.near',
+  'near:mainnet/nep141:wrap.near'
+])
+
+function isNearNativeHoldToken(tokenIn: string): boolean {
+  return NEAR_NATIVE_HOLD_TOKENS.has(tokenIn)
+}
+
+class NearSwapCommitError extends Error {
+  readonly failureCode: Extract<TransactionFailureCode, 'invalid' | 'reverted'>
+
+  constructor(
+    message: string,
+    failureCode: Extract<TransactionFailureCode, 'invalid' | 'reverted'>
+  ) {
+    super(message)
+    this.name = 'NearSwapCommitError'
+    this.failureCode = failureCode
+  }
+}
+
+function isRetryableNearBroadcastError(error: unknown): boolean {
+  if (error instanceof NearRpcError) return RETRYABLE_NEAR_BROADCAST_CODES.has(error.code)
+  return !(error instanceof NearSwapCommitError)
+}
 
 type PendingNearCommand = Readonly<{
   commandId: SigningCommandId
@@ -246,13 +309,21 @@ async function fingerprintBatch(fingerprints: readonly string[]): Promise<string
 export interface RheaSwapNearCoordinatorOptions {
   readonly service: Pick<
     RheaSwapService,
-    'readNearTransactionBatchPlan' | 'recordTransactionSubmission' | 'reportSubmission' | 'discard'
+    | 'readNearTransactionBatchPlan'
+    | 'readPreparedBuild'
+    | 'readQuoteSecurityContext'
+    | 'recordTransactionSubmission'
+    | 'reportSubmission'
+    | 'discard'
   >
   readonly signer: Pick<NearMultichainSigningClient, 'prepare' | 'confirm' | 'cancel'>
   readonly rpc: Pick<
     NearReadRpc,
     | 'assertExpectedChain'
     | 'getAccessKey'
+    | 'getAccount'
+    | 'getGasPrice'
+    | 'getNativeTransferCostConfig'
     | 'getTransactionStatus'
     | 'getFungibleTokenBalance'
     | 'isFungibleTokenAccountRegistered'
@@ -261,6 +332,10 @@ export interface RheaSwapNearCoordinatorOptions {
   readonly pending: RheaSwapPendingStore<PendingNearExecution>
   readonly repository: Pick<TransactionRepository, 'create' | 'get' | 'applySegmentEvent'>
   readonly loadContext: () => Promise<ActiveNearTransferContext | null>
+  readonly deriveNearPea?: (
+    keyDomainId: ActiveNearTransferContext['chainAccount']['scope']['keyDomainId'],
+    accountIndex: number
+  ) => Promise<Readonly<{ readonly address: string }>>
   readonly scheduleMonitoring: () => Promise<void>
   readonly now?: () => number
   readonly createId?: () => string
@@ -281,8 +356,29 @@ export class RheaSwapNearCoordinator {
     bindingValue: unknown
   ): Promise<RheaSwapNearTransactionBatchReview> {
     const plan = await this.options.service.readNearTransactionBatchPlan(quoteHandle)
+    const build = await this.options.service.readPreparedBuild(quoteHandle)
+    if (
+      build.request?.confidentiality === 'basic' &&
+      build.fromChain === 'near' &&
+      build.toChain === 'near'
+    ) {
+      const rawDeposit =
+        build.raw.deposit && typeof build.raw.deposit === 'object'
+          ? (build.raw.deposit as { memo?: unknown; depositMemo?: unknown })
+          : undefined
+      const text = (value: unknown) => (typeof value === 'string' ? value : undefined)
+      const executionAddress =
+        'depositAddress' in build.execution ? build.execution.depositAddress : undefined
+      const accepted = acceptNearDirectDeposit({
+        depositAddress: build.deposit?.depositAddress ?? executionAddress,
+        memo: text(rawDeposit?.memo) ?? text(build.raw.memo),
+        depositMemo: text(rawDeposit?.depositMemo) ?? text(build.raw.depositMemo)
+      })
+      if (!accepted.ok) throw new Error(accepted.error)
+    }
     const binding = parseRheaSwapTransactionBinding(bindingValue)
-    const { context, sender } = await this.loadSupportedContext()
+    const identity = await this.resolveSigningIdentity(binding.sender)
+    const { context, sender } = identity
     this.assertBinding(plan, binding, sender, context.chainAccount.scope.chainId)
     const originalRequests = parseNearDAppTransactionBatch([
       {
@@ -294,8 +390,14 @@ export class RheaSwapNearCoordinator {
       }
     ])
     await this.options.rpc.assertExpectedChain()
+    const directDeposit = await this.publicPrivateMoveDeposit(quoteHandle, sender, binding, plan)
     let requests = originalRequests
-    if (
+    if (directDeposit) {
+      requests = directDeposit
+      if (binding.origin.assetId === NEAR_MAINNET_NATIVE_ASSET_ID) {
+        await this.assertNativeNearBalance(sender, requests)
+      }
+    } else if (
       isNearWrapSwapSource(
         context.chainAccount.scope.chainId,
         binding.origin.assetId,
@@ -303,27 +405,30 @@ export class RheaSwapNearCoordinator {
         plan.tokenIn
       )
     ) {
-      const [balance, registered] = await Promise.all([
-        this.options.rpc.getFungibleTokenBalance('wrap.near', sender),
-        this.options.rpc.isFungibleTokenAccountRegistered('wrap.near', sender)
-      ])
+      requests = await this.nativeNearWrapBatch(plan, sender, originalRequests)
+      await this.assertNativeNearBalance(sender, requests)
+    } else if (binding.origin.assetId === NEAR_MAINNET_WRAPPED_ASSET_ID) {
+      const balance = await this.options.rpc.getFungibleTokenBalance('wrap.near', sender)
       if (
         balance.contractId !== 'wrap.near' ||
         balance.accountId !== sender ||
-        typeof registered !== 'boolean'
+        !/^(?:0|[1-9][0-9]*)$/.test(balance.amountRaw)
       ) {
         throw new Error('RHEA Swap NEAR wrapped balance does not match the signer')
       }
-      requests = prependRheaSwapNearWrap({
-        transactions: originalRequests,
-        amountIn: plan.amountIn,
-        wrappedBalanceRaw: balance.amountRaw,
-        registered
-      })
+      const spent = spendRheaSwapWrappedNear(originalRequests)
+      if (BigInt(balance.amountRaw) < spent.amountRaw) {
+        throw new Error('wNEAR balance is insufficient')
+      }
+      requests = spent.transactions
     }
-    const accessKey = await this.options.rpc.getAccessKey(sender, context.publicKey)
+    const accessKey = await this.options.rpc.getAccessKey(sender, identity.publicKey)
     if (!accessKey || accessKey.permission.kind !== 'full-access') {
-      throw new Error('RHEA Swap NEAR execution requires an active full-access key')
+      throw new Error(
+        identity.kind === 'pea-near-transaction'
+          ? NEAR_INCOGNITO_UNFUNDED_ERROR
+          : 'RHEA Swap NEAR execution requires an active full-access key'
+      )
     }
     const baseNonce = BigInt(accessKey.nonce)
     if (baseNonce + BigInt(requests.length) > MAXIMUM_U64) {
@@ -333,7 +438,7 @@ export class RheaSwapNearCoordinator {
     try {
       for (const [index, request] of requests.entries()) {
         const command = await this.options.signer.prepare(context.chainAccount.scope.keyDomainId, {
-          kind: 'near-transaction',
+          kind: identity.kind,
           chainId: context.chainAccount.scope.chainId,
           accountIndex: context.accountIndex,
           transaction: Object.freeze({
@@ -449,7 +554,7 @@ export class RheaSwapNearCoordinator {
     fingerprint: string
   ): Promise<RheaSwapSignedOrderResult> {
     let pending = await this.requirePending(quoteHandle, fingerprint)
-    const { context, sender } = await this.loadSupportedContext()
+    const { context, sender } = await this.resolveSigningIdentity(pending.sender)
     if (
       sender !== pending.sender ||
       context.chainAccount.scope.chainId !== pending.chainId ||
@@ -457,6 +562,48 @@ export class RheaSwapNearCoordinator {
       context.chainAccount.scope.accountId !== pending.scope.accountId
     ) {
       throw new Error('The active Account changed before RHEA Swap signing')
+    }
+    if (pending.binding.origin.assetId === NEAR_MAINNET_NATIVE_ASSET_ID) {
+      const transactionId = parseTransactionId(`tx:rhea-near:${pending.graphSuffix}`)
+      const existing = await this.options.repository.get(pending.scope, transactionId)
+      const wrapAlreadyBroadcast = existing?.segments.some(
+        segment =>
+          segment.role === 'origin' &&
+          (segment.status === 'broadcast' ||
+            segment.status === 'confirming' ||
+            segment.status === 'final')
+      )
+      if (!wrapAlreadyBroadcast) {
+        try {
+          const plan = await this.options.service.readNearTransactionBatchPlan(quoteHandle)
+          this.assertBinding(plan, pending.binding, sender, pending.chainId)
+          const directDeposit = await this.publicPrivateMoveDeposit(
+            quoteHandle,
+            sender,
+            pending.binding,
+            plan
+          )
+          const requests =
+            directDeposit ??
+            (await this.nativeNearWrapBatch(
+              plan,
+              sender,
+              parseNearDAppTransactionBatch([
+                {
+                  transactions: plan.transactions.map(transaction => ({
+                    ...(transaction.signerId === null ? {} : { signerId: transaction.signerId }),
+                    receiverId: transaction.receiverId,
+                    actions: transaction.actions
+                  }))
+                }
+              ])
+            ))
+          await this.assertNativeNearBalance(sender, requests)
+        } catch (error) {
+          await this.options.pending.delete(quoteHandle)
+          throw error
+        }
+      }
     }
     if (pending.signedTransactions.length < pending.commands.length) {
       const plan = await this.options.service.readNearTransactionBatchPlan(quoteHandle)
@@ -524,16 +671,53 @@ export class RheaSwapNearCoordinator {
         }
         continue
       }
+      if (origin.status === 'failed') {
+        await this.options.pending.delete(quoteHandle)
+        throw new NearSwapCommitError(
+          'RHEA Swap NEAR transaction failed on chain',
+          origin.failure?.code === 'reverted' ? 'reverted' : 'invalid'
+        )
+      }
       let accepted = false
+      let failure: { readonly code: 'invalid' | 'reverted'; readonly message: string } | null = null
       try {
         accepted =
           (await this.options.rpc.broadcastSignedTransaction(signed.transaction)) ===
           signed.sourceHash
-      } catch {
+      } catch (error) {
         const observed = await this.options.rpc
           .getTransactionStatus(signed.sourceHash, sender)
           .catch(() => null)
-        accepted = observed !== null && observed.status !== 'unknown'
+        if (observed?.status === 'failed') {
+          failure = {
+            code: 'reverted',
+            message: 'RHEA Swap NEAR transaction failed on chain'
+          }
+        } else if (observed !== null && observed.status !== 'unknown') {
+          accepted = true
+        } else if (!isRetryableNearBroadcastError(error)) {
+          failure = {
+            code: 'invalid',
+            message:
+              error instanceof Error && error.message.length > 0
+                ? error.message
+                : 'RHEA Swap NEAR transaction was rejected'
+          }
+        }
+      }
+      if (failure) {
+        await applyRheaSwapNativeFailure({
+          repository: this.options.repository,
+          chain: 'near',
+          graph,
+          originId,
+          sourceHash: signed.sourceHash,
+          failureCode: failure.code,
+          createId: () => this.createId(),
+          now: () => this.now()
+        })
+        await this.options.pending.delete(quoteHandle)
+        throw new NearSwapCommitError(failure.message, failure.code)
       }
       if (!accepted) {
         await this.options.scheduleMonitoring().catch(() => {})
@@ -595,6 +779,206 @@ export class RheaSwapNearCoordinator {
     return pending
   }
 
+  private async publicPrivateMoveDeposit(
+    quoteHandle: string,
+    sender: string,
+    binding: RheaSwapTransactionBinding,
+    plan: RheaSwapNearTransactionBatchPlan
+  ): Promise<readonly NearTransactionRequest[] | null> {
+    const build = await this.options.service.readPreparedBuild(quoteHandle)
+    if (
+      build.request?.confidentiality !== 'basic' ||
+      build.fromChain !== 'near' ||
+      build.toChain !== 'near'
+    ) {
+      return null
+    }
+    const quote = await this.options.service.readQuoteSecurityContext(quoteHandle)
+    if (quote.scope?.purpose !== 'public-private-move') return null
+    const rawDeposit =
+      build.raw.deposit && typeof build.raw.deposit === 'object'
+        ? (build.raw.deposit as { memo?: unknown; depositMemo?: unknown })
+        : undefined
+    const text = (value: unknown) => (typeof value === 'string' ? value : undefined)
+    const executionAddress =
+      'depositAddress' in build.execution ? build.execution.depositAddress : undefined
+    const accepted = acceptNearDirectDeposit({
+      depositAddress: build.deposit?.depositAddress ?? executionAddress,
+      memo: text(rawDeposit?.memo) ?? text(build.raw.memo),
+      depositMemo: text(rawDeposit?.depositMemo) ?? text(build.raw.depositMemo)
+    })
+    if (!accepted.ok) throw new Error(accepted.error)
+    const recipient = quote.request.recipient
+    if (
+      !recipient ||
+      quote.request.sender !== sender ||
+      quote.request.amountIn !== plan.amountIn ||
+      accepted.depositAddress === recipient ||
+      accepted.depositAddress === sender
+    ) {
+      throw new Error('Confidential NEAR deposit does not match its quote')
+    }
+    const native = isNearWrapSwapSource(
+      binding.origin.chainId,
+      binding.origin.assetId,
+      binding.origin.protocolAssetId,
+      plan.tokenIn
+    )
+    const wrapped = binding.origin.assetId === NEAR_MAINNET_WRAPPED_ASSET_ID
+    const actions =
+      native || wrapped
+        ? await this.wrapDepositActions(
+            sender,
+            accepted.depositAddress,
+            plan.amountIn,
+            native ? undefined : false
+          )
+        : await this.fungibleDepositActions(
+            binding.origin.protocolAssetId,
+            sender,
+            accepted.depositAddress,
+            plan.amountIn
+          )
+    this.assertDirectDepositActions(
+      actions.actions,
+      accepted.depositAddress,
+      recipient,
+      sender,
+      plan.amountIn
+    )
+    if (actions.receiverId === recipient || actions.receiverId === accepted.depositAddress) {
+      throw new Error('Confidential NEAR deposit does not match its quote')
+    }
+    return parseNearDAppTransactionBatch([
+      {
+        transactions: [
+          {
+            receiverId: actions.receiverId,
+            actions: actions.actions.map(action => ({
+              methodName: action.methodName,
+              args: action.args,
+              gas: action.gas,
+              deposit: action.depositYocto
+            }))
+          }
+        ]
+      }
+    ])
+  }
+
+  private async wrapDepositActions(
+    sender: string,
+    depositAddress: string,
+    amountRaw: string,
+    wrapShortfall: false | undefined
+  ): Promise<Readonly<{ receiverId: string; actions: readonly NearIntentsDepositAction[] }>> {
+    const [balance, signerRegistered, recipientRegistered] = await Promise.all([
+      this.options.rpc.getFungibleTokenBalance(WRAP_NEAR_CONTRACT_ID, sender),
+      this.options.rpc.isFungibleTokenAccountRegistered(WRAP_NEAR_CONTRACT_ID, sender),
+      this.options.rpc.isFungibleTokenAccountRegistered(WRAP_NEAR_CONTRACT_ID, depositAddress)
+    ])
+    if (
+      balance.contractId !== WRAP_NEAR_CONTRACT_ID ||
+      balance.accountId !== sender ||
+      !/^(?:0|[1-9][0-9]*)$/.test(balance.amountRaw) ||
+      typeof signerRegistered !== 'boolean' ||
+      typeof recipientRegistered !== 'boolean'
+    ) {
+      throw new Error('RHEA Swap NEAR wrapped balance does not match the signer')
+    }
+    const plan = buildNearIntentsDepositActions({
+      signerId: sender,
+      depositAddress,
+      amountYocto: BigInt(amountRaw),
+      wrappedBalanceYocto: BigInt(balance.amountRaw),
+      signerRegistered,
+      recipientRegistered,
+      ...(wrapShortfall === undefined ? {} : { wrapShortfall })
+    })
+    if (plan.receiverId !== WRAP_NEAR_CONTRACT_ID || plan.amountYocto !== BigInt(amountRaw)) {
+      throw new Error('Confidential NEAR deposit does not match its quote')
+    }
+    return plan
+  }
+
+  private async fungibleDepositActions(
+    protocolAssetId: string,
+    sender: string,
+    depositAddress: string,
+    amountRaw: string
+  ): Promise<Readonly<{ receiverId: string; actions: readonly NearIntentsDepositAction[] }>> {
+    if (!protocolAssetId.startsWith('nep141:')) {
+      throw new Error('Confidential NEAR deposit does not match its quote')
+    }
+    const contractId = parseNearAccountId(
+      protocolAssetId.slice('nep141:'.length),
+      'NEAR fungible token contract ID'
+    )
+    if (contractId === WRAP_NEAR_CONTRACT_ID || !isNearFungibleContractId(contractId)) {
+      throw new Error('Confidential NEAR deposit does not match its quote')
+    }
+    const [balance, recipientRegistered] = await Promise.all([
+      this.options.rpc.getFungibleTokenBalance(contractId, sender),
+      this.options.rpc.isFungibleTokenAccountRegistered(contractId, depositAddress)
+    ])
+    if (
+      balance.contractId !== contractId ||
+      balance.accountId !== sender ||
+      !/^(?:0|[1-9][0-9]*)$/.test(balance.amountRaw) ||
+      typeof recipientRegistered !== 'boolean'
+    ) {
+      throw new Error('NEAR token balance does not match the signer')
+    }
+    if (BigInt(balance.amountRaw) < BigInt(amountRaw)) {
+      throw new Error('NEAR token balance is insufficient')
+    }
+    const plan = buildNearConfidentialFungibleDepositActions({
+      contractId,
+      depositAddress,
+      amountRaw: BigInt(amountRaw),
+      recipientRegistered
+    })
+    if (plan.receiverId !== contractId || plan.amountRaw !== BigInt(amountRaw)) {
+      throw new Error('Confidential NEAR deposit does not match its quote')
+    }
+    return plan
+  }
+
+  private assertDirectDepositActions(
+    actions: readonly NearIntentsDepositAction[],
+    depositAddress: string,
+    recipient: string,
+    sender: string,
+    amountRaw: string
+  ): void {
+    let transfers = 0
+    for (const action of actions) {
+      if (action.methodName === 'ft_transfer') {
+        transfers += 1
+        if (
+          action.args.receiver_id !== depositAddress ||
+          action.args.receiver_id === recipient ||
+          action.args.amount !== amountRaw ||
+          Object.prototype.hasOwnProperty.call(action.args, 'memo')
+        ) {
+          throw new Error('Confidential NEAR deposit does not match its quote')
+        }
+        continue
+      }
+      if (action.methodName === 'storage_deposit') {
+        const account = action.args.account_id
+        if (account === recipient || (account !== depositAddress && account !== sender)) {
+          throw new Error('Confidential NEAR deposit does not match its quote')
+        }
+        continue
+      }
+      if (action.methodName !== 'near_deposit') {
+        throw new Error('Confidential NEAR deposit does not match its quote')
+      }
+    }
+    if (transfers !== 1) throw new Error('Confidential NEAR deposit does not match its quote')
+  }
+
   private assertBinding(
     plan: RheaSwapNearTransactionBatchPlan,
     binding: RheaSwapTransactionBinding,
@@ -623,6 +1007,62 @@ export class RheaSwapNearCoordinator {
     )
   }
 
+  private async resolveSigningIdentity(requestedSender: string): Promise<{
+    context: ActiveNearTransferContext
+    sender: string
+    publicKey: string
+    kind: 'near-transaction' | 'pea-near-transaction'
+  }> {
+    const loaded = await this.loadSupportedContext()
+    const requested = parseNearAccountId(requestedSender, 'RHEA Swap NEAR sender')
+    if (requested === loaded.sender) {
+      return Object.freeze({
+        context: loaded.context,
+        sender: loaded.sender,
+        publicKey: loaded.context.publicKey,
+        kind: 'near-transaction'
+      })
+    }
+    if (!/^[0-9a-f]{64}$/.test(requested)) {
+      throw new Error('RHEA Swap NEAR binding does not match its build')
+    }
+    const source = loaded.context.keyDomainSource
+    const executionSource =
+      source.kind === 'private-key'
+        ? {
+            kind: 'private-key' as const,
+            chainFamily: source.chainFamily,
+            accountIndex: loaded.context.accountIndex
+          }
+        : source.kind === 'software'
+          ? { kind: 'software' as const }
+          : { kind: 'hardware' as const }
+    let derived: Readonly<{ address: string }> | null = null
+    if (
+      source.kind !== 'hardware' &&
+      supportsNearPrivateExecution(executionSource) &&
+      this.options.deriveNearPea
+    ) {
+      try {
+        derived = await this.options.deriveNearPea(
+          loaded.context.chainAccount.scope.keyDomainId,
+          loaded.context.accountIndex
+        )
+      } catch {
+        derived = null
+      }
+    }
+    if (!derived || derived.address !== requested || derived.address === loaded.sender) {
+      throw new Error(NEAR_INCOGNITO_UNFUNDED_ERROR)
+    }
+    return Object.freeze({
+      context: loaded.context,
+      sender: requested,
+      publicKey: nearPublicKeyFromImplicitAccountId(requested),
+      kind: 'pea-near-transaction'
+    })
+  }
+
   private async loadSupportedContext(): Promise<{
     context: ActiveNearTransferContext
     sender: string
@@ -641,6 +1081,118 @@ export class RheaSwapNearCoordinator {
       sender: parseNearAccountId(context.chainAccount.identity.value, 'RHEA Swap NEAR sender')
     })
   }
+
+  private async nativeNearWrapBatch(
+    plan: RheaSwapNearTransactionBatchPlan,
+    sender: string,
+    transactions: readonly NearWrapTransaction[]
+  ): Promise<readonly NearWrapTransaction[]> {
+    const [balance, registered] = await Promise.all([
+      this.options.rpc.getFungibleTokenBalance('wrap.near', sender),
+      this.options.rpc.isFungibleTokenAccountRegistered('wrap.near', sender)
+    ])
+    if (
+      balance.contractId !== 'wrap.near' ||
+      balance.accountId !== sender ||
+      typeof registered !== 'boolean'
+    ) {
+      throw new Error('RHEA Swap NEAR wrapped balance does not match the signer')
+    }
+    // The PEA pays its own wrap.near registration inside near_deposit. Do not fund it from Main.
+    return prependRheaSwapNearWrap({
+      transactions,
+      amountIn: plan.amountIn,
+      wrappedBalanceRaw: balance.amountRaw,
+      registered
+    })
+  }
+
+  async readNearDirectNativeHold(quoteHandle: string, senderValue: string): Promise<string> {
+    const sender = parseNearAccountId(senderValue, 'RHEA Swap NEAR sender')
+    const quote = await this.options.service.readQuoteSecurityContext(quoteHandle)
+    if (quote.request.sender !== sender) {
+      throw new Error('RHEA Swap NEAR binding does not match its build')
+    }
+    const plan = await this.options.service.readNearTransactionBatchPlan(quoteHandle)
+    if (plan.chain !== 'near' || !isNearNativeHoldToken(plan.tokenIn)) {
+      throw new Error('RHEA Swap NEAR quote source does not match its asset')
+    }
+    const transactions = parseNearDAppTransactionBatch([
+      {
+        transactions: plan.transactions.map(transaction => ({
+          ...(transaction.signerId === null ? {} : { signerId: transaction.signerId }),
+          receiverId: transaction.receiverId,
+          actions: transaction.actions
+        }))
+      }
+    ])
+    await this.options.rpc.assertExpectedChain()
+    const [account, registered, gasPriceRaw, costs] = await Promise.all([
+      this.options.rpc.getAccount(sender),
+      this.options.rpc.isFungibleTokenAccountRegistered('wrap.near', sender),
+      this.options.rpc.getGasPrice(),
+      this.options.rpc.getNativeTransferCostConfig()
+    ])
+    if (
+      !account ||
+      account.accountId !== sender ||
+      !/^(?:0|[1-9][0-9]*)$/.test(account.amountRaw) ||
+      !Number.isSafeInteger(account.storageUsage) ||
+      account.storageUsage < 0 ||
+      typeof registered !== 'boolean' ||
+      !/^(?:0|[1-9][0-9]*)$/.test(gasPriceRaw) ||
+      !/^(?:0|[1-9][0-9]*)$/.test(costs.minGasPurchasePriceRaw) ||
+      !/^(?:0|[1-9][0-9]*)$/.test(costs.storageAmountPerByteRaw)
+    ) {
+      throw new Error('RHEA Swap NEAR account balance is unavailable')
+    }
+    const spot = BigInt(gasPriceRaw)
+    const minimum = BigInt(costs.minGasPurchasePriceRaw)
+    const hold = nearDirectNativeHoldYocto({
+      transactions,
+      amountIn: plan.amountIn,
+      registered,
+      gasPriceYocto: spot > minimum ? spot : minimum,
+      signerId: sender,
+      costs,
+      storageReserveYocto: nearAccountStorageReserveYocto(
+        BigInt(account.storageUsage),
+        BigInt(costs.storageAmountPerByteRaw)
+      )
+    })
+    return hold.toString()
+  }
+
+  private async assertNativeNearBalance(
+    sender: string,
+    requests: readonly NearWrapTransaction[]
+  ): Promise<void> {
+    const [account, gasPrice, costs] = await Promise.all([
+      this.options.rpc.getAccount(sender),
+      this.options.rpc.getGasPrice(),
+      this.options.rpc.getNativeTransferCostConfig()
+    ])
+    if (
+      !account ||
+      account.accountId !== sender ||
+      !/^(?:0|[1-9][0-9]*)$/.test(account.amountRaw) ||
+      !/^(?:0|[1-9][0-9]*)$/.test(gasPrice) ||
+      !/^(?:0|[1-9][0-9]*)$/.test(costs.minGasPurchasePriceRaw)
+    ) {
+      throw new Error('RHEA Swap NEAR account balance is unavailable')
+    }
+    const spot = BigInt(gasPrice)
+    const minimum = BigInt(costs.minGasPurchasePriceRaw)
+    const required = nearSwapNativeRequiredYocto(
+      requests,
+      spot > minimum ? spot : minimum,
+      sender,
+      costs
+    )
+    if (BigInt(account.amountRaw) < required) {
+      throw new Error(formatNearBalanceShortage(account.amountRaw, required.toString()))
+    }
+  }
 }
 
 export function createBackgroundRheaSwapNearCoordinator(
@@ -650,9 +1202,11 @@ export function createBackgroundRheaSwapNearCoordinator(
   const network = resolveNearRuntimeNetworkConfig(DEFAULT_NETWORK, settings)
   const storage = new IndexedDbStorageV2Repository()
   const rpc = createConfiguredNearRpcClient({ chainId: network.chainId, rpcUrl: network.rpcUrl })
+  const signer = new NearSigner({ credentials: credentialSession, ledger: nearLedgerSigningBridge })
   return new RheaSwapNearCoordinator({
     service,
-    signer: new NearSigner({ credentials: credentialSession, ledger: nearLedgerSigningBridge }),
+    signer,
+    deriveNearPea: (keyDomainId, accountIndex) => signer.deriveNearPea(keyDomainId, accountIndex),
     rpc,
     pending: new ChromeSessionRheaSwapPendingStore('near', parsePending),
     repository: new IndexedDbTransactionRepository(),

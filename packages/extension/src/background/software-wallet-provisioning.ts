@@ -28,6 +28,12 @@ import {
   getNearNetworkConfig,
   getSolanaNetworkConfig
 } from '@/config/networks'
+import { nearImplicitAccountIdFromPublicKey, parseNearPublicKey } from '@/core/chains/near'
+import {
+  createConfiguredNearRpcClient,
+  discoverNearAccounts,
+  nearImportPreviewAddress
+} from '@/infrastructure/chains/near'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import {
   parseCredentialGenerationId,
@@ -72,7 +78,10 @@ export interface SoftwareWalletAddressPreview {
   readonly address: string
 }
 
-function parsePreviewAddress(value: unknown, chainId: string): string {
+function parsePreviewAddress(
+  value: unknown,
+  chainId: string
+): { readonly address: string; readonly publicKey: string | null } {
   const account = readRecord(value, 'Preview account')
   if (
     account.chainId !== chainId ||
@@ -89,7 +98,13 @@ function parsePreviewAddress(value: unknown, chainId: string): string {
   ) {
     throw new Error('Invalid preview address')
   }
-  return address.value
+  if (account.publicKey !== undefined && typeof account.publicKey !== 'string') {
+    throw new Error('Invalid preview account')
+  }
+  return {
+    address: address.value,
+    publicKey: typeof account.publicKey === 'string' ? account.publicKey : null
+  }
 }
 
 export async function previewSoftwareWalletAddresses(input: {
@@ -174,10 +189,41 @@ export async function previewSoftwareWalletAddresses(input: {
                 addressIndex: 0
               }
             : { family, chainId, accountIndex: 0 }
-      const address = await client.execute(
+      const derived = await client.execute(
         { operation: 'account.derive-public', binding, payload },
         value => parsePreviewAddress(value, chainId)
       )
+      let address = derived.address
+      if (family === 'near') {
+        if (derived.publicKey === null) throw new Error('Invalid preview account')
+        const publicKey = parseNearPublicKey(derived.publicKey)
+        if (nearImplicitAccountIdFromPublicKey(publicKey) !== derived.address) {
+          throw new Error('Invalid preview account')
+        }
+        try {
+          const discovered = await discoverNearAccounts({
+            network,
+            publicKey,
+            rpc: createConfiguredNearRpcClient({
+              chainId,
+              rpcUrl: getNearNetworkConfig(network).rpcUrl
+            })
+          })
+          address = nearImportPreviewAddress(derived.address, discovered)
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message ===
+              'NEAR named account discovery does not match the derived implicit account'
+          ) {
+            throw error
+          }
+          console.warn(
+            'NEAR named account discovery failed; preview keeps the implicit account',
+            error
+          )
+        }
+      }
       result.push({ family, chainId, address })
     }
     return result
