@@ -65,6 +65,7 @@ import {
   formatChainAssetExplorerUrl
 } from '@/popup/services/chain-explorer'
 import { useNavigate } from '@/popup/provider/Router'
+import { canCompleteIncognitoSetup } from '@/popup/services/incognito-card-availability'
 import { useActiveAccountNetworks } from '@/popup/hooks/useActiveAccountNetworks'
 import { useIncognitoSetup } from '@/popup/hooks/useIncognitoSetup'
 import { useLendingMarketRate } from '@/popup/hooks/useLendingMarketRate'
@@ -335,10 +336,7 @@ export function AssetDetail() {
       })
     : null
   const enabledIncognito = useSettingsStore(state => state.incognitoCardScopes[modeScopeKey])
-  const supportsIncognito =
-    !accountContextChanging &&
-    supportsEvmPrivateExecution(storageV2Account?.walletSource) &&
-    Boolean(storageV2Account?.networks.some(network => network.chain.family === 'evm'))
+  const supportsIncognito = !accountContextChanging && canCompleteIncognitoSetup(storageV2Account)
   const { status: incognitoStatus } = useIncognitoSetup(
     currentNetwork,
     effectiveWalletId,
