@@ -99,8 +99,9 @@ jobs:
             echo 'Manual upload recovery requires an existing production GitHub Release.' >&2
             exit 1
           fi
+          node scripts/extension-release.mjs production-notes release-assets > production-notes.md
           gh release create "$TAG" --repo "$GH_REPO" --title "Noir Wallet $TAG" \
-            --latest --target "$SOURCE_SHA" --notes-file release-assets/release-body.md \
+            --latest --target "$SOURCE_SHA" --notes-file production-notes.md \
             release-assets/*.zip release-assets/SHA256SUMS
       - name: Explain store activation
         if: vars.CWS_AUTOMATION_ENABLED != 'true'
