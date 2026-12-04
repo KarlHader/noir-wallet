@@ -1,6 +1,6 @@
 import { PageHeader } from '../../components/common/PageHeader'
 
-const TERMS_LAST_UPDATED = '12 May 2026'
+const TERMS_LAST_UPDATED = '4 December 2026'
 
 const sections = [
   {
@@ -17,7 +17,7 @@ Noir Wallet is software. We do not custody your assets, hold your private keys, 
 
 You are solely responsible for your wallet, private keys, recovery phrase, seed phrase, passwords, devices, and any other credentials used to access your wallet or digital assets.
 
-Ref Labs cannot access, recover, reset, or restore your wallet, private keys, recovery phrase, or digital assets.
+Eureka Labs Ltd cannot access, recover, reset, or restore your wallet, private keys, recovery phrase, or digital assets.
 
 If you lose access to your recovery phrase, private key, device, or wallet credentials, you may permanently lose access to your digital assets.
 
@@ -51,7 +51,7 @@ We may collect limited technical and usage information to maintain, secure, debu
   },
   {
     title: '6. Intents, Routing, and Third-Party Infrastructure',
-    content: `Noir Wallet may help users express transaction intents or route transactions through third-party infrastructure. These third-party services are not controlled by Ref Labs.
+    content: `Noir Wallet may help users express transaction intents or route transactions through third-party infrastructure. These third-party services are not controlled by Eureka Labs Ltd.
 
 You understand and agree that intents may fail, expire, or execute differently than expected; quotes, routes, prices, rates, fees, and estimated outputs may change; transactions may be delayed, rejected, reverted, or fail.
 
@@ -73,15 +73,15 @@ Any information shown in Noir Wallet is provided for informational purposes only
     title: '9. Fees',
     content: `Noir Wallet may be free to download and use, but blockchain transactions and third-party services may require fees including network fees, gas fees, protocol fees, bridge fees, swap fees, and other third-party service fees.
 
-Ref Labs may charge or receive fees, spreads, affiliate fees, routing fees, or other compensation in connection with certain features. Where applicable, such fees will be displayed before you confirm a transaction.`
+Eureka Labs Ltd may charge or receive fees, spreads, affiliate fees, routing fees, or other compensation in connection with certain features. Where applicable, such fees will be displayed before you confirm a transaction.`
   },
   {
     title: '10. Taxes',
-    content: `You are solely responsible for determining and paying any taxes, duties, or reporting obligations that may apply to your use of Noir Wallet, digital assets, transactions, or other on-chain activity. Ref Labs does not provide tax advice.`
+    content: `You are solely responsible for determining and paying any taxes, duties, or reporting obligations that may apply to your use of Noir Wallet, digital assets, transactions, or other on-chain activity. Eureka Labs Ltd does not provide tax advice.`
   },
   {
     title: '11. Acceptable Use',
-    content: `You agree not to use Noir Wallet to violate any applicable law or regulation; engage in fraud, scams, theft, market manipulation, money laundering, terrorist financing, sanctions evasion, or other illegal activity; infringe the rights of Ref Labs, other users, or third parties; attack, disrupt, or interfere with the Services; introduce malware, exploits, or harmful code.
+    content: `You agree not to use Noir Wallet to violate any applicable law or regulation; engage in fraud, scams, theft, market manipulation, money laundering, terrorist financing, sanctions evasion, or other illegal activity; infringe the rights of Eureka Labs Ltd, other users, or third parties; attack, disrupt, or interfere with the Services; introduce malware, exploits, or harmful code.
 
 We may restrict, suspend, or discontinue access to parts of the Services if we believe your use creates legal, regulatory, security, operational, or reputational risk.`
   },
@@ -95,25 +95,25 @@ We may restrict, suspend, or discontinue access to parts of the Services if we b
   },
   {
     title: '14. Intellectual Property',
-    content: `Noir Wallet, including the name, brand, logo, website, app design, interface, software, content, and related materials, is owned by Ref Labs or its licensors. Subject to these Terms, Ref Labs grants you a limited, revocable, non-exclusive, non-transferable license to use the Services for personal or authorized business use.`
+    content: `Noir Wallet, including the name, brand, logo, website, app design, interface, software, content, and related materials, is owned by Eureka Labs Ltd or its licensors. Subject to these Terms, Eureka Labs Ltd grants you a limited, revocable, non-exclusive, non-transferable license to use the Services for personal or authorized business use.`
   },
   {
     title: '15. Disclaimer',
-    content: `Noir Wallet is provided on an "as is" and "as available" basis. To the maximum extent permitted by law, Ref Labs disclaims all warranties, whether express, implied, statutory, or otherwise, including warranties of merchantability, fitness for a particular purpose, title, non-infringement, security, accuracy, availability, and error-free operation.`
+    content: `Noir Wallet is provided on an "as is" and "as available" basis. To the maximum extent permitted by law, Eureka Labs Ltd disclaims all warranties, whether express, implied, statutory, or otherwise, including warranties of merchantability, fitness for a particular purpose, title, non-infringement, security, accuracy, availability, and error-free operation.`
   },
   {
     title: '16. Limitation of Liability',
-    content: `To the maximum extent permitted by law, Ref Labs and its affiliates will not be liable for any indirect, incidental, special, consequential, punitive, exemplary, or lost-profit damages.
+    content: `To the maximum extent permitted by law, Eureka Labs Ltd and its affiliates will not be liable for any indirect, incidental, special, consequential, punitive, exemplary, or lost-profit damages.
 
-Ref Labs' total liability for any claim relating to the Services will not exceed the greater of (a) the amount you paid directly to Ref Labs in the 12 months before the claim, or (b) USD $100.`
+The total liability of Eureka Labs Ltd for any claim relating to the Services will not exceed the greater of (a) the amount you paid directly to Eureka Labs Ltd in the 12 months before the claim, or (b) USD $100.`
   },
   {
     title: '17. Indemnity',
-    content: `You agree to defend, indemnify, and hold harmless Ref Labs and its affiliates from any claims, damages, losses, liabilities, costs, and expenses arising from your use of the Services, your violation of these Terms, or your violation of any law or regulation.`
+    content: `You agree to defend, indemnify, and hold harmless Eureka Labs Ltd and its affiliates from any claims, damages, losses, liabilities, costs, and expenses arising from your use of the Services, your violation of these Terms, or your violation of any law or regulation.`
   },
   {
     title: '18. Termination',
-    content: `You may stop using Noir Wallet at any time. Ref Labs may suspend, restrict, or terminate access to the Services at any time if we believe it is necessary for legal, regulatory, security, operational, compliance, or risk reasons.`
+    content: `You may stop using Noir Wallet at any time. Eureka Labs Ltd may suspend, restrict, or terminate access to the Services at any time if we believe it is necessary for legal, regulatory, security, operational, compliance, or risk reasons.`
   },
   {
     title: '19. Changes to These Terms',
@@ -157,7 +157,7 @@ export function TermsOfUse({ embedded }: TermsOfUseProps = {}) {
       <p className="text-xs text-muted/80 leading-relaxed mb-4">
         These Terms of Use ("Terms") govern your access to and use of Noir Wallet, including our
         website, mobile application, software, interfaces, and related services. Noir Wallet is
-        provided by Ref Labs. By accessing or using Noir Wallet, you agree to these Terms.
+        provided by Eureka Labs Ltd. By accessing or using Noir Wallet, you agree to these Terms.
       </p>
 
       <div className="space-y-4">
