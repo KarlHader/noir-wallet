@@ -1,38 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { NYM_PRIVATE_BROADCAST } from '@/config/nym-private-broadcast'
 import { markNymIntroNoticeShown, readNymIntroNoticeShown } from '@/lib/nym-intro-notice'
-import { useNymRoutingPreference } from './useNymRoutingPreference'
 
-/** Introduces Nym routing once, to a user who has not turned it on. Decided once per visit. */
-export function useNymIntroNotice(ready: boolean) {
-  const { available, loaded, enabled } = useNymRoutingPreference()
-  const [isOpen, setIsOpen] = useState(false)
+/**
+ * Introduces Nym routing once, to a user who has not seen the introduction yet. `blocked`
+ * holds it back while another notice is in front.
+ */
+export function useNymIntroNotice(ready: boolean, blocked = false) {
+  const available = NYM_PRIVATE_BROADCAST.available
+  const [pending, setPending] = useState(false)
   const hasChecked = useRef(false)
 
   useEffect(() => {
-    if (!ready || !available || !loaded || hasChecked.current) return
+    if (!ready || !available || hasChecked.current) return
     hasChecked.current = true
-    if (enabled) {
-      // Already in use: nothing to introduce, also not after the user turns it off again.
-      void markNymIntroNoticeShown().catch(() => undefined)
-      return
-    }
     readNymIntroNoticeShown()
       .then(shown => {
-        if (!shown) setIsOpen(true)
+        if (!shown) setPending(true)
       })
       .catch(error => {
         console.warn('[NymIntro] Failed to read shown state:', error)
       })
-  }, [ready, available, loaded, enabled])
+  }, [ready, available])
 
-  const dismiss = useCallback(async (): Promise<void> => {
-    setIsOpen(false)
-    try {
-      await markNymIntroNoticeShown()
-    } catch (error) {
-      console.warn('[NymIntro] Failed to persist dismissed state:', error)
-    }
-  }, [])
+  const isOpen = pending && !blocked
+
+  useEffect(() => {
+    if (!isOpen) return
+    // Recorded when it appears, so closing the wallet without answering does not repeat it.
+    markNymIntroNoticeShown().catch(error => {
+      console.warn('[NymIntro] Failed to persist shown state:', error)
+    })
+  }, [isOpen])
+
+  const dismiss = useCallback(() => setPending(false), [])
 
   return { isOpen, dismiss }
 }

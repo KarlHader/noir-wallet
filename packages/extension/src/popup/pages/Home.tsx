@@ -454,7 +454,7 @@ export function Home() {
     ) ?? []
   )
   const legacyPoolPrivacyNotice = useLegacyPoolPrivacyNotice(hasLegacyPoolBalance)
-  const nymIntroNotice = useNymIntroNotice(Boolean(currentWallet))
+  const nymIntroNotice = useNymIntroNotice(Boolean(currentWallet), legacyPoolPrivacyNotice.isOpen)
 
   const multichainFiat = useMemo(
     () => summarizePortfolioFiat(multichainPortfolio, assetPrices),
@@ -748,10 +748,10 @@ export function Home() {
         onDismiss={legacyPoolPrivacyNotice.dismiss}
       />
       <NymIntroSheet
-        open={nymIntroNotice.isOpen && !legacyPoolPrivacyNotice.isOpen}
-        onDismiss={() => void nymIntroNotice.dismiss()}
+        open={nymIntroNotice.isOpen}
+        onDismiss={nymIntroNotice.dismiss}
         onSetNow={() => {
-          void nymIntroNotice.dismiss()
+          nymIntroNotice.dismiss()
           navigate.navigate('/security-privacy')
         }}
       />
