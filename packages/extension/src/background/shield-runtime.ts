@@ -8,7 +8,7 @@ import type { CreateExternalShieldDepositInput } from '@/core/services/confident
 import { ExternalShieldDepositError } from '@/core/services/confidential-funding/confidential-external-deposit'
 import { isAccountNetworkEnabled } from '@/core/wallet/account-network-selection'
 import { mergeShieldedReceiveAddressHistory } from '@/core/wallet/shielded-address-history'
-import { developmentErrorArgs } from '@/lib/development-console'
+import { developmentErrorArgs } from '@/lib/logger'
 import { getOwnExtensionSenderContext } from '@/lib/runtime-message-security'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import { rehydrateWalletStore, useWalletStore } from '@/store/wallet-store'

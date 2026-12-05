@@ -15,7 +15,7 @@ import {
   type NearAccountDiscoveryResult
 } from '@/infrastructure/chains/near'
 import { BackgroundMultichainTransport } from '@/infrastructure/keyring/multichain/background-transport'
-import { formatWalletLogPrefix } from '@/lib/log-format'
+import { formatWalletLogPrefix } from '@/lib/logger'
 import {
   assertExactKeys,
   readLiteral,

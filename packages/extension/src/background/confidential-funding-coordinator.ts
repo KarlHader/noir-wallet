@@ -8,8 +8,7 @@ import {
 } from '@/config/intents'
 import { trackEvent } from '@/background/analytics/reporter'
 import { DedupPromise, SerialTaskQueue } from '@/lib/async-utils'
-import { developmentErrorArgs, logDevelopmentError } from '@/lib/development-console'
-import { logger } from '@/lib/logger'
+import { developmentErrorArgs, logDevelopmentError, logger } from '@/lib/logger'
 import { withMetadataLock } from '@/lib/wallet-metadata-storage'
 import {
   projectConfidentialPlanResult,

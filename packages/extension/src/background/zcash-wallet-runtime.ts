@@ -11,8 +11,7 @@ import {
   legacyZcashHardwareWalletData,
   parseStoredHardwareCredential
 } from '@/core/wallet/hardware-wallet-data'
-import { logger } from '@/lib/logger'
-import { traceDebugStage } from '@/lib/debug-performance'
+import { logger, traceDebugStage } from '@/lib/logger'
 import type { FeeQuote, QuotedFeeEstimate } from '@/config/fee'
 import type { MaxTransferEstimate } from '@/core/worker/types'
 import { MnemonicGenerator } from '@/core/wallet/mnemonic'

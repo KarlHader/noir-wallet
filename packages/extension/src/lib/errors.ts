@@ -9,7 +9,7 @@ import {
   nymFailureUserMessage
 } from '@/core/nym/failure-message'
 import { isWalletSnapshotIntegrityError } from './wallet-snapshot-errors'
-import { sanitizeDiagnosticMessage } from './diagnostic-log'
+import { sanitizeDiagnosticMessage } from './logger'
 import { formatInsufficientBalance } from './format'
 
 export const WALLET_SNAPSHOT_RECOVERY_MESSAGE =

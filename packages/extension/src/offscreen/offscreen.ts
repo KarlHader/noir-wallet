@@ -48,8 +48,13 @@ import {
 } from '@/lib/sync-abort'
 import { WALLET_CONFIG } from '@/config/wallet'
 import { TimeoutError } from '@/lib/async-utils'
-import { sanitizeDiagnosticMessage } from '@/lib/diagnostic-log'
-import { logDebugTiming } from '@/lib/debug-performance'
+import {
+  logDebugTiming,
+  offscreenError,
+  offscreenLog,
+  offscreenWarn,
+  relayWorkerLogs
+} from '@/lib/logger'
 import type { Network } from '@/types'
 import {
   hasExactRuntimeKeys,
@@ -200,7 +205,6 @@ const zcashCredentialSessionPort: ZcashCredentialSessionPort = {
   },
   forceRestart() {
     zcashWorkerClient.recreateWorker()
-    logForwardingEnabled = false
     clearAllWalletRuntimeState()
   }
 }
@@ -209,8 +213,6 @@ const credentialSessionHost = new CredentialSessionHost({
   multichain: new MultichainWorkerSessionPort(multichainWorkerHost),
   zcash: zcashCredentialSessionPort
 })
-const debugLogsEnabled = typeof __DEBUG_LOGS__ !== 'boolean' || __DEBUG_LOGS__
-let offscreenDiagnosticSequence = 0
 const SERVICE_WORKER_PATH = 'service-worker-loader.js'
 const SEND_PREPARATION_RPC_METHODS: ReadonlySet<string> = new Set([
   'transaction.estimateFee',
@@ -237,7 +239,6 @@ interface WalletInitPayload {
   dbKey?: string
 }
 
-let logForwardingEnabled = false
 const initPayloadsByWallet = new Map<string, WalletInitPayload>()
 const reinitializingByWallet = new Map<string, Promise<void>>()
 const pendingInitByWallet = new Map<string, Promise<any>>()
@@ -531,7 +532,7 @@ async function executeWalletReload(
     }
     rememberInitPayload({ ...initPayload, dbKey })
     clearWalletDirty(walletId)
-    trySetupLogForwarding()
+    relayWorkerLogs(zcashWorkerClient.getWorker())
     const generation = getWalletGeneration(walletId)
     offscreenLog(`[WALLET RELOAD] completed generation=${generation}`, walletId)
     return { generation }
@@ -874,61 +875,8 @@ async function waitForSyncOperationsWithGeneration(
   assertWalletGeneration(walletId, generationBefore)
 }
 
-zcashWorkerClient.onWorkerRecreated = () => {
-  logForwardingEnabled = false
-}
-
 function getMessageWalletId(message: any): string | undefined {
   return message?.payload?.walletId
-}
-
-function offscreenLog(message: string, walletId?: string): void {
-  if (!debugLogsEnabled) return
-  forwardOffscreenLog('log', message, walletId)
-}
-
-function offscreenWarn(message: string, walletId?: string): void {
-  forwardOffscreenLog('warn', message, walletId)
-}
-
-function offscreenError(message: string, error: unknown, walletId?: string): void {
-  const detail = error instanceof Error ? error.message : String(error)
-  forwardOffscreenLog('error', `${message}: ${detail}`, walletId)
-}
-
-function forwardOffscreenLog(
-  level: 'log' | 'warn' | 'error',
-  message: string,
-  walletId?: string
-): void {
-  const safeMessage = sanitizeDiagnosticMessage(message)
-  const formattedMessage = `Offscreen: ${safeMessage}`
-
-  if (!walletId) {
-    void chrome.runtime
-      .sendMessage({
-        type: 'APPEND_DIAGNOSTIC_LOG',
-        entry: {
-          source: 'offscreen',
-          level: level === 'log' ? 'debug' : level,
-          message: formattedMessage,
-          timestamp: Date.now(),
-          sequence: offscreenDiagnosticSequence++
-        }
-      })
-      .catch(() => {})
-    if (debugLogsEnabled) console[level]('[Offscreen]', safeMessage)
-    return
-  }
-
-  chrome.runtime
-    .sendMessage({
-      type: 'FORWARD_WALLET_LOG',
-      payload: { level, walletId, message: formattedMessage }
-    })
-    .catch(() => {
-      console[level](`[${walletId.slice(0, 6)}]`, formattedMessage)
-    })
 }
 
 async function ensureWalletInitialized(walletId?: string): Promise<void> {
@@ -962,7 +910,7 @@ async function ensureWalletInitialized(walletId?: string): Promise<void> {
         ...payload,
         dbBytes
       })
-      trySetupLogForwarding()
+      relayWorkerLogs(zcashWorkerClient.getWorker())
       offscreenLog('Wallet reinitialized successfully', payload.walletId)
     } catch (e) {
       if (getWalletGeneration(walletId) === generationBefore) {
@@ -977,29 +925,6 @@ async function ensureWalletInitialized(walletId?: string): Promise<void> {
 
   reinitializingByWallet.set(walletId, reinitializing)
   return reinitializing
-}
-
-const setupLogForwarding = () => {
-  if (!debugLogsEnabled) return false
-  if (logForwardingEnabled) return
-
-  const worker = zcashWorkerClient.getWorker()
-  if (!worker) return false
-
-  worker.addEventListener('message', event => {
-    if (event.data?.type === 'WORKER_LOG') {
-      const { level, message, walletId } = event.data
-      chrome.runtime.sendMessage({ type: 'WORKER_LOG', level, message, walletId }).catch(() => {})
-    }
-  })
-
-  logForwardingEnabled = true
-  return true
-}
-
-function trySetupLogForwarding() {
-  if (!debugLogsEnabled) return
-  if (!logForwardingEnabled) setupLogForwarding()
 }
 
 function isWalletNotInitializedError(msg: string): boolean {
@@ -1140,7 +1065,7 @@ async function restoreWalletFromPersistedDb(walletId: string): Promise<boolean> 
     dbBytes
   })
   clearWalletDirty(walletId)
-  trySetupLogForwarding()
+  relayWorkerLogs(zcashWorkerClient.getWorker())
   return true
 }
 
@@ -1518,7 +1443,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void credentialSessionHost
       .invalidateForWorkerRestart()
       .then(() => {
-        trySetupLogForwarding()
+        relayWorkerLogs(zcashWorkerClient.getWorker())
         sendResponse({ result: true })
       })
       .catch(() => sendResponse({ error: 'Credential session invalidation failed' }))
@@ -1604,7 +1529,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           })()
             .then(async result => {
               assertWalletGeneration(walletId, generationBefore)
-              trySetupLogForwarding()
+              relayWorkerLogs(zcashWorkerClient.getWorker())
               rememberInitPayload({ ...initPayload, dbKey })
               offscreenLog('RPC init completed (fast-path)', walletId)
               return result
@@ -1641,7 +1566,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           })()
             .then(async result => {
               assertWalletGeneration(walletId, generationBefore)
-              trySetupLogForwarding()
+              relayWorkerLogs(zcashWorkerClient.getWorker())
               if (result === 'empty' && loadedDbBytes && dbKey) {
                 offscreenWarn(`Persisted DB restore was rejected; quarantining ${dbKey}`, walletId)
                 await quarantineWalletPersistence({
@@ -1833,7 +1758,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const batchOperation = zcashWorkerClient
       .requestToWorker('wallet.prepareSyncBatch', { ...target, batchSize, refresh })
       .then(async result => {
-        trySetupLogForwarding()
+        relayWorkerLogs(zcashWorkerClient.getWorker())
         if (result === 'refresh-interrupted') {
           assertWalletGeneration(walletId, generation)
           markWalletDirty(walletId)
@@ -1920,7 +1845,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
           }
         )
-        trySetupLogForwarding()
+        relayWorkerLogs(zcashWorkerClient.getWorker())
         sendResponse({ result: replayed })
       } catch (error: any) {
         markWalletDirty(walletId)
@@ -2121,7 +2046,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           dbKey: dbKey ?? `${network}_${walletId}`
         })
       }
-      trySetupLogForwarding()
+      relayWorkerLogs(zcashWorkerClient.getWorker())
       if (message.method === 'wallet.reset' && rpcWalletId) {
         clearWalletDirty(rpcWalletId)
       }
@@ -2176,7 +2101,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             transactionContext,
             initPayloadsByWallet.get(walletId)?.lightwalletdFallbackUrls?.length
           )
-          trySetupLogForwarding()
+          relayWorkerLogs(zcashWorkerClient.getWorker())
           if (isTransactionMutation(message.method)) {
             await persistBroadcastHashSafely(
               message.method,
@@ -2225,7 +2150,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 })
 
 setTimeout(() => {
-  setupLogForwarding()
+  relayWorkerLogs(zcashWorkerClient.getWorker())
 
   chrome.runtime.sendMessage({ type: 'OFFSCREEN_READY' }).catch(err => {
     console.warn('[Offscreen] Failed to send ready signal:', err)

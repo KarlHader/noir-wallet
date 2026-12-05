@@ -7,7 +7,7 @@ import {
   type KeyringCommandPayload
 } from '@/core/keyring/ports'
 import { bytesToHex } from '@/lib/bytes'
-import { formatWalletLogPrefix } from '@/lib/log-format'
+import { formatWalletLogPrefix } from '@/lib/logger'
 import { parseAccountId, parseAddressId, parseChainAccountId } from '@/core/accounts/domain'
 import {
   parseSupportedBitcoinAddress,

@@ -655,10 +655,7 @@ export class ZcashWorkerClient {
     }
     this.isInitialized = false
     this.initDedup.reset()
-    this.onWorkerRecreated?.()
   }
-
-  onWorkerRecreated?: () => void
 
   async init(
     network: Network,
