@@ -62,8 +62,8 @@ const EARLIER_HISTORY_GROUPS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * The groups the user routes through Nym; none until they turn one on, so turning the main
- * switch on changes nothing by itself. A malformed value throws like the main switch does, so
+ * The groups the user routes through Nym. Turning the main switch on saves every group, and
+ * the user turns off the ones to send directly. A malformed value throws like the main switch, so
  * callers block the request instead of sending it directly. A name that is not a group routes
  * nothing, so it is dropped.
  */
@@ -126,8 +126,15 @@ export async function readNymPrivateBroadcastEnabled(): Promise<boolean> {
   return parseNymPrivateBroadcastEnabled(stored[SETTINGS_STORAGE_KEY])
 }
 
+/**
+ * Turning Nym on routes every group, in the same write, so the switch never leaves the user
+ * with nothing routed. Turning it off leaves the saved groups as they are.
+ */
 export async function writeNymPrivateBroadcastEnabled(enabled: boolean): Promise<void> {
-  await patchStoredWalletSettings({ [NYM_PRIVATE_BROADCAST_SETTING]: enabled })
+  await patchStoredWalletSettings({
+    [NYM_PRIVATE_BROADCAST_SETTING]: enabled,
+    ...(enabled ? { [NYM_ROUTED_GROUPS_SETTING]: [...NYM_ROUTE_GROUPS] } : {})
+  })
 }
 
 /** The offscreen document has no storage access and asks the background before each request. */

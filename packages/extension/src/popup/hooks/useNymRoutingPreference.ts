@@ -84,10 +84,15 @@ export function useNymRoutingPreference() {
         type: 'SET_NYM_PRIVATE_BROADCAST_ENABLED',
         enabled: !enabled
       })
-      if (!response?.success || typeof response.enabled !== 'boolean') {
+      // Turning Nym on turns every group on, so the answer carries the groups too.
+      const savedGroups = parseNymRouteGroupSwitches(response?.groups)
+      if (!response?.success || typeof response.enabled !== 'boolean' || !savedGroups) {
         throw new Error(getResponseErrorMessage(response) || SAVE_ERROR)
       }
-      if (request === revision.current) setEnabled(response.enabled)
+      if (request === revision.current) {
+        setEnabled(response.enabled)
+        setGroups(savedGroups)
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : SAVE_ERROR)
     } finally {

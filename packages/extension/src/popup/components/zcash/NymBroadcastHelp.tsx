@@ -23,8 +23,8 @@ export function NymBroadcastHelp() {
           not see your IP address.
         </p>
         <p>
-          You choose which request types go through Nym. Every type starts off: one left off is sent
-          directly, which is faster but shows your IP address.
+          You choose which request types go through Nym. Every type starts on: one you turn off is
+          sent directly, which is faster but shows your IP address.
         </p>
         <p>
           A request Nym cannot carry fails instead of being sent directly. Wallet sync, balances and
