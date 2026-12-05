@@ -63,7 +63,11 @@ export function NymIntroSheet({ open, onDismiss, onSetNow }: NymIntroSheetProps)
         </div>
 
         <DialogFooter className="gap-3">
-          <Button variant="secondary" className="border border-white/10" onClick={onDismiss}>
+          <Button
+            variant="secondary"
+            className="border border-white/10 bg-white/5 hover:bg-white/10"
+            onClick={onDismiss}
+          >
             Later
           </Button>
           <Button onClick={onSetNow}>Set now</Button>
