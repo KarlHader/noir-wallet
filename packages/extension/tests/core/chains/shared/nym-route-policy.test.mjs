@@ -161,7 +161,7 @@ test('a request that is not about a transaction is sent directly', () => {
       'gas_price',
       'status'
     ].map(method => post(NODE, rpc(method))),
-    // NEAR reads of the wallet's own accounts, of a swap's token registrations, and other views.
+    // NEAR reads of the wallet's own accounts and token registrations, and other views.
     post(NODE, nearAccount('final')),
     post(NODE, nearView('storage_balance_of', 'final')),
     post(NODE, nearView('ft_balance_of', 'final')),

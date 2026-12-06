@@ -92,6 +92,7 @@ export interface PrepareNearIntentsDepositInput {
     | 'getNativeTransferCostConfig'
     | 'getFungibleTokenBalance'
     | 'isFungibleTokenAccountRegistered'
+    | 'isTransferRecipientRegistered'
   >
   readonly signal?: AbortSignal
 }
@@ -204,7 +205,7 @@ export async function prepareNearIntentsDeposit(
     input.rpc.getNativeTransferCostConfig(input.signal),
     input.rpc.getFungibleTokenBalance(WRAP_NEAR_CONTRACT_ID, signerId, input.signal),
     input.rpc.isFungibleTokenAccountRegistered(WRAP_NEAR_CONTRACT_ID, signerId, input.signal),
-    input.rpc.isFungibleTokenAccountRegistered(WRAP_NEAR_CONTRACT_ID, depositAddress, input.signal)
+    input.rpc.isTransferRecipientRegistered(WRAP_NEAR_CONTRACT_ID, depositAddress, input.signal)
   ])
   if (sender === null) {
     throw new NearTransferError('sender-not-found', 'NEAR sender account was not found')
@@ -565,7 +566,7 @@ export async function prepareNearConfidentialFungibleDeposit(
       input.rpc.getGasPrice(input.signal),
       input.rpc.getNativeTransferCostConfig(input.signal),
       input.rpc.getFungibleTokenBalance(contractId, signerId, input.signal),
-      input.rpc.isFungibleTokenAccountRegistered(contractId, depositAddress, input.signal)
+      input.rpc.isTransferRecipientRegistered(contractId, depositAddress, input.signal)
     ])
   if (sender === null) {
     throw new NearTransferError('sender-not-found', 'NEAR sender account was not found')

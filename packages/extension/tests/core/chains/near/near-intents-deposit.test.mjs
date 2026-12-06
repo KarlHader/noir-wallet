@@ -304,6 +304,11 @@ function rpc(state) {
     isFungibleTokenAccountRegistered: async (contractId, accountId) => {
       state.calls.push(`registered:${contractId}:${accountId}`)
       return state.registered.get(accountId) === true
+    },
+    // The deposit address is asked about only in the way the Nym policy routes.
+    isTransferRecipientRegistered: async (contractId, accountId) => {
+      state.calls.push(`recipient-registered:${contractId}:${accountId}`)
+      return state.registered.get(accountId) === true
     }
   }
 }
@@ -378,7 +383,7 @@ test('prepares an exact-max intents deposit from wNEAR and native shortfall', as
     'costs',
     `balance:wrap.near:${signerId}`,
     `registered:wrap.near:${signerId}`,
-    `registered:wrap.near:${depositAddress}`
+    `recipient-registered:wrap.near:${depositAddress}`
   ])
   expect(parsePreparedNearTransfer(prepared)).toEqual(prepared)
   const overAmount = amount + 1n
@@ -766,7 +771,7 @@ test('prepares a USDT confidential deposit from the token balance', async () => 
     'gas-price',
     'costs',
     `balance:${usdtContractId}:${signerId}`,
-    `registered:${usdtContractId}:${depositAddress}`
+    `recipient-registered:${usdtContractId}:${depositAddress}`
   ])
   expect(parsePreparedNearConfidentialFungibleDeposit(prepared)).toEqual(prepared)
   const tampered = structuredClone(prepared)

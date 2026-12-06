@@ -149,8 +149,9 @@ export interface NearReadRpc {
     signal?: AbortSignal
   ) => Promise<boolean>
   /**
-   * Whether the recipient of a token transfer being prepared is registered with the token
-   * contract. Asked like `getTransferRecipientAccount`, and routed for the same reason.
+   * Whether the recipient of a token transfer being prepared, a swap's deposit address
+   * included, is registered with the token contract. Asked like `getTransferRecipientAccount`,
+   * and routed for the same reason.
    */
   readonly isTransferRecipientRegistered: (
     contractId: string,

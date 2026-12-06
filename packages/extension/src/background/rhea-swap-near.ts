@@ -368,6 +368,7 @@ export interface RheaSwapNearCoordinatorOptions {
     | 'getTransactionStatus'
     | 'getFungibleTokenBalance'
     | 'isFungibleTokenAccountRegistered'
+    | 'isTransferRecipientRegistered'
   > &
     Pick<NearCommitBroadcastRpc, 'broadcastSignedTransactionAndWait'>
   readonly pending: RheaSwapPendingStore<PendingNearExecution>
@@ -920,7 +921,7 @@ export class RheaSwapNearCoordinator {
     const [balance, signerRegistered, recipientRegistered] = await Promise.all([
       this.options.rpc.getFungibleTokenBalance(WRAP_NEAR_CONTRACT_ID, sender),
       this.options.rpc.isFungibleTokenAccountRegistered(WRAP_NEAR_CONTRACT_ID, sender),
-      this.options.rpc.isFungibleTokenAccountRegistered(WRAP_NEAR_CONTRACT_ID, depositAddress)
+      this.options.rpc.isTransferRecipientRegistered(WRAP_NEAR_CONTRACT_ID, depositAddress)
     ])
     if (
       balance.contractId !== WRAP_NEAR_CONTRACT_ID ||
@@ -964,7 +965,7 @@ export class RheaSwapNearCoordinator {
     }
     const [balance, recipientRegistered] = await Promise.all([
       this.options.rpc.getFungibleTokenBalance(contractId, sender),
-      this.options.rpc.isFungibleTokenAccountRegistered(contractId, depositAddress)
+      this.options.rpc.isTransferRecipientRegistered(contractId, depositAddress)
     ])
     if (
       balance.contractId !== contractId ||

@@ -206,9 +206,9 @@ function evmCallKind(params: unknown): NymRequestKind | null {
 
 /**
  * NEAR reads everything through `query`, its own accounts included, so the method alone does
- * not name a transaction. The wallet asks about the recipient of the transfer it is preparing
- * at optimistic finality, and everything else at final: the recipient's account, and for a
- * token the recipient's registration with the token contract.
+ * not name a transaction. The wallet asks about the recipient of the transfer it is preparing,
+ * a swap's deposit address included, at optimistic finality and everything else at final: the
+ * recipient's account, and for a token the recipient's registration with the token contract.
  */
 function nearQueryKind(params: unknown): NymRequestKind | null {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return null
