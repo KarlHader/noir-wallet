@@ -278,7 +278,7 @@ test('distinguishes a broken wallet read from valid empty address streams', asyn
   })
 })
 
-test('requires two agreeing tips on the same network before reporting a stale node', async () => {
+test('keeps a valid latest block response successful even when it lags behind peers', async () => {
   const targets = [
     TARGET,
     { ...TARGET, id: 'peer1', url: 'https://peer1.example.com' },
@@ -291,7 +291,6 @@ test('requires two agreeing tips on the same network before reporting a stale no
       url: 'https://testnet.example.com'
     }
   ]
-  let peerTwoHeight = 1001
   const checkTips = async () =>
     (
       await probeAllTargets(targets, async (input, init) => {
@@ -299,7 +298,7 @@ test('requires two agreeing tips on the same network before reporting a stale no
         const heights: Record<string, number> = {
           'rpc.example.com': 300,
           'peer1.example.com': 1000,
-          'peer2.example.com': peerTwoHeight,
+          'peer2.example.com': 1001,
           'testnet.example.com': 2000
         }
         return standardReadResponse(url.href, heights[url.hostname]) ?? subtreeResponse(init?.body)
@@ -308,14 +307,13 @@ test('requires two agreeing tips on the same network before reporting a stale no
 
   const results = await checkTips()
   expect(results.map(result => result.outcome)).toEqual([
-    'failure',
+    'success',
     'success',
     'success',
     'success'
   ])
-  expect(results[0].error).toContain('700 blocks behind')
-  peerTwoHeight = 200
-  expect((await checkTips()).every(result => result.outcome === 'success')).toBe(true)
+  expect(results[0]).toMatchObject({ targetId: TARGET.id, observedHeight: 300 })
+  expect(results[0].error).toBeUndefined()
 })
 
 function standardReadResponse(url: string, tip = 300): Response | undefined {

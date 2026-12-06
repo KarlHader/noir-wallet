@@ -9,12 +9,14 @@ import { getRpcTargets, probeAllTargets } from './probes'
 import { sendSlackNotification } from './slack'
 import { resultKey, type ProbeResult } from './types'
 import { handleRegistryRequest } from './api'
-import { serveStatusPage, type MonitorStatus } from './status-page'
+import { serveStatusPage } from './status-page'
 import { RPC_REGISTRY } from './registry'
 import {
+  reconcileStoredAvailability,
   updateEndpointQuarantine,
   type EndpointAvailabilityChange,
-  type EndpointQuarantine
+  type EndpointQuarantine,
+  type MonitorStatus
 } from './endpoint-availability'
 
 const STORAGE_KEY = 'monitor-snapshot-v2'
@@ -39,16 +41,12 @@ export interface MonitorRunSummary {
 export class MonitorCoordinator extends DurableObject<Env> {
   private inFlight?: Promise<MonitorRunSummary | undefined>
 
-  async getQuarantine(): Promise<EndpointQuarantine> {
-    return (await this.ctx.storage.get<EndpointQuarantine>(QUARANTINE_KEY)) ?? {}
-  }
-
   async getStatus(): Promise<MonitorStatus> {
     const stored = await this.ctx.storage.get([STORAGE_KEY, QUARANTINE_KEY])
-    return {
+    return reconcileStoredAvailability({
       snapshot: parseStoredSnapshot(stored.get(STORAGE_KEY)),
       quarantine: (stored.get(QUARANTINE_KEY) as EndpointQuarantine | undefined) ?? {}
-    }
+    })
   }
 
   run(scheduledTime: number): Promise<MonitorRunSummary | undefined> {
@@ -64,8 +62,7 @@ export class MonitorCoordinator extends DurableObject<Env> {
   }
 
   private async execute(scheduledTime: number): Promise<MonitorRunSummary | undefined> {
-    const stored = await this.ctx.storage.get<unknown>(STORAGE_KEY)
-    const previous = parseStoredSnapshot(stored)
+    const { snapshot: previous, quarantine: previousQuarantine } = await this.getStatus()
     if (previous.lastScheduledTime !== undefined && previous.lastScheduledTime >= scheduledTime)
       return
 
@@ -86,7 +83,7 @@ export class MonitorCoordinator extends DurableObject<Env> {
     const notificationErrors: string[] = []
     const { quarantine, changes: availabilityChanges } = updateEndpointQuarantine(
       RPC_REGISTRY,
-      await this.getQuarantine(),
+      previousQuarantine,
       snapshot,
       results
     )
@@ -130,7 +127,7 @@ export default {
       return serveStatusPage(() => env.MONITOR_COORDINATOR.getByName(COORDINATOR_NAME).getStatus())
     }
     return handleRegistryRequest(request, () =>
-      env.MONITOR_COORDINATOR.getByName(COORDINATOR_NAME).getQuarantine()
+      env.MONITOR_COORDINATOR.getByName(COORDINATOR_NAME).getStatus()
     )
   },
   scheduled(controller, env, ctx): void {

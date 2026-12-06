@@ -90,6 +90,10 @@ export function createEmptySnapshot(): MonitorSnapshot {
   return { version: 2, checks: {} }
 }
 
+export function isCheckUnavailable(state: CheckState | undefined): boolean {
+  return (state?.lastFailureAt ?? -1) > (state?.lastSuccessAt ?? -1)
+}
+
 export function parseStoredSnapshot(value: unknown): MonitorSnapshot {
   if (!value || typeof value !== 'object') return createEmptySnapshot()
   const candidate = value as Partial<MonitorSnapshot>

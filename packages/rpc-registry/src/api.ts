@@ -1,7 +1,7 @@
 import { RPC_REGISTRY, ZCASH_RPC_REGISTRY } from './registry'
 import { ZERO_INDEXER_REGISTRY } from './zero-indexer-registry'
 import { DAPP_REGISTRY } from './dapp-registry'
-import { publishRpcRegistry, type EndpointQuarantine } from './endpoint-availability'
+import { publishRpcRegistry, type MonitorStatus } from './endpoint-availability'
 
 const REGISTRY_PATH = '/v1/rpc-endpoints'
 const ZERO_INDEXER_PATH = '/v1/zero-indexer-endpoints'
@@ -9,7 +9,7 @@ const DAPP_PATH = '/v1/dapps'
 
 export async function handleRegistryRequest(
   request: Request,
-  loadQuarantine: () => Promise<EndpointQuarantine>
+  loadStatus: () => Promise<MonitorStatus>
 ): Promise<Response> {
   const url = new URL(request.url)
   if (
@@ -39,7 +39,7 @@ export async function handleRegistryRequest(
     url.searchParams.get('scope') === 'multichain' ? RPC_REGISTRY : ZCASH_RPC_REGISTRY
   const headers = registryHeaders(true)
   try {
-    return Response.json(publishRpcRegistry(registry, await loadQuarantine()), { headers })
+    return Response.json(publishRpcRegistry(registry, await loadStatus()), { headers })
   } catch {
     console.error(JSON.stringify({ event: 'rpc_registry_quarantine_read_failed' }))
     return Response.json(registry, { headers })

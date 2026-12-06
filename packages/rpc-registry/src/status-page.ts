@@ -1,12 +1,7 @@
-import type { CheckState, MonitorSnapshot } from './alert-state'
-import { publishRpcRegistry, type EndpointQuarantine } from './endpoint-availability'
+import { isCheckUnavailable, type CheckState } from './alert-state'
+import { publishRpcRegistry, type MonitorStatus } from './endpoint-availability'
 import { getMonitorTargets, RPC_REGISTRY } from './registry'
 import { CHECK_NAMES, resultKey, SUBTREE_POOLS } from './types'
-
-export interface MonitorStatus {
-  snapshot: MonitorSnapshot
-  quarantine: EndpointQuarantine
-}
 
 const TARGETS = getMonitorTargets()
 const NUMBER_FORMAT = new Intl.NumberFormat('en-US')
@@ -42,12 +37,15 @@ export async function serveStatusPage(loadStatus: () => Promise<MonitorStatus>):
 }
 
 function renderStatusPage({ snapshot, quarantine }: MonitorStatus): string {
-  const listed = new Set(
-    getMonitorTargets(publishRpcRegistry(RPC_REGISTRY, quarantine)).map(
-      target => `${target.chainId}:${target.id}`
-    )
+  const publishedTargets = getMonitorTargets(
+    publishRpcRegistry(RPC_REGISTRY, { snapshot, quarantine })
   )
-  const rows = TARGETS.map(target => {
+  const listed = new Set(publishedTargets.map(target => `${target.chainId}:${target.id}`))
+  const orderedTargets = [
+    ...publishedTargets,
+    ...TARGETS.filter(target => !listed.has(`${target.chainId}:${target.id}`))
+  ].sort((left, right) => left.chainId.localeCompare(right.chainId))
+  const rows = orderedTargets.map(target => {
     const key = `${target.chainId}:${target.id}`
     const checks = PROBE_CHECKS.map(probe => ({
       probe,
@@ -162,7 +160,7 @@ function getHealth(state: CheckState | undefined): 'Unchecked' | 'Failed' | 'Deg
   if (!state || (state.lastSuccessAt === undefined && state.lastFailureAt === undefined)) {
     return 'Unchecked'
   }
-  if ((state.lastFailureAt ?? -1) > (state.lastSuccessAt ?? -1)) return 'Failed'
+  if (isCheckUnavailable(state)) return 'Failed'
   if (state.consecutiveFailures > 0 || state.incidentOpen) return 'Degraded'
   return 'Passed'
 }
@@ -188,8 +186,6 @@ function getIssueText(state: CheckState | undefined): string | undefined {
   const error = state.lastError ?? ''
   if (/^Timed out after \d+ms$/.test(error)) return error
   if (/^(HTTP|gRPC status) \d+\b/.test(error)) return error.match(/^(?:HTTP|gRPC status) \d+/)?.[0]
-  const lag = error.match(/^Chain tip \d+ is (\d+) blocks behind peer RPCs$/)?.[1]
-  if (lag) return `${formatNumber(Number(lag))} blocks behind peers`
   if (
     state.check === 'GetSubtreeRoots' &&
     /^Expected .* subtree roots, received \d+$/.test(error)

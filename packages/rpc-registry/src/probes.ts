@@ -31,8 +31,6 @@ const TARGET_CONCURRENCY = 4
 const SUBTREE_SAMPLE_SIZE = 4
 const MAINNET_HISTORY_FLOOR = { sapling: 1_000, orchard: 700 }
 const RPC_REQUEST_BUDGET = 45
-const MAX_TIP_LAG = 20
-const MAX_REFERENCE_SPREAD = 5
 
 const CHECK_TIMEOUTS: Record<CheckName, number> = {
   GetLatestBlock: 8_000,
@@ -86,47 +84,7 @@ export async function probeAllTargets(
       }
     })
   )
-  return flagStaleTips(results.flat())
-}
-
-function flagStaleTips(results: ProbeResult[]): ProbeResult[] {
-  const heightsByChain = new Map<string, number[]>()
-  for (const result of results) {
-    if (
-      result.check !== 'GetLatestBlock' ||
-      result.outcome !== 'success' ||
-      result.observedHeight === undefined
-    ) {
-      continue
-    }
-    const heights = heightsByChain.get(result.chainId) ?? []
-    heights.push(result.observedHeight)
-    heightsByChain.set(result.chainId, heights)
-  }
-  for (const heights of heightsByChain.values()) heights.sort((left, right) => right - left)
-  return results.map(result => {
-    if (
-      result.check !== 'GetLatestBlock' ||
-      result.outcome !== 'success' ||
-      result.observedHeight === undefined
-    ) {
-      return result
-    }
-    const heights = heightsByChain.get(result.chainId)
-    if (!heights || heights.length < 3) return result
-    const [highest, reference] = heights
-    if (
-      highest - reference > MAX_REFERENCE_SPREAD ||
-      reference - result.observedHeight <= MAX_TIP_LAG
-    ) {
-      return result
-    }
-    return {
-      ...result,
-      outcome: 'failure',
-      error: `Chain tip ${result.observedHeight} is ${reference - result.observedHeight} blocks behind peer RPCs`
-    }
-  })
+  return results.flat()
 }
 
 export async function probeTarget(
