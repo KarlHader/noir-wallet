@@ -26,6 +26,7 @@ export const NYM_KIND_LOG_NAMES: Readonly<Record<NymRequestKind, string>> = Obje
   feeQuote: '交易前试算',
   evmEstimate: '交易前试算',
   solanaEstimate: '交易前试算',
+  nearEstimate: '交易前试算',
   swapQuote: '交易前试算',
   broadcast: '广播',
   evmBroadcast: '广播',

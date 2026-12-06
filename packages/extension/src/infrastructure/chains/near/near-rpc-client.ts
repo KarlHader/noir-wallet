@@ -331,6 +331,43 @@ export function createNearRpcClient(
     return parseNearFunctionCallResult(result, options?.maximumResultBytes).value
   }
 
+  const readAccount = async (
+    accountIdValue: string,
+    finality: 'final' | 'optimistic',
+    signal?: AbortSignal
+  ) => {
+    const accountId = readNearAccountId(accountIdValue, 'NEAR account ID')
+    try {
+      const result = await request(
+        'query',
+        Object.freeze({ request_type: 'view_account', finality, account_id: accountId }),
+        signal
+      )
+      return parseNearAccountSnapshot(result, accountId)
+    } catch (error) {
+      if (error instanceof NearRpcError && error.code === 'account-not-found') return null
+      throw error
+    }
+  }
+
+  const readFungibleTokenRegistration = async (
+    contractIdValue: string,
+    accountIdValue: string,
+    finality: 'final' | 'optimistic',
+    signal?: AbortSignal
+  ) => {
+    const contractId = readNearAccountId(contractIdValue, 'NEAR fungible token contract ID')
+    const accountId = readNearAccountId(accountIdValue, 'NEAR account ID')
+    const result = await queryFunction(
+      contractId,
+      'storage_balance_of',
+      { account_id: accountId },
+      finality,
+      signal
+    )
+    return parseNearFungibleTokenRegistration(result)
+  }
+
   return Object.freeze({
     viewFunction,
     assertExpectedChain: async (signal?: AbortSignal) => {
@@ -362,20 +399,10 @@ export function createNearRpcClient(
         throw new NearRpcError('chain-mismatch', 'NEAR RPC endpoint returned the wrong chain')
       }
     },
-    getAccount: async (accountIdValue: string, signal?: AbortSignal) => {
-      const accountId = readNearAccountId(accountIdValue, 'NEAR account ID')
-      try {
-        const result = await request(
-          'query',
-          Object.freeze({ request_type: 'view_account', finality: 'final', account_id: accountId }),
-          signal
-        )
-        return parseNearAccountSnapshot(result, accountId)
-      } catch (error) {
-        if (error instanceof NearRpcError && error.code === 'account-not-found') return null
-        throw error
-      }
-    },
+    getAccount: (accountId: string, signal?: AbortSignal) =>
+      readAccount(accountId, 'final', signal),
+    getTransferRecipientAccount: (accountId: string, signal?: AbortSignal) =>
+      readAccount(accountId, 'optimistic', signal),
     getAccessKey: async (accountIdValue: string, publicKeyValue: string, signal?: AbortSignal) => {
       const accountId = readNearAccountId(accountIdValue, 'NEAR account ID')
       const publicKey = readNearPublicKey(publicKeyValue, 'NEAR public key')
@@ -493,22 +520,13 @@ export function createNearRpcClient(
       )
       return parseNearFungibleTokenBalance(result, contractId, accountId)
     },
-    isFungibleTokenAccountRegistered: async (
-      contractIdValue: string,
-      accountIdValue: string,
+    isFungibleTokenAccountRegistered: (
+      contractId: string,
+      accountId: string,
       signal?: AbortSignal
-    ) => {
-      const contractId = readNearAccountId(contractIdValue, 'NEAR fungible token contract ID')
-      const accountId = readNearAccountId(accountIdValue, 'NEAR account ID')
-      const result = await queryFunction(
-        contractId,
-        'storage_balance_of',
-        { account_id: accountId },
-        'final',
-        signal
-      )
-      return parseNearFungibleTokenRegistration(result)
-    },
+    ) => readFungibleTokenRegistration(contractId, accountId, 'final', signal),
+    isTransferRecipientRegistered: (contractId: string, accountId: string, signal?: AbortSignal) =>
+      readFungibleTokenRegistration(contractId, accountId, 'optimistic', signal),
     broadcastSignedTransaction: async (transactionBase64: string, signal?: AbortSignal) =>
       readNearHash(
         await request(

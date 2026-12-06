@@ -54,6 +54,7 @@ export interface PrepareNearNativeTransferInput {
     NearReadRpc,
     | 'assertExpectedChain'
     | 'getAccount'
+    | 'getTransferRecipientAccount'
     | 'getAccessKey'
     | 'getGasPrice'
     | 'getNativeTransferCostConfig'
@@ -112,7 +113,7 @@ export interface PrepareNearTokenTransferInput {
     | 'getGasPrice'
     | 'getNativeTransferCostConfig'
     | 'getFungibleTokenBalance'
-    | 'isFungibleTokenAccountRegistered'
+    | 'isTransferRecipientRegistered'
   >
   readonly signal?: AbortSignal
 }
@@ -493,7 +494,7 @@ export async function prepareNearNativeTransfer(
     input.rpc.getAccount(signerId, input.signal),
     signerId === receiverId
       ? input.rpc.getAccount(signerId, input.signal)
-      : input.rpc.getAccount(receiverId, input.signal),
+      : input.rpc.getTransferRecipientAccount(receiverId, input.signal),
     input.rpc.getAccessKey(signerId, publicKey, input.signal),
     input.rpc.getGasPrice(input.signal),
     input.rpc.getNativeTransferCostConfig(input.signal)
@@ -609,7 +610,7 @@ export async function prepareNearTokenTransfer(
       input.rpc.getGasPrice(input.signal),
       input.rpc.getNativeTransferCostConfig(input.signal),
       input.rpc.getFungibleTokenBalance(contractId, signerId, input.signal),
-      input.rpc.isFungibleTokenAccountRegistered(contractId, recipientId, input.signal)
+      input.rpc.isTransferRecipientRegistered(contractId, recipientId, input.signal)
     ])
   if (sender === null)
     throw new NearTransferError('sender-not-found', 'NEAR sender account was not found')

@@ -21,6 +21,17 @@ const rpc = (...methods) =>
   JSON.stringify(methods.length === 1 ? rpcCall(methods[0]) : methods.map(m => rpcCall(m)))
 const ethCall = blockTag =>
   JSON.stringify(rpcCall('eth_call', [{ to: `0x${'11'.repeat(20)}`, data: '0x' }, blockTag]))
+const nearQuery = params => JSON.stringify(rpcCall('query', params))
+const nearAccount = finality =>
+  nearQuery({ request_type: 'view_account', finality, account_id: 'bob.near' })
+const nearView = (methodName, finality) =>
+  nearQuery({
+    request_type: 'call_function',
+    finality,
+    account_id: 'token.near',
+    method_name: methodName,
+    args_base64: 'e30='
+  })
 const grpc = (method, origin = NODE) => ({ url: `${origin}/${SERVICE}/${method}`, method: 'POST' })
 const post = (url, bodyText) => ({ url, method: 'POST', bodyText })
 const get = url => ({ url, method: 'GET' })
@@ -60,6 +71,9 @@ test('a transaction request is routed with its kind and group', () => {
     [post(NODE, rpc('getFeeForMessage')), 'solanaEstimate', 'estimate'],
     [post(NODE, rpc('sendTransaction')), 'solanaBroadcast', 'broadcast'],
     [post(NODE, rpc('getSignatureStatuses')), 'solanaTransactionLookup', 'broadcast'],
+    // The recipient of a NEAR transfer being prepared is asked about at optimistic finality.
+    [post(NODE, nearAccount('optimistic')), 'nearEstimate', 'estimate'],
+    [post(NODE, nearView('storage_balance_of', 'optimistic')), 'nearEstimate', 'estimate'],
     [post(NODE, rpc('broadcast_tx_async')), 'nearBroadcast', 'broadcast'],
     [post(NODE, rpc('broadcast_tx_commit')), 'nearBroadcast', 'broadcast'],
     [post(NODE, rpc('tx')), 'nearTransactionLookup', 'broadcast'],
@@ -147,6 +161,21 @@ test('a request that is not about a transaction is sent directly', () => {
       'gas_price',
       'status'
     ].map(method => post(NODE, rpc(method))),
+    // NEAR reads of the wallet's own accounts, of a swap's token registrations, and other views.
+    post(NODE, nearAccount('final')),
+    post(NODE, nearView('storage_balance_of', 'final')),
+    post(NODE, nearView('ft_balance_of', 'final')),
+    post(NODE, nearView('get_mca_by_wallet', 'optimistic')),
+    post(
+      NODE,
+      nearQuery({
+        request_type: 'view_access_key',
+        finality: 'optimistic',
+        account_id: 'alice.near',
+        public_key: 'ed25519:1'
+      })
+    ),
+    post(NODE, nearQuery(['account/bob.near', ''])),
     // A contract read, as opposed to the simulation of a transaction.
     post(NODE, ethCall('latest')),
     post(NODE, JSON.stringify(rpcCall('eth_call', { to: '0x1' }))),

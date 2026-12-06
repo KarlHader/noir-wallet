@@ -29,6 +29,8 @@ export type NymRequestKind =
   | 'solanaEstimate'
   | 'solanaBroadcast'
   | 'solanaTransactionLookup'
+  /** The reads about the recipient of a NEAR transfer being prepared. */
+  | 'nearEstimate'
   | 'nearBroadcast'
   | 'nearTransactionLookup'
   | 'bitcoinBroadcast'
@@ -47,6 +49,7 @@ export const NYM_KIND_GROUPS: Readonly<Record<NymRequestKind, NymRouteGroup>> = 
   ...NYM_CATEGORY_GROUPS,
   evmEstimate: 'estimate',
   solanaEstimate: 'estimate',
+  nearEstimate: 'estimate',
   swapQuote: 'estimate',
   evmBroadcast: 'broadcast',
   solanaBroadcast: 'broadcast',
@@ -105,7 +108,7 @@ export type NymRouteDecision =
  * EVM, Solana and NEAR JSON-RPC methods by kind, most consequential first: a batch takes the
  * kind listed first among its members. Chain endpoints come from the RPC registry and from
  * users, so the method names the request, never the host. `eth_call` is judged by its block
- * tag, see `evmCallKind`.
+ * tag, see `evmCallKind`, and NEAR's `query` by what it reads, see `nearQueryKind`.
  */
 const RPC_METHODS: readonly (readonly [NymRequestKind, readonly string[]])[] = [
   ['evmBroadcast', ['eth_sendRawTransaction']],
@@ -124,6 +127,7 @@ const RPC_METHODS: readonly (readonly [NymRequestKind, readonly string[]])[] = [
 
 const RPC_KIND_PRIORITY: readonly NymRequestKind[] = [
   ...RPC_METHODS.map(([kind]) => kind),
+  'nearEstimate',
   // The zcashd methods of `zcashNodeRpcRouteCategory`.
   'transactionLookup',
   'transparentHistory'
@@ -200,11 +204,28 @@ function evmCallKind(params: unknown): NymRequestKind | null {
   return Array.isArray(params) && params[1] === 'pending' ? 'evmEstimate' : null
 }
 
+/**
+ * NEAR reads everything through `query`, its own accounts included, so the method alone does
+ * not name a transaction. The wallet asks about the recipient of the transfer it is preparing
+ * at optimistic finality, and everything else at final: the recipient's account, and for a
+ * token the recipient's registration with the token contract.
+ */
+function nearQueryKind(params: unknown): NymRequestKind | null {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null
+  const query = params as Record<string, unknown>
+  if (query.finality !== 'optimistic') return null
+  const asksAboutRecipient =
+    query.request_type === 'view_account' ||
+    (query.request_type === 'call_function' && query.method_name === 'storage_balance_of')
+  return asksAboutRecipient ? 'nearEstimate' : null
+}
+
 function jsonRpcCallKind(call: unknown): NymRequestKind | null {
   if (!call || typeof call !== 'object' || Array.isArray(call)) return null
   const { method, params } = call as Record<string, unknown>
   if (typeof method !== 'string') return null
   if (method === 'eth_call') return evmCallKind(params)
+  if (method === 'query') return nearQueryKind(params)
   return zcashNodeRpcRouteCategory(method) ?? RPC_METHOD_KINDS.get(method) ?? null
 }
 

@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import { expect } from '@playwright/test'
 
 import { NEAR_NETWORKS } from '../../../../src/config/networks.ts'
+import { classifyNymRequest } from '../../../../src/core/nym/route-policy.ts'
 import {
   createNearRpcClient,
   NearRpcError
@@ -276,6 +277,72 @@ test.describe('NEAR JSON-RPC client', () => {
       method_name: 'ft_balance_of',
       args_base64: Buffer.from(JSON.stringify({ account_id: 'alice.testnet' })).toString('base64')
     })
+  })
+
+  test("asks about a transfer's recipient in the shape the Nym policy routes", async () => {
+    const state = harness(body => {
+      if (body.params.request_type === 'view_account') {
+        return jsonResult(body, {
+          amount: '1',
+          block_hash: blockHash,
+          block_height: 42,
+          code_hash: blockHash,
+          locked: '0',
+          storage_usage: 100,
+          storage_paid_at: 0
+        })
+      }
+      return jsonResult(body, {
+        block_hash: blockHash,
+        block_height: 100,
+        logs: [],
+        result: [
+          ...Buffer.from(JSON.stringify({ total: '1250000000000000000000', available: '0' }))
+        ]
+      })
+    })
+
+    await expect(state.client.getTransferRecipientAccount('bob.testnet')).resolves.toMatchObject({
+      accountId: 'bob.testnet',
+      blockHeight: 42
+    })
+    await expect(
+      state.client.isTransferRecipientRegistered('wrap.testnet', 'bob.testnet')
+    ).resolves.toBe(true)
+    await state.client.getAccount('alice.testnet')
+    await state.client.isFungibleTokenAccountRegistered('wrap.testnet', 'alice.testnet')
+
+    const argsBase64 = accountId =>
+      Buffer.from(JSON.stringify({ account_id: accountId })).toString('base64')
+    expect(state.calls.map(call => call.body.params)).toEqual([
+      { request_type: 'view_account', finality: 'optimistic', account_id: 'bob.testnet' },
+      {
+        request_type: 'call_function',
+        finality: 'optimistic',
+        account_id: 'wrap.testnet',
+        method_name: 'storage_balance_of',
+        args_base64: argsBase64('bob.testnet')
+      },
+      { request_type: 'view_account', finality: 'final', account_id: 'alice.testnet' },
+      {
+        request_type: 'call_function',
+        finality: 'final',
+        account_id: 'wrap.testnet',
+        method_name: 'storage_balance_of',
+        args_base64: argsBase64('alice.testnet')
+      }
+    ])
+    // The policy reads the same bytes the node receives: only the recipient reads are routed.
+    expect(
+      state.calls.map(call => {
+        const decision = classifyNymRequest({
+          url: 'https://near.example',
+          method: 'POST',
+          bodyText: call.init.body
+        })
+        return decision.route === 'nym' ? decision.kind : decision.route
+      })
+    ).toEqual(['nearEstimate', 'nearEstimate', 'direct', 'direct'])
   })
 
   test('reads the final protocol costs required for a native transfer fee quote', async () => {

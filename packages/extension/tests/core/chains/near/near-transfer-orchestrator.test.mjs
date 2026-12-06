@@ -90,17 +90,19 @@ function signer(calls) {
 }
 
 function rpc(overrides = {}) {
+  const account = async accountId => ({
+    accountId,
+    amountRaw: '5000000000000000000000000',
+    lockedRaw: '0',
+    storageUsage: 100,
+    codeHash: blockHash,
+    blockHash,
+    blockHeight: 10
+  })
   return {
     assertExpectedChain: async () => {},
-    getAccount: async accountId => ({
-      accountId,
-      amountRaw: '5000000000000000000000000',
-      lockedRaw: '0',
-      storageUsage: 100,
-      codeHash: blockHash,
-      blockHash,
-      blockHeight: 10
-    }),
+    getAccount: account,
+    getTransferRecipientAccount: account,
     getAccessKey: async (accountId, requestedPublicKey) => ({
       accountId,
       publicKey: requestedPublicKey,

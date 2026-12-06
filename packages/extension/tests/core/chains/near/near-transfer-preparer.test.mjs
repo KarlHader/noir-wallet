@@ -49,6 +49,10 @@ function harness(overrides = {}) {
       calls.push(`account:${accountId}`)
       return account(accountId)
     },
+    getTransferRecipientAccount: async accountId => {
+      calls.push(`recipient:${accountId}`)
+      return account(accountId)
+    },
     getAccessKey: async (accountId, publicKey) => {
       calls.push(`key:${accountId}:${publicKey}`)
       return {
@@ -130,6 +134,10 @@ test.describe('NEAR native transfer preparation', () => {
     })
     expect(state.calls[0]).toBe('attest')
     expect(state.calls).toContain(`key:${signerId}:${publicKey}`)
+    // The recipient is asked about only in the way the Nym policy routes.
+    expect(state.calls).toContain(`recipient:${receiverId}`)
+    expect(state.calls).not.toContain(`account:${receiverId}`)
+    expect(state.calls).not.toContain(`recipient:${signerId}`)
 
     const fingerprint = await computeNearTransactionFingerprint(prepared.transaction)
     const signing = {
@@ -168,9 +176,7 @@ test.describe('NEAR native transfer preparation', () => {
     const cases = [
       {
         code: 'recipient-not-found',
-        overrides: {
-          getAccount: async accountId => (accountId === receiverId ? null : account(accountId))
-        }
+        overrides: { getTransferRecipientAccount: async () => null }
       },
       { code: 'access-key-not-found', overrides: { getAccessKey: async () => null } },
       {
@@ -217,7 +223,7 @@ test.describe('NEAR native transfer preparation', () => {
   test('prepares a transfer that creates a missing implicit account', async () => {
     const implicitReceiver = 'ab'.repeat(32)
     const state = harness({
-      getAccount: async accountId => (accountId === implicitReceiver ? null : account(accountId)),
+      getTransferRecipientAccount: async () => null,
       getNativeTransferCostConfig: async () => smallImplicitCosts()
     })
     const prepared = await prepareNearNativeTransfer({
@@ -288,7 +294,7 @@ test.describe('NEAR native transfer preparation', () => {
 
   test('rejects a missing named account and an implicit fee the sender cannot cover', async () => {
     const missingNamed = harness({
-      getAccount: async accountId => (accountId === receiverId ? null : account(accountId)),
+      getTransferRecipientAccount: async () => null,
       getNativeTransferCostConfig: async () => smallImplicitCosts()
     })
     await expect(
@@ -371,6 +377,7 @@ test.describe('NEAR native transfer preparation', () => {
 
   test('prepares an exact NEP-141 ft_transfer only for a registered recipient', async () => {
     const contractId = 'token.testnet'
+    const registrationReads = []
     const state = harness({
       getFungibleTokenBalance: async (requestedContract, accountId) => ({
         contractId: requestedContract,
@@ -379,7 +386,10 @@ test.describe('NEAR native transfer preparation', () => {
         blockHash,
         blockHeight: 10
       }),
-      isFungibleTokenAccountRegistered: async () => true
+      isTransferRecipientRegistered: async (requestedContract, accountId) => {
+        registrationReads.push(`${requestedContract}:${accountId}`)
+        return true
+      }
     })
     const prepared = await prepareNearTokenTransfer({
       chainId: 'near:testnet',
@@ -393,6 +403,7 @@ test.describe('NEAR native transfer preparation', () => {
       rpc: state.rpc
     })
 
+    expect(registrationReads).toEqual([`${contractId}:${receiverId}`])
     expect(prepared).toMatchObject({
       kind: 'token',
       contractId,
@@ -422,7 +433,7 @@ test.describe('NEAR native transfer preparation', () => {
         recipientId: receiverId,
         contractId,
         amountRaw: '1',
-        rpc: { ...state.rpc, isFungibleTokenAccountRegistered: async () => false }
+        rpc: { ...state.rpc, isTransferRecipientRegistered: async () => false }
       })
     ).rejects.toMatchObject({ code: 'recipient-token-account-not-registered' })
   })

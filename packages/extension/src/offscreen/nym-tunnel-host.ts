@@ -267,6 +267,7 @@ const REPEATABLE_KINDS: ReadonlySet<NymRequestKind> = new Set([
   'evmHistory',
   'solanaEstimate',
   'solanaTransactionLookup',
+  'nearEstimate',
   'nearTransactionLookup',
   'bitcoinTransactionLookup',
   'bitcoinHistory',
