@@ -5736,29 +5736,34 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
   }
 
   if (message.type === 'PROVISION_PRIMARY_SOFTWARE_WALLET') {
-    enqueueWalletSessionTransition(() =>
-      accountContextTransition.runActiveOperation(() =>
-        provisionPrimarySoftwareWallet(
-          {
-            mode: message.mode as SoftwareWalletProvisioningMode,
-            mnemonic: message.mnemonic as string,
-            password: message.password as string,
-            accountName: message.accountName as string,
-            ...(message.birthdayHeight === undefined
-              ? {}
-              : { birthdayHeight: message.birthdayHeight as number }),
-            ...(message.selectedNetworkFamilies === undefined
-              ? {}
-              : {
-                  selectedNetworkFamilies: parseSelectedNetworkFamilies(
-                    message.selectedNetworkFamilies
-                  )
-                })
-          },
-          synchronizeCurrentSoftwareWalletNetworkMetadata
-        )
+    enqueueWalletSessionTransition(async () => {
+      const { reimportedAccountId, ...result } = await accountContextTransition.runActiveOperation(
+        () =>
+          provisionPrimarySoftwareWallet(
+            {
+              mode: message.mode as SoftwareWalletProvisioningMode,
+              mnemonic: message.mnemonic as string,
+              password: message.password as string,
+              accountName: message.accountName as string,
+              ...(message.birthdayHeight === undefined
+                ? {}
+                : { birthdayHeight: message.birthdayHeight as number }),
+              ...(message.selectedNetworkFamilies === undefined
+                ? {}
+                : {
+                    selectedNetworkFamilies: parseSelectedNetworkFamilies(
+                      message.selectedNetworkFamilies
+                    )
+                  })
+            },
+            synchronizeCurrentSoftwareWalletNetworkMetadata
+          )
       )
-    )
+      if (reimportedAccountId) {
+        await finishReimportedAccountSwitch(result.walletId, reimportedAccountId)
+      }
+      return result
+    })
       .then(result => sendResponse({ success: true, ...result }))
       .catch(error => {
         console.warn(
@@ -5776,26 +5781,31 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
       // start sync readiness work that the account switch then waits to stop.
       syncScheduler.pauseForTx()
       try {
-        const result = await accountContextTransition.runActiveOperation(() =>
-          addSoftwareWallet(
-            {
-              mode: message.mode as SoftwareWalletProvisioningMode,
-              mnemonic: message.mnemonic as string,
-              accountName: message.accountName as string,
-              ...(message.birthdayHeight === undefined
-                ? {}
-                : { birthdayHeight: message.birthdayHeight as number }),
-              ...(message.selectedNetworkFamilies === undefined
-                ? {}
-                : {
-                    selectedNetworkFamilies: parseSelectedNetworkFamilies(
-                      message.selectedNetworkFamilies
-                    )
-                  })
-            },
-            synchronizeCurrentSoftwareWalletNetworkMetadata
+        const { reimportedAccountId, ...result } =
+          await accountContextTransition.runActiveOperation(() =>
+            addSoftwareWallet(
+              {
+                mode: message.mode as SoftwareWalletProvisioningMode,
+                mnemonic: message.mnemonic as string,
+                accountName: message.accountName as string,
+                ...(message.birthdayHeight === undefined
+                  ? {}
+                  : { birthdayHeight: message.birthdayHeight as number }),
+                ...(message.selectedNetworkFamilies === undefined
+                  ? {}
+                  : {
+                      selectedNetworkFamilies: parseSelectedNetworkFamilies(
+                        message.selectedNetworkFamilies
+                      )
+                    })
+              },
+              synchronizeCurrentSoftwareWalletNetworkMetadata
+            )
           )
-        )
+        if (reimportedAccountId) {
+          await finishReimportedAccountSwitch(result.walletId, reimportedAccountId)
+          return result
+        }
         const accountId = useWalletStore.getState().getWallet(result.walletId)?.accounts[0]?.id
         if (!accountId) throw new Error('Wallet setup produced no account')
         await handleSwitchWalletAccount(result.walletId, accountId)
@@ -8022,6 +8032,16 @@ function captureAccountSwitchCompletion(walletId: string, accountId: string): ()
   }
   assertCurrent()
   return assertCurrent
+}
+
+async function finishReimportedAccountSwitch(walletId: string, accountId: string): Promise<void> {
+  const assertCurrent = captureAccountSwitchCompletion(walletId, accountId)
+  await accountContextTransition.invalidateExcept({ walletId, accountId })
+  assertCurrent()
+  pendingRequestsManager.cancelExceptContext(walletId, accountId)
+  syncScheduler.onAccountSwitched(walletId)
+  await handleAccountSwitched()
+  assertCurrent()
 }
 
 async function handleResyncZcashWallet(

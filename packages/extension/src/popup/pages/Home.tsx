@@ -1175,8 +1175,7 @@ export function Home() {
                     storageV2Account?.active &&
                     storageV2Account.walletId === effectiveWalletId &&
                     storageV2Account.accountId === effectiveAccountId &&
-                    (assetDomain === 'public' ||
-                      (assetDomain === 'private' && supportsIncognito)) && (
+                    (assetDomain === 'public' || (assetDomain === 'private' && incognitoReady)) && (
                       <EvmActivityRecovery
                         key={JSON.stringify([modeScopeKey, assetDomain])}
                         scope={{
