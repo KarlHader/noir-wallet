@@ -28,7 +28,10 @@ import {
   getEvmRouteAssetIdentity,
   getPrivateCrossChainTransferAssetGroup
 } from '@/core/chains/cross-chain-asset-group'
-import { assertNearPrivateQuoteRoute } from './rhea-swap-near-private-route'
+import {
+  assertNearPrivateQuoteRoute,
+  assertPrivateSwapDestination
+} from './rhea-swap-near-private-route'
 
 const RAW_AMOUNT_PATTERN = /^(0|[1-9][0-9]{0,77})$/
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/
@@ -341,30 +344,7 @@ function assertEstablishedPrivateQuoteRoute(
     }
     return
   }
-  if (purpose === 'private-swap' && request.toChain === 'zcash') {
-    const destination = account.networks.find(
-      network => network.chainId === getZcashChainId('mainnet')
-    )
-    if (
-      !destination?.addresses?.some(
-        address => address.value === request.recipient && address.value.startsWith('u1')
-      )
-    ) {
-      throw new Error('Private Swap must stay in this Account.')
-    }
-    return
-  }
-  const destination = account.networks.find(
-    network => network.chainId === `eip155:${request.toChain}`
-  )
-  if (
-    !destination ||
-    !/^0x[0-9a-fA-F]{40}$/.test(request.recipient ?? '') ||
-    /^0x0{40}$/i.test(request.recipient ?? '') ||
-    destination.privateExecutionAddress?.toLowerCase() !== request.recipient?.toLowerCase()
-  ) {
-    throw new Error('Private Swap must stay in this Account.')
-  }
+  assertPrivateSwapDestination(request, account)
 }
 
 export function isEvmNativeQuoteAddress(chain: string, address: string): boolean {

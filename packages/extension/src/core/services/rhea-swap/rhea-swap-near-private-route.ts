@@ -1,4 +1,4 @@
-import { createInitialProductChainRegistry } from '@/core/chains/registry'
+import { createInitialProductChainRegistry, getZcashChainId } from '@/core/chains/registry'
 import { assertNearIncognitoDirectQuote } from '@/core/chains/near/near-incognito-move'
 import type { QuoteRequest } from './rhea-swap-protocol'
 import type { PrivateQuotePurpose, PrivateSwapAccountRoute } from './rhea-swap-model'
@@ -17,12 +17,65 @@ type EstablishedPrivateQuoteRoute = (
 
 export const NEAR_INCOGNITO_UNFUNDED_ERROR = 'This quote cannot fund the Incognito NEAR account.'
 
+const PRIVATE_SWAP_ACCOUNT_ERROR = 'Private Swap must stay in this Account.'
 const NEAR_IMPLICIT_ACCOUNT = /^[0-9a-f]{64}$/
 
 function nearMainnetChainId(): string | undefined {
   return createInitialProductChainRegistry('mainnet')
     .list()
     .find(chain => chain.family === 'near')?.id
+}
+
+/**
+ * Private Swap output must land on this Account. NEAR receives at the persisted
+ * implicit PEA; Zcash receives at a shielded address; EVM receives at that
+ * chain's private execution address.
+ */
+export function assertPrivateSwapDestination(
+  request: Pick<QuoteRequest, 'toChain' | 'recipient'>,
+  account: PrivateSwapAccountRoute
+): void {
+  if (request.toChain === 'near') {
+    const chainId = nearMainnetChainId()
+    const destination = chainId
+      ? account.networks.find(network => network.chainId === chainId)
+      : undefined
+    const pea = destination?.privateExecutionAddress
+    const mainAddresses = destination?.addresses?.map(address => address.value) ?? []
+    if (
+      typeof pea !== 'string' ||
+      !NEAR_IMPLICIT_ACCOUNT.test(pea) ||
+      mainAddresses.includes(pea) ||
+      request.recipient !== pea
+    ) {
+      throw new Error(PRIVATE_SWAP_ACCOUNT_ERROR)
+    }
+    return
+  }
+  if (request.toChain === 'zcash') {
+    const destination = account.networks.find(
+      network => network.chainId === getZcashChainId('mainnet')
+    )
+    if (
+      !destination?.addresses?.some(
+        address => address.value === request.recipient && address.value.startsWith('u1')
+      )
+    ) {
+      throw new Error(PRIVATE_SWAP_ACCOUNT_ERROR)
+    }
+    return
+  }
+  const destination = /^[1-9]\d*$/.test(request.toChain)
+    ? account.networks.find(network => network.chainId === `eip155:${request.toChain}`)
+    : undefined
+  if (
+    !destination ||
+    !/^0x[0-9a-fA-F]{40}$/.test(request.recipient ?? '') ||
+    /^0x0{40}$/i.test(request.recipient ?? '') ||
+    destination.privateExecutionAddress?.toLowerCase() !== request.recipient?.toLowerCase()
+  ) {
+    throw new Error(PRIVATE_SWAP_ACCOUNT_ERROR)
+  }
 }
 
 /**
@@ -74,7 +127,13 @@ export function assertNearPrivateQuoteRoute(
     !mainAddresses.includes(pea) &&
     request.sender === pea &&
     (request.toChain !== 'near' || request.recipient === pea)
-  if (peaReady) return
+  if (peaReady) {
+    if (purpose === 'private-swap') {
+      if (!account) throw new Error('Private quote account changed. Get a new quote.')
+      assertPrivateSwapDestination(request, account)
+    }
+    return
+  }
   if (
     senderIsPublicMain ||
     request.sender !== pea ||

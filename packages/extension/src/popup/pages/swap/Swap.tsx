@@ -3400,7 +3400,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       const expectedAddress =
         typeof target === 'string'
           ? target
-          : record.sourceMode === 'private' && target?.kind === 'evm'
+          : record.sourceMode === 'private' && (target?.kind === 'evm' || target?.kind === 'near')
             ? privateExecutionAddresses.get(target.chain.id)
             : target?.address
       if (
