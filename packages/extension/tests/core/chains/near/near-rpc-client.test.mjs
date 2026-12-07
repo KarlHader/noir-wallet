@@ -352,6 +352,7 @@ test.describe('NEAR JSON-RPC client', () => {
         protocol_version: 85,
         runtime_config: {
           min_gas_purchase_price: '1000000000',
+          account_creation_charge: '7000000000000000000000',
           storage_amount_per_byte: '10000000000000000000',
           transaction_costs: {
             action_receipt_creation_config: {
@@ -401,6 +402,7 @@ test.describe('NEAR JSON-RPC client', () => {
     await expect(state.client.getNativeTransferCostConfig()).resolves.toEqual({
       chainId: 'testnet',
       minGasPurchasePriceRaw: '1000000000',
+      accountCreationChargeRaw: '7000000000000000000000',
       storageAmountPerByteRaw: '10000000000000000000',
       actionReceiptCreation: {
         executionGas: '108059500000',
@@ -468,6 +470,7 @@ test.describe('NEAR JSON-RPC client', () => {
       chain_id: 'testnet',
       runtime_config: {
         min_gas_purchase_price: '1',
+        account_creation_charge: '0',
         storage_amount_per_byte: '1',
         transaction_costs: {
           action_receipt_creation_config: fee(),

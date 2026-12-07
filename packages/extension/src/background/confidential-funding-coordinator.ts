@@ -732,7 +732,7 @@ function reviewFromPlan(
     ...(nearPrepared && sourceFeeAsset
       ? {
           sourceNetworkFee: Object.freeze({
-            raw: nearPrepared.maximumFeeYocto,
+            raw: nearPrepared.expectedFeeYocto,
             symbol: sourceFeeAsset.metadata.symbol,
             decimals: sourceFeeAsset.metadata.decimals
           })
@@ -6845,7 +6845,8 @@ export class ConfidentialFundingCoordinator {
         ...(feeAsset && nearPrepared
           ? {
               feeAssetId: feeAsset,
-              maximumFeeRaw: nearPrepared.maximumFeeYocto
+              maximumFeeRaw: nearPrepared.maximumFeeYocto,
+              networkFeeRaw: nearPrepared.expectedFeeYocto
             }
           : {}),
         ...(feeAsset && prepared

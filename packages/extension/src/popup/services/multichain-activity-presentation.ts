@@ -865,6 +865,7 @@ function hasSameIntentSnapshot(
       hasSameAssetAmount(left.primaryAmount, right.primaryAmount) &&
       hasSameAssetAmount(left.counterAmount, right.counterAmount) &&
       hasSameAssetAmount(left.feeLimit, right.feeLimit) &&
+      hasSameAssetAmount(left.networkFee, right.networkFee) &&
       hasSameParty(left.sender, right.sender) &&
       hasSameParty(left.recipient, right.recipient))
   )

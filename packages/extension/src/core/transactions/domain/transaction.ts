@@ -123,6 +123,8 @@ export interface TransactionIntentSnapshot {
   readonly primaryAmount?: TransactionAssetAmount
   readonly counterAmount?: TransactionAssetAmount
   readonly feeLimit?: TransactionAssetAmount
+  /** Expected network fee. Older records only have the prepaid feeLimit. */
+  readonly networkFee?: TransactionAssetAmount
   readonly sender?: TransactionParty
   readonly recipient?: TransactionParty
   readonly protocol?: TransactionProtocolBinding
@@ -247,4 +249,11 @@ export interface TransactionRootReconciliation {
   readonly id: TransactionEventId
   readonly observedAt: number
   readonly allowReorg?: boolean
+}
+
+/** Expected network fee when the intent recorded one; otherwise the prepaid fee limit. */
+export function displayedTransactionNetworkFee(
+  intent: TransactionIntentSnapshot | undefined
+): TransactionAssetAmount | undefined {
+  return intent?.networkFee ?? intent?.feeLimit
 }

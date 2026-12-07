@@ -316,7 +316,9 @@ export function useSendTransfer<R extends TransferReview, S extends TransferSubm
   const reviewAmounts = review
     ? formatSendReviewAmounts(
         review.amountRaw,
-        review.value.graph.root.intent?.feeLimit?.amountRaw ?? '0',
+        review.value.graph.root.intent?.networkFee?.amountRaw ??
+          review.value.graph.root.intent?.feeLimit?.amountRaw ??
+          '0',
         asset.metadata.decimals,
         config.feeDecimals,
         asset.asset.kind === 'native'

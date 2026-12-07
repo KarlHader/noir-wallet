@@ -32,6 +32,7 @@ async function setup(status) {
       receiverId: 'alice.testnet',
       depositYocto: '2000000000000000000000000',
       estimatedFeeYocto: '44636512500000000000',
+      expectedFeeYocto: '44636512500000000000',
       maximumFeeYocto: '446365125000000000000',
       storageReserveYocto: '1000000000000000000000',
       totalRequiredYocto: '2001446365125000000000000',

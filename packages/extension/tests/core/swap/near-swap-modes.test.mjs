@@ -567,6 +567,7 @@ function createCoordinator(options) {
         return {
           chainId: 'mainnet',
           minGasPurchasePriceRaw: '100000000',
+          accountCreationChargeRaw: '0',
           storageAmountPerByteRaw: '10000000000000000000',
           actionReceiptCreation: zero,
           transfer: zero,

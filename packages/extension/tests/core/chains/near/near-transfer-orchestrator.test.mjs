@@ -115,6 +115,7 @@ function rpc(overrides = {}) {
     getNativeTransferCostConfig: async () => ({
       chainId,
       minGasPurchasePriceRaw: '1000000000',
+      accountCreationChargeRaw: '0',
       storageAmountPerByteRaw: '10000000000000000000',
       actionReceiptCreation: {
         executionGas: '108059500000',
@@ -132,6 +133,16 @@ function rpc(overrides = {}) {
         sendSirGas: '0'
       },
       addFullAccessKey: {
+        executionGas: '0',
+        sendNotSirGas: '0',
+        sendSirGas: '0'
+      },
+      functionCall: {
+        executionGas: '0',
+        sendNotSirGas: '0',
+        sendSirGas: '0'
+      },
+      functionCallPerByte: {
         executionGas: '0',
         sendNotSirGas: '0',
         sendSirGas: '0'

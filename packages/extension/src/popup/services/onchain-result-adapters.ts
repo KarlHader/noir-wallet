@@ -40,7 +40,7 @@ const adapters = {
     client: nearWalletClient,
     feeDecimals: 24,
     feeSymbol: 'NEAR',
-    totalLabel: 'Maximum total'
+    totalLabel: 'Total'
   },
   solana: { client: solanaWalletClient, feeDecimals: 9, feeSymbol: 'SOL' }
 } satisfies Record<string, OnchainResultAdapter>

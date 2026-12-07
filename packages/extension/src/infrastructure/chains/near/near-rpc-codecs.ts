@@ -262,6 +262,10 @@ export function parseNearNativeTransferCostConfig(
       value.runtime_config.min_gas_purchase_price,
       'NEAR minimum gas purchase price'
     ),
+    accountCreationChargeRaw: readU128(
+      value.runtime_config.account_creation_charge,
+      'NEAR account creation charge'
+    ),
     storageAmountPerByteRaw: readU128(
       value.runtime_config.storage_amount_per_byte,
       'NEAR storage amount per byte'

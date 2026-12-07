@@ -864,6 +864,7 @@ function nearCostConfig(minGasPurchasePriceRaw = '100000000') {
   return {
     chainId: 'mainnet',
     minGasPurchasePriceRaw,
+    accountCreationChargeRaw: '0',
     storageAmountPerByteRaw: '10000000000000000000',
     actionReceiptCreation: nearActionCost(),
     transfer: nearActionCost(),
@@ -1108,18 +1109,20 @@ test('explicit backend signer must match the active NEAR account', async () => {
   expect(harness.calls).not.toContain('prepare:0')
 })
 
-test('reads direct NEAR network fee from prepaid gas and not the native hold', async () => {
+test('reads the direct NEAR network fee separately from the native hold', async () => {
   const quoteContext = {
     async readQuoteSecurityContext() {
       return { request: { sender } }
     }
   }
-  const gasUnits = 1_000_000_000_000n + 30_000_000_000_000n
   const gasPrice = 100_000_000n
+  const prepaidGas = 1_000_000_000_000n + 30_000_000_000_000n
+  const displayedGas = 1_000_000_000_000n
   const harness = createHarness({ service: quoteContext })
   await expect(
     harness.coordinator.readNearDirectNetworkFee(binding().quoteHandle, sender)
-  ).resolves.toBe((gasUnits * gasPrice).toString())
+  ).resolves.toBe((displayedGas * gasPrice).toString())
+  expect(BigInt(displayedGas) < prepaidGas).toBe(true)
   expect(harness.calls).not.toContain('access-key')
   expect(harness.calls).not.toContain('native-balance')
 
@@ -1133,7 +1136,7 @@ test('reads direct NEAR network fee from prepaid gas and not the native hold', a
   })
   await expect(
     shortfall.coordinator.readNearDirectNetworkFee(binding().quoteHandle, sender)
-  ).resolves.toBe(((gasUnits + 50_000_000_000_000n) * gasPrice).toString())
+  ).resolves.toBe(((displayedGas + 1_000_000_000_000n) * gasPrice).toString())
 
   const usdt = createHarness({
     service: {
@@ -1145,7 +1148,7 @@ test('reads direct NEAR network fee from prepaid gas and not the native hold', a
   })
   await expect(
     usdt.coordinator.readNearDirectNetworkFee(binding().quoteHandle, sender)
-  ).resolves.toBe((gasUnits * gasPrice).toString())
+  ).resolves.toBe((displayedGas * gasPrice).toString())
   expect(usdt.calls).not.toContain('wrapped-balance')
   expect(usdt.calls).not.toContain('access-key')
 })

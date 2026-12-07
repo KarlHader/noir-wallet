@@ -358,7 +358,11 @@ export function getPreparedSwapNetworkFee(
     })
   }
   if (prepared.family === 'solana' || prepared.family === 'near') {
-    const amountRaw = prepared.review.graph.root.intent?.feeLimit?.amountRaw
+    const intent = prepared.review.graph.root.intent
+    const amountRaw =
+      prepared.family === 'near'
+        ? (intent?.networkFee?.amountRaw ?? intent?.feeLimit?.amountRaw)
+        : intent?.feeLimit?.amountRaw
     if (amountRaw === undefined) return null
     return Object.freeze({
       amount: formatBaseUnitAmount(amountRaw, prepared.source.networkFeeAsset.metadata.decimals),

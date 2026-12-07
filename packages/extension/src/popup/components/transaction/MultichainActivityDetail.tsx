@@ -3,7 +3,7 @@ import { Icon } from '@iconify/react'
 import { mapTransactionGraphToActivityItem, type ActivityItem } from '@/core/activity'
 import { getBitcoinNetworkConfig } from '@/config/networks'
 import { getZcashChainId } from '@/core/chains/registry'
-import { parseTransactionId } from '@/core/transactions/domain'
+import { displayedTransactionNetworkFee, parseTransactionId } from '@/core/transactions/domain'
 import { loadTransactions } from '@/lib/indexed-db'
 import { getTransactionRecoveryAction } from '@/lib/transaction-replacement'
 import { cn } from '@/lib/utils'
@@ -412,7 +412,7 @@ export function MultichainActivityDetail({
         sourceNetwork: '',
         destinationNetwork: ''
       })
-  const fee = visibleItem.snapshot?.feeLimit
+  const fee = displayedTransactionNetworkFee(visibleItem.snapshot)
   const feeAsset = fee ? assetMetadata.get(fee.assetId) : undefined
   const recoveryAction = getActivityRecoveryAction(
     visibleItem,

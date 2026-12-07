@@ -361,7 +361,8 @@ export function NearPrivateSendForm({
   const reviewAmounts = review
     ? formatSendReviewAmounts(
         review.amountRaw,
-        review.prepared.debit.maximumFeeRaw,
+        review.prepared.graph.root.intent?.networkFee?.amountRaw ??
+          review.prepared.debit.maximumFeeRaw,
         asset.metadata.decimals,
         24,
         asset.asset.kind === 'native'
@@ -474,7 +475,7 @@ export function NearPrivateSendForm({
       }}
       review={{
         titleId: 'near-private-send-review-title',
-        description: 'Review the NEAR recipient and maximum network fee before signing.',
+        description: 'Review the NEAR recipient and network fee before signing.',
         approving,
         onCancel: () => void closeReview(),
         onConfirm: () => void approveSend(),
@@ -525,7 +526,7 @@ export function NearPrivateSendForm({
                     ? []
                     : [
                         {
-                          label: 'Maximum total',
+                          label: 'Total',
                           content: <AmountDisplay value={reviewAmounts.total} symbol="NEAR" />
                         }
                       ])

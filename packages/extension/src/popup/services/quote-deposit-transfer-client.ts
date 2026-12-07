@@ -749,13 +749,16 @@ export function createQuoteDepositTransferClient(options: {
           amountRaw: probeAmountRaw
         })
         try {
-          const maximumFeeRaw =
+          const prepaidFeeRaw =
             'debit' in review
               ? review.debit.maximumFeeRaw
               : review.graph.root.intent?.feeLimit?.amountRaw
-          if (maximumFeeRaw === undefined || !/^(0|[1-9][0-9]*)$/.test(maximumFeeRaw))
+          if (prepaidFeeRaw === undefined || !/^(0|[1-9][0-9]*)$/.test(prepaidFeeRaw))
             throw new Error('The maximum estimate has no valid network fee')
-          const feeRaw = BigInt(maximumFeeRaw)
+          const displayedFeeRaw = review.graph.root.intent?.networkFee?.amountRaw ?? prepaidFeeRaw
+          if (!/^(0|[1-9][0-9]*)$/.test(displayedFeeRaw))
+            throw new Error('The maximum estimate has no valid network fee')
+          const feeRaw = BigInt(prepaidFeeRaw)
           const summary = review.review.summary
           const reserveRaw = 'debit' in review ? BigInt(review.debit.storageReserveRaw) : 0n
           const actionDepositRaw =
@@ -778,7 +781,7 @@ export function createQuoteDepositTransferClient(options: {
           }
           return Object.freeze({
             amountRaw: amountRaw.toString(),
-            networkFeeRaw: feeRaw.toString(),
+            networkFeeRaw: displayedFeeRaw,
             networkFeeSymbol: input.source.networkFeeAsset.metadata.symbol,
             networkFeeDecimals: input.source.networkFeeAsset.metadata.decimals
           })

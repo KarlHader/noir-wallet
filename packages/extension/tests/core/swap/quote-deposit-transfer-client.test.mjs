@@ -779,7 +779,15 @@ test.describe('quote deposit transfer client', () => {
         prepareTransfer: async intent => {
           if (BigInt(intent.amountRaw) + 720n > 1000n) throw new Error('Insufficient funds')
           return {
-            graph: { root: { id: 'near-max', intent: { feeLimit: { amountRaw: '700' } } } },
+            graph: {
+              root: {
+                id: 'near-max',
+                intent: {
+                  feeLimit: { amountRaw: '700' },
+                  networkFee: { amountRaw: '5' }
+                }
+              }
+            },
             debit: { maximumFeeRaw: '700', storageReserveRaw: '20' },
             review: {
               summary: {
@@ -801,7 +809,7 @@ test.describe('quote deposit transfer client', () => {
     }
     await expect(
       client.estimateMaximum({ source, depositAddress: 'alice.near' })
-    ).resolves.toMatchObject({ amountRaw: '280', networkFeeRaw: '700' })
+    ).resolves.toMatchObject({ amountRaw: '280', networkFeeRaw: '5' })
     expect(rejected).toEqual(['near-max'])
   })
 

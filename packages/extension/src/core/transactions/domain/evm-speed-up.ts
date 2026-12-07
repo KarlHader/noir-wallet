@@ -16,7 +16,7 @@ export function isKnownNonMinedEvmFailure(graph: TransactionGraph): boolean {
 }
 
 function intentWithoutFees(intent: TransactionIntentSnapshot): string {
-  const { feeLimit: _feeLimit, evm: _evm, ...content } = intent
+  const { feeLimit: _feeLimit, networkFee: _networkFee, evm: _evm, ...content } = intent
   return JSON.stringify(content)
 }
 

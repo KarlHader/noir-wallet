@@ -6,6 +6,7 @@ import { AmountDisplay } from '../common/AmountDisplay'
 import { openModal } from '@/popup/provider/ModalManager'
 import { evmWalletClient } from '@/popup/services/evm-wallet-client'
 import { formatShieldSymbol } from '@/lib/format'
+import { displayedTransactionNetworkFee } from '@/core/transactions/domain'
 import { getOwnExtensionSenderContext } from '@/lib/runtime-message-security'
 import { useWalletStore } from '@/store/wallet-store'
 import { useSettingsStore } from '@/store/settings-store'
@@ -274,6 +275,10 @@ export function ConfidentialActivityView({
     confidentialPlan.accountId === plan.accountId
       ? confidentialPlan
       : null
+  const displayedFee = displayedTransactionNetworkFee(scopedActivity?.snapshot)
+  const displayedFeeMetadata = displayedFee
+    ? (catalog.assetMetadata.get(displayedFee.assetId)?.metadata ?? displayedFee.metadata)
+    : undefined
   useEffect(() => {
     if (!matchesAccount || !scopedPlan || !isOpenNearShieldDeposit(scopedPlan)) return
     if (depositStatusPlanId.current === scopedPlan.planId) return
@@ -367,18 +372,8 @@ export function ConfidentialActivityView({
                         ?.metadata ?? scopedActivity.snapshot.primaryAmount.metadata)
                     : undefined
                 }
-                feeDecimals={
-                  scopedActivity.snapshot?.feeLimit
-                    ? (catalog.assetMetadata.get(scopedActivity.snapshot.feeLimit.assetId)?.metadata
-                        .decimals ?? scopedActivity.snapshot.feeLimit.metadata?.decimals)
-                    : undefined
-                }
-                feeSymbol={
-                  scopedActivity.snapshot?.feeLimit
-                    ? (catalog.assetMetadata.get(scopedActivity.snapshot.feeLimit.assetId)?.metadata
-                        .symbol ?? scopedActivity.snapshot.feeLimit.metadata?.symbol)
-                    : undefined
-                }
+                feeDecimals={displayedFeeMetadata?.decimals}
+                feeSymbol={displayedFeeMetadata?.symbol}
                 shieldQuoteExpiresAt={Date.parse(
                   (scopedPlan ? scopedPlan.depositQuote : plan.depositQuote)?.quote.deadline ?? ''
                 )}
