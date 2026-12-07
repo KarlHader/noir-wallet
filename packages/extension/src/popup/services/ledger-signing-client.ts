@@ -12,6 +12,7 @@ import { signLedgerSolanaRequest } from '@/lib/ledger/solana'
 import { signLedgerNearRequest } from '@/lib/ledger/near'
 import type { LedgerSessionOptions } from '@/lib/ledger/device'
 import type { LedgerSigningView } from './ledger-signing-view'
+import { swapApprovalContinuationClient } from './swap-approval-continuation-client'
 
 export { loadLedgerSigningView } from './ledger-signing-view'
 export type { LedgerSigningView } from './ledger-signing-view'
@@ -68,10 +69,14 @@ export async function cancelLedgerSigningView(view: LedgerSigningView): Promise<
     await send({ type: 'CANCEL_LEDGER_SIGNING_REQUEST', requestId: view.requestId })
     return
   }
-  if (view.transactionId)
-    await (view.family === 'evm' ? evmWalletClient : bitcoinWalletClient).rejectTransfer(
-      parseTransactionId(view.transactionId)
-    )
+  if (!view.transactionId) return
+  const transactionId = parseTransactionId(view.transactionId)
+  if (view.family === 'evm') {
+    await evmWalletClient.rejectTransfer(transactionId)
+    await swapApprovalContinuationClient.clear(transactionId).catch(() => {})
+  } else {
+    await bitcoinWalletClient.rejectTransfer(transactionId)
+  }
 }
 export function ledgerRequestDeviceApp(request: LedgerDeviceSigningRequest): string {
   if (request.kind === 'psbt' || request.kind === 'bip322-simple')

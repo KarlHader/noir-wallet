@@ -4,16 +4,23 @@ import { parseAccountId } from '@/core/accounts/domain'
 import { parseKeyDomainId } from '@/core/keyring/domain'
 import type { RheaSwapQuoteView } from '@/core/services/rhea-swap'
 import { isRheaSwapQuoteFresh } from '@/core/services/rhea-swap/rhea-swap-quote-validity'
-import { parseTransactionId, type TransactionGraph } from '@/core/transactions/domain'
+import type { TransactionGraph } from '@/core/transactions/domain'
 import { IndexedDbTransactionRepository } from '@/infrastructure/persistence/repositories'
+import {
+  waitForHardwareSignSurfaceEnd,
+  type PendingHardwareSignSurface
+} from '@/lib/hardware/sign-launcher'
 import { evmWalletClient } from '@/popup/services/evm-wallet-client'
 import type { QuoteDepositExecutionMode } from '@/popup/services/quote-deposit-transfer-client'
 import { getRheaSwapErrorMessage } from '@/popup/services/rhea-swap-client'
-import { swapApprovalContinuationClient } from '@/popup/services/swap-approval-continuation-client'
+import {
+  reconcileLedgerSwapApproval,
+  swapApprovalContinuationClient
+} from '@/popup/services/swap-approval-continuation-client'
 
 export interface SubmittedSwapApproval {
   readonly graph: TransactionGraph
-  readonly awaitingHardwareSignature?: boolean
+  readonly signer?: PendingHardwareSignSurface
   readonly token: string
   readonly spender: string
   readonly amountRaw: string
@@ -54,6 +61,7 @@ export function useSwapApprovalContinuation({
   sequence,
   onPreparing,
   onError,
+  onApprovalSubmitted,
   onReady
 }: {
   readonly phase: 'input' | 'review' | 'approval-pending'
@@ -69,6 +77,7 @@ export function useSwapApprovalContinuation({
   readonly sequence: RefObject<number>
   readonly onPreparing: (value: boolean) => void
   readonly onError: (error: string | null) => void
+  readonly onApprovalSubmitted: (approval: SubmittedSwapApproval) => void
   readonly onReady: (result: {
     readonly restoredQuote: RheaSwapQuoteView | null
     readonly reuseApprovedQuote: boolean
@@ -134,8 +143,24 @@ export function useSwapApprovalContinuation({
 
   useEffect(() => {
     if (phase !== 'approval-pending' || !approval || !walletId || !accountId || !chainId) return
+    const { id: transactionId, scope } = approval.graph.root
+    if (
+      scope.keyDomainId !== parseKeyDomainId(walletId) ||
+      scope.accountId !== parseAccountId(accountId)
+    ) {
+      return
+    }
     let active = true
     let timer: number | undefined
+    const repository = new IndexedDbTransactionRepository()
+    const readGraph = () => repository.get(scope, transactionId)
+    const signerWait = new AbortController()
+    let signerEnd: 'closed' | 'navigated' | 'expired' | undefined
+    if (approval.signer) {
+      void waitForHardwareSignSurfaceEnd(approval.signer, signerWait.signal).then(reason => {
+        if (reason !== 'aborted') signerEnd = reason
+      })
+    }
     const poll = async () => {
       if (!active) return
       if (preparing.current) {
@@ -143,10 +168,37 @@ export function useSwapApprovalContinuation({
         return
       }
       try {
-        const graph = await new IndexedDbTransactionRepository().get(
-          { keyDomainId: parseKeyDomainId(walletId), accountId: parseAccountId(accountId) },
-          parseTransactionId(approval.graph.root.id)
-        )
+        if (approval.signer) {
+          const state = await reconcileLedgerSwapApproval({
+            signerEnded: () => signerEnd !== undefined,
+            signal: signerWait.signal,
+            readGraph,
+            rejectTransfer: () => evmWalletClient.rejectTransfer(transactionId),
+            hasUnsignedRequest: async () =>
+              (await evmWalletClient.getExternalSigningRequest(transactionId)) !== null
+          })
+          if (!active) return
+          if (state.kind === 'submitted') {
+            onError(null)
+            onApprovalSubmitted({ ...approval, graph: state.graph, signer: undefined })
+          } else if (state.kind === 'waiting') {
+            timer = window.setTimeout(poll, 2_000)
+          } else {
+            if (state.kind === 'failed') {
+              await swapApprovalContinuationClient.clear(transactionId).catch(() => {})
+              if (!active) return
+            }
+            onError(
+              signerEnd === 'expired'
+                ? 'The signing request expired. Review the Swap again.'
+                : signerEnd
+                  ? 'The signing tab is unavailable. Review the Swap again.'
+                  : 'Token approval failed. Start a new Swap.'
+            )
+          }
+          return
+        }
+        const graph = await readGraph()
         if (!active) return
         if (graph?.root.status === 'failed') {
           onError('Token approval failed. Start a new Swap.')
@@ -171,9 +223,20 @@ export function useSwapApprovalContinuation({
     void poll()
     return () => {
       active = false
+      signerWait.abort()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [phase, approval, walletId, accountId, chainId, preparing, requestKey, onError])
+  }, [
+    phase,
+    approval,
+    walletId,
+    accountId,
+    chainId,
+    preparing,
+    requestKey,
+    onError,
+    onApprovalSubmitted
+  ])
 
   useEffect(() => {
     if (phase !== 'review' || !completedApprovalId.current) return

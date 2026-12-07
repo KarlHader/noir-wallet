@@ -55,6 +55,7 @@ import {
   TRANSACTION_PENDING_MESSAGE
 } from '@/lib/transaction-status-copy'
 import { publishHardwareSignResult } from '@/lib/hardware-sign-result'
+import { closeHardwareSignSurface } from '@/lib/hardware/sign-launcher'
 import { toHardwarePcztError } from '@/core/zcash/hardware-pczt'
 import {
   formatHardwareSigningError,
@@ -158,7 +159,7 @@ export function KeystoneSign() {
     invalidated.current = true
     ledgerAbort.current?.abort()
     if (requestId) await clearHardwareSignRequest(requestId).catch(() => {})
-    window.close()
+    await closeHardwareSignSurface()
   }
 
   useEffect(() => {
@@ -516,7 +517,7 @@ export function KeystoneSign() {
       setTxHash(hash)
       setStep('success')
       if (request.reportToOrigin && originResultPublished) {
-        window.setTimeout(() => window.close(), 800)
+        window.setTimeout(() => void closeHardwareSignSurface(), 800)
       }
     } catch (e) {
       if (e instanceof TimeoutError && transactionId && !broadcastHash) {
@@ -664,7 +665,7 @@ export function KeystoneSign() {
           title="Request expired"
           description="This signing request is no longer available. Close this page and start again from the wallet."
           actionText="Close"
-          onAction={() => window.close()}
+          onAction={closeHardwareSignSurface}
         />
       )}
 
@@ -863,8 +864,8 @@ export function KeystoneSign() {
             timestamp={resultView.timestamp}
             customTitle={resultCopy.title}
             customDescription={resultCopy.description}
-            onDone={() => window.close()}
-            onCancel={resultView.step === 'failed' ? () => window.close() : undefined}
+            onDone={closeHardwareSignSurface}
+            onCancel={resultView.step === 'failed' ? closeHardwareSignSurface : undefined}
           />
         </div>
       )}
@@ -877,9 +878,9 @@ export function KeystoneSign() {
           description={error || failedCopy.description}
           actionText="Close"
           onRetry={retryable ? () => request && buildPczt(request) : undefined}
-          onAction={() => window.close()}
+          onAction={closeHardwareSignSurface}
           secondaryText={retryable ? 'Close' : undefined}
-          onSecondary={retryable ? () => window.close() : undefined}
+          onSecondary={retryable ? closeHardwareSignSurface : undefined}
         />
       )}
     </div>

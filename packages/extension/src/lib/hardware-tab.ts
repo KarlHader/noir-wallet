@@ -8,7 +8,7 @@
 import type { QuoteBinding } from '@/types'
 import type { FeeTier } from '@/config/fee'
 import type { TransactionId } from '@/core/transactions/domain'
-import { launchHardwareSignSurface } from './hardware-sign-launcher'
+import { launchHardwareSignSurface, type HardwareSignSurface } from './hardware/sign-launcher'
 import { waitForHardwareSignResult, type HardwareSignResult } from './hardware-sign-result'
 import { hardwareConnectRoute, type HardwareConnectVendor } from './hardware-connect-options'
 import {
@@ -535,7 +535,8 @@ async function openHardwareSignSession(
   })
   try {
     const tab = await launchHardwareSignSurface(
-      chrome.runtime.getURL(`index.html#/hardware/sign?req=${id}`)
+      chrome.runtime.getURL(`index.html#/hardware/sign?req=${id}`),
+      storedRequest.reportToOrigin === true
     )
     return { requestId: id, tab }
   } catch (error) {
@@ -627,8 +628,9 @@ export async function consumePreparedHardwareSignRequest(
 
 export async function openMultichainHardwareSignTab(
   transactionId: TransactionId,
-  family: 'evm' | 'bitcoin'
-): Promise<chrome.tabs.Tab> {
+  family: 'evm' | 'bitcoin',
+  fromSidePanel = false
+): Promise<chrome.tabs.Tab & HardwareSignSurface> {
   const response = await chrome.runtime.sendMessage({
     type: 'GET_HARDWARE_TRANSFER_VENDOR',
     transactionId,
@@ -642,7 +644,7 @@ export async function openMultichainHardwareSignTab(
   const tx = encodeURIComponent(transactionId)
   const route =
     vendor === 'ledger' ? `ledger-sign?family=${family}&tx=${tx}` : `${family}-sign?tx=${tx}`
-  return chrome.tabs.create({
-    url: chrome.runtime.getURL(`index.html#/hardware/${route}`)
-  })
+  const url = chrome.runtime.getURL(`index.html#/hardware/${route}`)
+  const tab = await launchHardwareSignSurface(url, fromSidePanel)
+  return { ...tab, url }
 }

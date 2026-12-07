@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import { expect } from '@playwright/test'
+import { createInitialProductChainRegistry } from '../../../src/core/chains/registry/index.ts'
+import { selectHomeActions } from '../../../src/popup/services/shield-action-selection.ts'
 
 import {
   homeAssetDomainPath,
@@ -25,5 +27,59 @@ test.describe('Home navigation', () => {
     expect(legacyShieldHomePath('?domain=shield&mode=private')).toBeNull()
     expect(legacyShieldHomePath('?tab=activity')).toBeNull()
     expect(homeAssetDomainPath('', 'shield')).toBe('/?domain=shield')
+  })
+
+  test('uses shielded funding for Zcash-only Keystone without disabling its public receive address', () => {
+    const chain = createInitialProductChainRegistry('mainnet')
+      .list()
+      .find(chain => chain.family === 'zcash')
+    const actionsFor = walletSource =>
+      selectHomeActions({ walletSource, networks: [{ chain, addresses: [] }] }, 'mainnet')
+    const keystone = actionsFor({
+      kind: 'hardware',
+      hardware: { vendor: 'keystone', capabilities: ['zcash'] }
+    })
+    expect(keystone).toMatchObject({
+      canSendPublic: false,
+      canReceivePublic: true,
+      canShield: false,
+      canUnshield: true,
+      sendFromNativeShield: true
+    })
+    expect(keystone.providersFor('send')).toEqual(['zcash-shield'])
+    expect(keystone.providersFor('receive')).toEqual(['zcash-shield'])
+
+    const ledger = actionsFor({
+      kind: 'hardware',
+      hardware: { vendor: 'ledger', capabilities: ['zcash'] }
+    })
+    expect(ledger).toMatchObject({
+      canSendPublic: true,
+      canShield: true,
+      sendFromNativeShield: false
+    })
+  })
+
+  test('keeps NEAR Confidential available to a supported hardware EVM account', () => {
+    const chain = createInitialProductChainRegistry('mainnet')
+      .list()
+      .find(chain => chain.family === 'evm')
+    const actions = selectHomeActions(
+      {
+        walletSource: { kind: 'hardware', hardware: { vendor: 'keystone', capabilities: ['evm'] } },
+        networks: [
+          {
+            chain,
+            addresses: [
+              { preferredForReceive: true, value: '0x1111111111111111111111111111111111111111' }
+            ]
+          }
+        ]
+      },
+      'mainnet'
+    )
+    expect(actions).toMatchObject({ canSendPublic: true, canShield: true, canManageNear: true })
+    expect(actions.providersFor('receive')).toEqual(['near-confidential'])
+    expect(actions.providersFor('swap')).toEqual(['near-confidential'])
   })
 })
