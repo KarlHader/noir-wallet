@@ -260,6 +260,124 @@ test('merges NEAR Main and PEA balances and treats a missing PEA account as zero
   })
 })
 
+test('reads a NEP-141 balance on a missing PEA account from the FastNear inventory', async () => {
+  const tokenReads = []
+  const snapshot = await readNearPortfolioSource({
+    chainAccount: chainAccount(),
+    assets: nativeAssets(),
+    rpc: {
+      ...rpc(async requested => {
+        if (requested === peaAddress) return null
+        return accountView(mainAddress, '100', '20')
+      }),
+      getFungibleTokenBalance: async contractId => {
+        tokenReads.push(contractId)
+        throw new Error('indexed USDT must not use ft_balance_of')
+      },
+      viewFunction: async () => ({ name: 'Tether USD', symbol: 'USDT', decimals: 6 })
+    },
+    tokenInventory: {
+      getFungibleTokenBalances: async requested =>
+        requested === peaAddress
+          ? [
+              {
+                contractId: 'usdt.tether-token.near',
+                amountRaw: '10000',
+                lastUpdateBlockHeight: 50
+              }
+            ]
+          : []
+    },
+    privateExecution: {
+      walletSource: { kind: 'software' },
+      accountIndex: 0,
+      address: peaAddress
+    },
+    now: () => 1_700_000_000_000
+  })
+  const usdtAssetId = nearFungibleAssetId(nearChainId, 'usdt.tether-token.near')
+  expect(snapshot.status).toBe('ready')
+  expect(tokenReads).toEqual([])
+  expect(snapshot.balances[0]).toMatchObject({
+    totalRaw: '120',
+    mainRaw: '120',
+    privateRaw: '0',
+    privateOnchainRaw: '0'
+  })
+  expect(snapshot.balances.find(balance => balance.assetId === usdtAssetId)).toMatchObject({
+    totalRaw: '10000',
+    mainRaw: '0',
+    privateRaw: '10000',
+    privateOnchainRaw: '10000',
+    confidentialRaw: '0'
+  })
+})
+
+test('keeps an indexed PEA USDT balance when both implicit accounts are missing', async () => {
+  const tokenReads = []
+  const assets = createAssetRegistry(chains, [
+    ...filterAssetDefinitionsForChains(getBundledInitialProductAssetDefinitions('testnet'), chains),
+    {
+      chainId: nearChainId,
+      namespace: 'nep141',
+      reference: 'extra.near',
+      kind: 'token',
+      metadata: { name: 'Extra', symbol: 'EXT', decimals: 6 },
+      source: 'protocol',
+      verification: 'trusted'
+    }
+  ])
+  const snapshot = await readNearPortfolioSource({
+    chainAccount: chainAccount(),
+    assets,
+    rpc: {
+      ...rpc(async () => null),
+      getFungibleTokenBalance: async contractId => {
+        tokenReads.push(contractId)
+        throw new Error('omitted index rows must not use ft_balance_of')
+      },
+      viewFunction: async () => ({ name: 'Tether USD', symbol: 'USDT', decimals: 6 })
+    },
+    tokenInventory: {
+      getFungibleTokenBalances: async requested =>
+        requested === peaAddress
+          ? [
+              {
+                contractId: 'usdt.tether-token.near',
+                amountRaw: '10000',
+                lastUpdateBlockHeight: 50
+              }
+            ]
+          : []
+    },
+    privateExecution: {
+      walletSource: { kind: 'software' },
+      accountIndex: 0,
+      address: peaAddress
+    },
+    now: () => 1_700_000_000_000
+  })
+  const usdtAssetId = nearFungibleAssetId(nearChainId, 'usdt.tether-token.near')
+  expect(snapshot.status).toBe('ready')
+  expect(tokenReads).toEqual([])
+  expect(snapshot.balances[0]).toMatchObject({
+    totalRaw: '0',
+    mainRaw: '0',
+    privateRaw: '0',
+    privateOnchainRaw: '0'
+  })
+  expect(snapshot.balances.find(balance => balance.assetId === usdtAssetId)).toMatchObject({
+    totalRaw: '10000',
+    mainRaw: '0',
+    privateRaw: '10000',
+    privateOnchainRaw: '10000',
+    confidentialRaw: '0'
+  })
+  expect(
+    snapshot.balances.find(balance => balance.assetId === nearFungibleAssetId(nearChainId, 'extra.near'))
+  ).toMatchObject({ totalRaw: '0', privateOnchainRaw: '0' })
+})
+
 test('does not read a PEA balance for hardware accounts', async () => {
   const execution = {
     walletSource: { kind: 'hardware' },

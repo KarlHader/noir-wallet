@@ -1,7 +1,11 @@
 import { test } from 'node:test'
 import { expect } from '@playwright/test'
 
-import { mergeActivityAssetMetadata } from '../../../src/popup/services/activity-presentation-catalog.ts'
+import { DEFAULT_CHAIN_ENDPOINT_SETTINGS } from '../../../src/core/chains/chain-endpoint-settings.ts'
+import {
+  buildActivityPresentationCatalog,
+  mergeActivityAssetMetadata
+} from '../../../src/popup/services/activity-presentation-catalog.ts'
 import {
   getActivityDetailTitle,
   getActivityDisplayChanges,
@@ -132,4 +136,32 @@ test('formats a detected ERC-20 transfer after its balance leaves Portfolio', ()
   expect(getActivityDisplayChanges(call, metadata)).toMatchObject([
     { symbol: 'USD0', value: '0.550431', direction: 'outgoing', isRaw: false }
   ])
+})
+
+test('formats a NEAR USDT receive from the swap catalog when Portfolio has no balance', () => {
+  const assetId = 'near:mainnet/nep141:usdt.tether-token.near'
+  const { assetMetadata } = buildActivityPresentationCatalog({
+    network: 'mainnet',
+    endpointSettings: DEFAULT_CHAIN_ENDPOINT_SETTINGS,
+    userEvmAssets: [],
+    portfolio: null,
+    catalogTokens: [
+      {
+        assetId: 'nep141:usdt.tether-token.near',
+        blockchain: 'near',
+        contractAddress: 'usdt.tether-token.near',
+        decimals: 6,
+        price: 1,
+        priceUpdatedAt: '2026-12-07T00:00:00.000Z',
+        symbol: 'USDT'
+      }
+    ]
+  })
+
+  expect(
+    resolveActivityDisplayAmount({ assetId, amountRaw: '10000' }, assetMetadata)
+  ).toMatchObject({
+    symbol: 'USDT',
+    formatted: '0.01'
+  })
 })
