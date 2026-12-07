@@ -171,6 +171,13 @@ function isStoredConfidentialSigner(value: string): boolean {
   }
 }
 
+function isStoredExternalDepositSigner(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    (/^0x[0-9a-fA-F]{40}$/.test(value) || isStoredConfidentialSigner(value))
+  )
+}
+
 function isStoredFundingAddress(address: string, chainId: string): boolean {
   if (chainId.startsWith('near:')) {
     try {
@@ -457,7 +464,7 @@ function parseExternalDeposit(value: unknown): ExternalShieldDeposit {
     !Number.isSafeInteger(value.sourceDecimals) ||
     (value.sourceDecimals as number) < 0 ||
     (value.sourceDecimals as number) > 255 ||
-    !/^0x[0-9a-fA-F]{40}$/.test(String(value.signerId)) ||
+    !isStoredExternalDepositSigner(value.signerId) ||
     !isBoundedString(value.depositAddress, 512) ||
     (value.depositMemo !== undefined && !isDepositMemo(value.depositMemo)) ||
     !isBoundedString(value.refundAddress, 512) ||

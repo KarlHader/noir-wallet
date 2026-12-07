@@ -1382,7 +1382,8 @@ export class ConfidentialFundingCoordinator {
           signerId: identity.address,
           refundTo: refundAddress,
           viewer,
-          slippageBps
+          slippageBps,
+          decimals: asset.metadata.decimals
         })
       : await this.quoteBound({
           referral: NOIR_RECEIVE_REFERRAL,
