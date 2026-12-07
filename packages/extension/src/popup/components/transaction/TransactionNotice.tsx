@@ -1,3 +1,4 @@
+import { useSendCopy } from '@/popup/i18n/send-scope'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
@@ -33,6 +34,7 @@ export function TransactionNotice({
   className,
   presentation = 'banner'
 }: TransactionNoticeProps) {
+  const { copy } = useSendCopy()
   if (!message) return null
 
   return (
@@ -49,7 +51,7 @@ export function TransactionNotice({
         styles[tone].text
       )}
     >
-      {message}
+      {typeof message === 'string' ? copy(message) : message}
       {onRetry && (
         <>
           {' '}
@@ -60,7 +62,7 @@ export function TransactionNotice({
             aria-busy={retrying || undefined}
             className="inline cursor-pointer whitespace-nowrap rounded-sm text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50"
           >
-            {retryLabel}
+            {copy(retryLabel)}
           </button>
         </>
       )}

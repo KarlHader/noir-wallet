@@ -13,6 +13,8 @@ export interface OpenModalOptions<T = any> {
   body: (resolve: (value: T) => void, close: () => void) => React.ReactNode
   position?: React.ComponentProps<typeof DialogContent>['position']
   showCloseButton?: boolean
+  lang?: string
+  closeLabel?: string
   className?: string
   scroll?: React.ComponentProps<typeof DialogContent>['scroll']
   fixedHeight?: boolean
@@ -54,6 +56,8 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
           title: options.title,
           position: options.position || 'bottom',
           showCloseButton: options.showCloseButton !== false,
+          lang: options.lang,
+          closeLabel: options.closeLabel,
           className: options.className,
           scroll: options.scroll,
           fixedHeight: options.fixedHeight,
@@ -104,6 +108,8 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
           <DialogContent
             position={modal.position}
             showCloseButton={modal.showCloseButton}
+            lang={modal.lang}
+            closeLabel={modal.closeLabel}
             className={modal.className}
             scroll={modal.scroll}
             fixedHeight={modal.fixedHeight}
@@ -111,11 +117,15 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
             {modal.title && (
               <DialogHeader>
                 <DialogTitle>{modal.title}</DialogTitle>
-                <DialogDescription className="sr-only">Modal dialog</DialogDescription>
+                <DialogDescription lang="en" className="sr-only">
+                  Modal dialog
+                </DialogDescription>
               </DialogHeader>
             )}
             {!modal.title && (
-              <DialogDescription className="sr-only">Modal dialog</DialogDescription>
+              <DialogDescription lang="en" className="sr-only">
+                Modal dialog
+              </DialogDescription>
             )}
             {modal.body}
           </DialogContent>

@@ -1,4 +1,6 @@
 import { Icon } from '@iconify/react'
+import { useTranslation } from '@/popup/i18n'
+import { portfolioMessages } from '@/popup/i18n/portfolio-messages'
 import type { ReactNode } from 'react'
 import Big from '@/lib/big'
 import { formatBaseUnitDecimalAmount, formatFiatAmount } from '@/lib/number-format'
@@ -213,6 +215,7 @@ function PortfolioAssetBalanceRow({
   onShield,
   swapCatalog
 }: PortfolioAssetBalanceRowProps) {
+  const { t } = useTranslation(portfolioMessages, domain === 'public' ? undefined : 'en')
   const amount = assetAmount(entry.asset)
   const pendingAmount = assetPendingAmount(entry.asset)
   const zec = confidentialZec?.assetId === entry.asset.asset.id ? confidentialZec : null
@@ -229,7 +232,10 @@ function PortfolioAssetBalanceRow({
       <PortfolioAssetActions symbol={entry.asset.metadata.symbol} onShield={onShield}>
         <button
           type="button"
-          aria-label={`View ${formatSymbol(entry.asset.metadata.symbol)} details on ${entry.chain.chain.displayName}`}
+          aria-label={t('viewDetailsOnNetwork', {
+            symbol: formatSymbol(entry.asset.metadata.symbol),
+            network: entry.chain.chain.displayName
+          })}
           onClick={() => onSelectAsset?.(entry.asset.asset.id)}
           className={cn(
             'wallet-interactive flex min-h-[72px] w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left hover:bg-white/[0.05] active:bg-white/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary',
@@ -320,6 +326,7 @@ export function PortfolioAssetGroupCard({
   onShield,
   swapCatalog
 }: PortfolioAssetGroupCardProps) {
+  const { t } = useTranslation(portfolioMessages, domain === 'public' ? undefined : 'en')
   const totalAmount = group.entries.reduce(
     (sum, entry) => sum.plus(assetAmount(entry.asset)),
     new Big(0)
@@ -351,8 +358,13 @@ export function PortfolioAssetGroupCard({
           type="button"
           aria-label={
             directAsset
-              ? `View ${formatSymbol(group.symbol)} details on ${group.entries[0]?.chain.chain.displayName}`
-              : `${expanded ? 'Collapse' : 'Expand'} ${formatSymbol(group.symbol)} networks`
+              ? t('viewDetailsOnNetwork', {
+                  symbol: formatSymbol(group.symbol),
+                  network: String(group.entries[0]?.chain.chain.displayName)
+                })
+              : t(expanded ? 'collapseTokenNetworks' : 'expandTokenNetworks', {
+                  name: formatSymbol(group.symbol)
+                })
           }
           aria-expanded={directAsset ? undefined : expanded}
           onClick={() =>
@@ -439,7 +451,7 @@ export function PortfolioAssetGroupCard({
       {!directAsset && expanded && (
         <div
           role="region"
-          aria-label={`${formatSymbol(group.symbol)} network balances`}
+          aria-label={t('tokenNetworkBalances', { name: formatSymbol(group.symbol) })}
           className="divide-y divide-border/70 border-t border-border/70"
         >
           {group.entries.map(entry => (

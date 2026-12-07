@@ -5,6 +5,8 @@ import type { HomeAssetDomainDisplay } from '@/popup/services/home-asset-breakdo
 import type { HomeAssetDomain } from '@/popup/services/home-navigation'
 import { BalanceSkeleton } from '../ui/skeleton'
 import { IncognitoSetupButton } from '../account/IncognitoSetupButton'
+import { useTranslation } from '@/popup/i18n'
+import { portfolioMessages } from '@/popup/i18n/portfolio-messages'
 
 const balanceCards = [
   { domain: 'shield', label: 'Shield', icon: 'lucide:shield-check' },
@@ -45,6 +47,7 @@ export function HomeBalanceOverview({
   onToggleHidden,
   onSelect
 }: HomeBalanceOverviewProps) {
+  const { t } = useTranslation(portfolioMessages)
   const [collapsedDomain, setCollapsedDomain] = useState<HomeAssetDomain | null>(null)
   const expandedDomain = collapsedDomain === domain ? null : domain
   const selectCard = (cardDomain: HomeAssetDomain) => {
@@ -57,7 +60,7 @@ export function HomeBalanceOverview({
   )
 
   function balance(cardDomain: HomeAssetDomain | 'all', skeleton: string) {
-    if (hidden) return <span aria-label="Balance hidden">••••</span>
+    if (hidden) return <span aria-label={t('balanceHidden')}>••••</span>
     if (display.loading[cardDomain]) return <BalanceSkeleton className={skeleton} />
     if (cardDomain === 'shield' && shieldEmpty) return <span className="tabular-nums">$0.00</span>
     return (
@@ -75,15 +78,15 @@ export function HomeBalanceOverview({
   }
 
   return (
-    <section aria-label="Wallet balances" className="shrink-0 px-4">
+    <section aria-label={t('walletBalances')} className="shrink-0 px-4">
       <div className="mb-1.5 flex h-[27px] items-center gap-1">
         <div data-testid="home-total-assets" className="flex min-w-0 items-baseline gap-1.5">
-          <span className="text-sm text-[#bcbcc8]">Total</span>
+          <span className="text-sm text-[#bcbcc8]">{t('total')}</span>
           <div className="min-w-0 text-sm leading-5">{balance('all', 'h-4 w-20')}</div>
         </div>
         <button
           type="button"
-          aria-label={hidden ? 'Show balances' : 'Hide balances'}
+          aria-label={t(hidden ? 'showBalances' : 'hideBalances')}
           aria-pressed={hidden}
           onClick={onToggleHidden}
           className="wallet-interactive flex size-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
@@ -94,7 +97,7 @@ export function HomeBalanceOverview({
 
       <div
         role="group"
-        aria-label="Wallet balance mode"
+        aria-label={t('walletBalanceMode')}
         className="home-balance-stack relative isolate"
         data-active-domain={expandedDomain ?? undefined}
       >
@@ -111,7 +114,11 @@ export function HomeBalanceOverview({
               <div className="h-full overflow-hidden rounded-t-[inherit]">
                 <button
                   type="button"
-                  aria-label={`${label} balance`}
+                  aria-label={
+                    cardDomain === 'public'
+                      ? t('namedBalance', { name: t('public') })
+                      : `${label} balance`
+                  }
                   aria-pressed={selected}
                   aria-expanded={expanded}
                   disabled={modeSelectionDisabled}
@@ -120,7 +127,7 @@ export function HomeBalanceOverview({
                 >
                   <span className="home-balance-card-label flex shrink-0 items-center gap-2">
                     <span className="home-balance-indicator size-2 shrink-0 rounded-full" />
-                    {label}
+                    {cardDomain === 'public' ? t('public') : label}
                   </span>
                   <span className="home-balance-card-amount min-w-0 text-right">
                     {balance(

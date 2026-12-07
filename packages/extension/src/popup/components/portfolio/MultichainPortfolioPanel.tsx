@@ -13,6 +13,8 @@ import { useSettingsStore } from '@/store/settings-store'
 import { useWalletStore } from '@/store/wallet-store'
 import { needsPortfolioPriceRecovery } from '@/core/portfolio/portfolio-fiat'
 import { projectPortfolioForDomain, type AssetDomain } from '@/popup/services/asset-domains'
+import { useTranslation } from '@/popup/i18n'
+import { portfolioMessages } from '@/popup/i18n/portfolio-messages'
 
 const FAST_TRANSACTION_RECHECK_INTERVAL_MS = 5_000
 
@@ -117,9 +119,10 @@ export function MultichainPortfolioPanel({
   )
   const balanceRecoveryNeeded = needsPortfolioBalanceRecovery(visibleModel, status)
   const recoveryNeeded = balanceRecoveryNeeded || needsPortfolioPriceRecovery(visibleModel, prices)
+  const { t } = useTranslation(portfolioMessages, domain === 'public' ? undefined : 'en')
 
   if (!visibleModel || !domainModel) {
-    return <ListSkeleton rows={3} label="Loading portfolio" className="px-5 py-3" />
+    return <ListSkeleton rows={3} label={t('loadingPortfolio')} className="px-5 py-3" />
   }
 
   return (

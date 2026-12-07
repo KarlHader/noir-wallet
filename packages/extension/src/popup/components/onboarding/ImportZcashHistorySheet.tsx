@@ -21,6 +21,9 @@ import { getFullZcashRecoveryBirthdayHeight } from '@/core/wallet/birthday-heigh
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import { classifyError } from '@/lib/errors'
 import { LatestAttempt } from '@/lib/async-utils'
+import { useOnboardingTranslation } from './useOnboardingTranslation'
+import { useTranslation } from '@/popup/i18n'
+import { shellMessages } from '@/popup/i18n/shell-messages'
 import dayjs from '@/lib/dayjs'
 import {
   getImportZcashHistoryDefaults,
@@ -28,9 +31,17 @@ import {
   resolveZcashHistoryRecoveryDate
 } from '@/popup/services/import-zcash-history-selection'
 
-class ZcashHistoryValidationError extends Error {}
+type ValidationErrorKey = 'invalidHeight' | 'heightTooLow' | 'missingRecoveryDate'
+
+class ZcashHistoryValidationError extends Error {
+  constructor(readonly key: ValidationErrorKey) {
+    super(key)
+  }
+}
 
 export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => void }) {
+  const { t, locale, errorText } = useOnboardingTranslation()
+  const { t: shellText } = useTranslation(shellMessages, locale)
   const { navigate, replace } = useNavigate()
   const {
     flowMode,
@@ -54,7 +65,11 @@ export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => v
   )
   const [syncHeight, setSyncHeight] = useState(initialSelection.syncHeight)
   const [isImporting, setIsImporting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<
+    | { key: ValidationErrorKey }
+    | { message: string; fallback: 'importFailed' | 'recoveryDateFailed' }
+    | null
+  >(null)
   const [retryable, setRetryable] = useState(false)
   const continueAttempts = useRef(new LatestAttempt())
 
@@ -91,18 +106,14 @@ export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => v
       const parsed = parseZcashHistoryRecoveryHeight(syncHeight, fullRecoveryHeight)
       if (parsed.height === null) {
         throw new ZcashHistoryValidationError(
-          parsed.error === 'format'
-            ? 'Enter a valid Zcash block height.'
-            : `Block height must be ${fullRecoveryHeight.toLocaleString()} or later.`
+          parsed.error === 'format' ? 'invalidHeight' : 'heightTooLow'
         )
       }
       return parsed.height
     }
 
     if (!syncDate) {
-      throw new ZcashHistoryValidationError(
-        'Select a date before your account’s first transaction.'
-      )
+      throw new ZcashHistoryValidationError('missingRecoveryDate')
     }
     return resolveZcashHistoryRecoveryDate(syncDate, fullRecoveryHeight, timestamp =>
       zcashWalletRuntimeClient.getBlockByTime(timestamp)
@@ -130,7 +141,10 @@ export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => v
         const success = await addImportedWallet()
         if (!continueAttempts.current.isCurrent(attempt)) return
         if (success) replace('/onboarding/congratulations')
-        else setError(useOnboardingStore.getState().error)
+        else {
+          const message = useOnboardingStore.getState().error
+          if (message) setError({ message, fallback: 'importFailed' })
+        }
         return
       }
       navigate('/onboarding/import-password')
@@ -138,7 +152,11 @@ export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => v
       if (!continueAttempts.current.isCurrent(attempt)) return
       const classified = classifyError(cause)
       const validationError = cause instanceof ZcashHistoryValidationError
-      setError(validationError ? cause.message : classified.userMessage)
+      setError(
+        validationError
+          ? { key: cause.key }
+          : { message: classified.userMessage, fallback: 'recoveryDateFailed' }
+      )
       setRetryable(!validationError && classified.retryable)
     } finally {
       if (continueAttempts.current.isCurrent(attempt)) setIsImporting(false)
@@ -152,12 +170,16 @@ export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => v
         if (!open && !(flowMode === 'addWallet' && isImporting)) onClose()
       }}
     >
-      <DialogContent position="bottom" scroll="body" className="gap-0 p-0">
+      <DialogContent
+        position="bottom"
+        scroll="body"
+        className="gap-0 p-0"
+        lang={locale}
+        closeLabel={shellText('close')}
+      >
         <DialogHeader className="shrink-0 px-5 pb-4 pt-5">
-          <DialogTitle className="sr-only">Zcash account setup</DialogTitle>
-          <DialogDescription className="pr-8">
-            Has this phrase received ZEC before?
-          </DialogDescription>
+          <DialogTitle className="sr-only">{t('zcashSetup')}</DialogTitle>
+          <DialogDescription className="pr-8">{t('zcashReceivedBefore')}</DialogDescription>
         </DialogHeader>
 
         <fieldset
@@ -185,14 +207,19 @@ export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => v
         <DialogFooter className="grid-flow-row px-5 pb-5 pt-2">
           {error && (
             <InlineError
-              message={error}
-              onRetry={error && retryable ? () => void handleContinue() : undefined}
+              message={
+                'key' in error
+                  ? t(error.key, { height: fullRecoveryHeight.toLocaleString(locale) })
+                  : errorText(error.message, error.fallback)
+              }
+              onRetry={retryable ? () => void handleContinue() : undefined}
+              retryLabel={t('retry')}
               retrying={isImporting}
               className="mb-3"
             />
           )}
           <Button onClick={handleContinue} disabled={isImporting} isLoading={isImporting}>
-            Continue
+            {t('continue')}
           </Button>
         </DialogFooter>
       </DialogContent>

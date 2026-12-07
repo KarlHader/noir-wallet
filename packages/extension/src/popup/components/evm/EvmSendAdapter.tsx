@@ -23,6 +23,7 @@ import nearLogo from '@/images/figma-near-confidential.svg'
 import { formatEvmWeiAsGwei } from '@/infrastructure/chains/evm'
 import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import { useEvmSendTransfer, type EvmSendTransferState } from '@/popup/hooks/useEvmSendTransfer'
+import { SendCopyScope, useSendCopy, useSendCopyEnabled } from '@/popup/i18n/send-scope'
 
 export type EvmSendAdapterProps = Parameters<typeof useEvmSendTransfer>[0] & {
   readonly shieldModeRequest?: number
@@ -39,52 +40,56 @@ export function EvmSendAdapter(props: EvmSendAdapterProps) {
     state.selectShield('shield')
   }, [props.shieldModeRequest, state])
 
-  const fields = getEvmSendFields(state)
+  const localized = useSendCopyEnabled() && !state.sendPrivately
+  const { t } = useSendCopy(localized)
+  const fields = getEvmSendFields(state, t('assetAmount', { symbol: state.asset.metadata.symbol }))
   const actions = getEvmSendActions(state)
   const globalNotice = fields.recipient.invalid ? null : getEvmSendGlobalNotice(state)
   return (
-    <SendTransferScreen
-      form={{
-        inline: !state.active,
-        adapter: fields,
-        footer: <SendFormActions {...actions} />,
-        globalNotice,
-        children: (
-          <EvmSendRouteDetails
-            state={state}
-            networkFeeNotice={
-              !fields.recipient.invalid && state.tokenFeeBalanceError
-                ? { message: state.tokenFeeBalanceError }
-                : null
-            }
-          />
-        )
-      }}
-      review={{
-        active: state.active,
-        approving: state.approving,
-        review: getEvmSendReview(state),
-        titleId: 'evm-send-review-title',
-        description: 'Review the asset, recipient, and maximum network fee before sending.',
-        onCancel: () => void state.handleCloseReview(),
-        onConfirm: state.handleApprove
-      }}
-      destinationPicker={
-        fields.recipient.network.onSelect
-          ? {
-              open: state.networkPickerOpen,
-              onOpenChange: state.setNetworkPickerOpen,
-              selectedId: state.chain.chain.id,
-              options: state.destinationNetworkOptions,
-              onSelect: state.selectDestinationNetwork
-            }
-          : undefined
-      }
-    />
+    <SendCopyScope enabled={localized}>
+      <SendTransferScreen
+        form={{
+          inline: !state.active,
+          adapter: fields,
+          footer: <SendFormActions {...actions} />,
+          globalNotice,
+          children: (
+            <EvmSendRouteDetails
+              state={state}
+              networkFeeNotice={
+                !fields.recipient.invalid && state.tokenFeeBalanceError
+                  ? { message: state.tokenFeeBalanceError }
+                  : null
+              }
+            />
+          )
+        }}
+        review={{
+          active: state.active,
+          approving: state.approving,
+          review: getEvmSendReview(state),
+          titleId: 'evm-send-review-title',
+          description: 'Review the asset, recipient, and maximum network fee before sending.',
+          onCancel: () => void state.handleCloseReview(),
+          onConfirm: state.handleApprove
+        }}
+        destinationPicker={
+          fields.recipient.network.onSelect
+            ? {
+                open: state.networkPickerOpen,
+                onOpenChange: state.setNetworkPickerOpen,
+                selectedId: state.chain.chain.id,
+                options: state.destinationNetworkOptions,
+                onSelect: state.selectDestinationNetwork
+              }
+            : undefined
+        }
+      />
+    </SendCopyScope>
   )
 }
 
-function getEvmSendFields(state: EvmSendTransferState): SendFormAdapter {
+function getEvmSendFields(state: EvmSendTransferState, amountLabel: string): SendFormAdapter {
   const { asset, chain, maximum, route, sendPrivately } = state
   const symbol = asset.metadata.symbol
   const network = chain.chain.displayName
@@ -98,7 +103,7 @@ function getEvmSendFields(state: EvmSendTransferState): SendFormAdapter {
     BigInt(state.amountRaw) > BigInt(state.availableRaw)
   return {
     amount: {
-      ariaLabel: `${symbol} amount`,
+      ariaLabel: amountLabel,
       value: state.amount,
       invalid: insufficientBalance,
       onChange: state.setInputAmount,

@@ -15,6 +15,9 @@ interface DatePickerProps {
   minDate?: dayjs.Dayjs
   className?: string
   placeholder?: string
+  locale?: string
+  previousMonthLabel?: string
+  nextMonthLabel?: string
 }
 
 export function DatePicker({
@@ -24,7 +27,10 @@ export function DatePicker({
   maxDate,
   minDate,
   className,
-  placeholder = 'Select date'
+  placeholder = 'Select date',
+  locale,
+  previousMonthLabel = 'Previous month',
+  nextMonthLabel = 'Next month'
 }: DatePickerProps) {
   const [open, setOpen] = useState(false)
   const [viewMonth, setViewMonth] = useState(() => (value ?? dayjs()).startOf('month'))
@@ -46,6 +52,16 @@ export function DatePicker({
   const nextMonth = viewMonth.add(1, 'month')
   const canGoPrevious = previousMonth.endOf('month').isSameOrAfter(effectiveMin, 'day')
   const canGoNext = nextMonth.startOf('month').isSameOrBefore(effectiveMax, 'day')
+  const localized = useMemo(() => {
+    if (!locale) return null
+    const weekday = new Intl.DateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' })
+    return {
+      date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),
+      day: new Intl.DateTimeFormat(locale, { dateStyle: 'long' }),
+      month: new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }),
+      weekdays: WEEKDAYS.map((_, index) => weekday.format(Date.UTC(2024, 0, 7 + index)))
+    }
+  }, [locale])
 
   const handleSelect = (date: dayjs.Dayjs) => {
     if (isDisabled(date)) return
@@ -66,30 +82,36 @@ export function DatePicker({
             className
           )}
         >
-          <span>{value ? value.format('MMM D, YYYY') : placeholder}</span>
+          <span>
+            {value
+              ? (localized?.date.format(value.toDate()) ?? value.format('MMM D, YYYY'))
+              : placeholder}
+          </span>
           <Icon icon="lucide:calendar" width={16} height={16} className="text-muted" />
         </button>
       </PopoverTrigger>
-      <PopoverContent className="z-[60] w-[280px] p-3" align="start">
+      <PopoverContent lang={locale} className="z-[60] w-[280px] p-3" align="start">
         <div className="mb-2 flex items-center justify-between">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label="Previous month"
-            title="Previous month"
+            aria-label={previousMonthLabel}
+            title={previousMonthLabel}
             onClick={() => canGoPrevious && setViewMonth(previousMonth)}
             disabled={!canGoPrevious}
           >
             <Icon icon="lucide:chevron-left" width={16} height={16} />
           </Button>
-          <span className="text-sm font-semibold">{viewMonth.format('MMMM YYYY')}</span>
+          <span className="text-sm font-semibold">
+            {localized?.month.format(viewMonth.toDate()) ?? viewMonth.format('MMMM YYYY')}
+          </span>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label="Next month"
-            title="Next month"
+            aria-label={nextMonthLabel}
+            title={nextMonthLabel}
             onClick={() => canGoNext && setViewMonth(nextMonth)}
             disabled={!canGoNext}
           >
@@ -97,7 +119,7 @@ export function DatePicker({
           </Button>
         </div>
         <div className="mb-1 grid grid-cols-7" aria-hidden="true">
-          {WEEKDAYS.map(day => (
+          {(localized?.weekdays ?? WEEKDAYS).map(day => (
             <span key={day} className="flex h-7 items-center justify-center text-[11px] text-muted">
               {day}
             </span>
@@ -113,7 +135,7 @@ export function DatePicker({
               <button
                 type="button"
                 key={date.format('YYYY-MM-DD')}
-                aria-label={date.format('MMMM D, YYYY')}
+                aria-label={localized?.day.format(date.toDate()) ?? date.format('MMMM D, YYYY')}
                 aria-current={date.isSame(dayjs(), 'day') ? 'date' : undefined}
                 aria-pressed={selected}
                 disabled={disabled}
