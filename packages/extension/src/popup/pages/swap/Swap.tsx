@@ -7214,10 +7214,10 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
           preparationError={transferPreparationError}
           onRetryPreparation={retryPreparation}
           confirmLabel={
-            crossChainSendRequested
-              ? 'Confirm Send'
-              : balanceAction
-                ? `Confirm ${balanceAction}`
+            balanceAction
+              ? `Confirm ${balanceAction}`
+              : rheaSigningReview?.kind === 'evm-signature'
+                ? 'Sign Swap Order'
                 : isPrivateFunding || privateTransferRequested
                   ? 'Confirm'
                   : undefined
@@ -7267,20 +7267,6 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                   signsOrder: rheaReview.execution.kind === 'evm-signature'
                 }
               : undefined
-          }
-          hasSigningReview={Boolean(rheaSigningReview)}
-          signingActionLabel={
-            balanceAction
-              ? `Confirm ${balanceAction}`
-              : crossChainSendRequested
-                ? rheaSigningReview?.kind === 'solana-transaction' ||
-                  rheaSigningReview?.kind === 'near-transaction-batch'
-                  ? 'Sign & Submit Send'
-                  : 'Sign Send Order'
-                : rheaSigningReview?.kind === 'solana-transaction' ||
-                    rheaSigningReview?.kind === 'near-transaction-batch'
-                  ? 'Sign & Submit Swap'
-                  : 'Sign Swap Order'
           }
           insufficient={hasInsufficientFunds || preparedFeeUnaffordable}
           insufficientSymbol={reviewBalanceSymbol}

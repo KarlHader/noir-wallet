@@ -100,8 +100,6 @@ interface SwapReviewViewProps {
     readonly symbol: string
     readonly signsOrder?: boolean
   }
-  hasSigningReview?: boolean
-  signingActionLabel?: string
   confirmLabel?: string
   /** Selected amount exceeds spendable balance once the fee delta is applied. */
   insufficient?: boolean
@@ -157,9 +155,7 @@ export function SwapReviewView({
   sourceTransferDetails,
   destinationDetails,
   approvalDetails,
-  hasSigningReview,
-  signingActionLabel = 'Sign Swap Order',
-  confirmLabel = 'Confirm Swap',
+  confirmLabel = 'Swap',
   insufficient,
   insufficientSymbol = tokenIn.symbol,
   actionStatus
@@ -179,11 +175,9 @@ export function SwapReviewView({
         : undefined)
   const actionLabel = combinedNetworkFee
     ? 'Approve & Swap'
-    : hasSigningReview
-      ? signingActionLabel
-      : approvalDetails
-        ? 'Approve token'
-        : confirmLabel
+    : approvalDetails
+      ? 'Approve token'
+      : confirmLabel
   const primaryAction = quoteReviewPrimaryAction({
     confirmLabel: actionLabel,
     onConfirm,
@@ -535,7 +529,7 @@ export function SwapReviewView({
             }
             className={`min-w-0 flex-[2] text-sm text-black ${primaryAction.confirmTone === 'warning' ? 'bg-warning hover:bg-warning/90' : ''}`}
           >
-            {primaryAction.confirmLabel === 'Confirm Swap' ? 'Confirm' : primaryAction.confirmLabel}
+            {primaryAction.confirmLabel}
           </Button>
         </div>
       </div>
