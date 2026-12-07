@@ -141,6 +141,17 @@ function parseNearDirectNativeHold(value: unknown): string {
   return holdRaw
 }
 
+function parseNearDirectNetworkFee(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('RHEA Swap NEAR network fee is invalid')
+  }
+  const networkFeeRaw = Reflect.get(value, 'networkFeeRaw')
+  if (typeof networkFeeRaw !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(networkFeeRaw)) {
+    throw new Error('RHEA Swap NEAR network fee is invalid')
+  }
+  return networkFeeRaw
+}
+
 function unwrap<T>(value: unknown, parse: (input: unknown) => T): T {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new RheaSwapClientError('RHEA Swap returned an invalid response')
@@ -395,6 +406,11 @@ export function createRheaSwapClient(send: RuntimeMessenger) {
       unwrap(
         await send({ type: 'READ_RHEA_SWAP_NEAR_NATIVE_HOLD', quoteHandle, sender }),
         parseNearDirectNativeHold
+      ),
+    readNearDirectNetworkFee: async (quoteHandle: string, sender: string): Promise<string> =>
+      unwrap(
+        await send({ type: 'READ_RHEA_SWAP_NEAR_NETWORK_FEE', quoteHandle, sender }),
+        parseNearDirectNetworkFee
       ),
     confirmNearTransactionBatch: async (
       quoteHandle: string,

@@ -1396,16 +1396,19 @@ function DepositWithdrawForm({
   const privateRaw = selected ? getTransferDomainBalanceRaw(selected.asset, 'private') : null
   const sourceRaw = selected ? getTransferDomainBalanceRaw(selected.asset, from) : null
   const nativeFeeAsset =
-    selected?.chain.chain.family === 'evm'
-      ? portfolio?.assets.find(
+    selected?.chain.chain.family === 'evm' || selected?.chain.chain.family === 'near'
+      ? (portfolio?.assets.find(
           asset =>
             asset.asset.chainId === selected.asset.asset.chainId && asset.asset.kind === 'native'
-        )
+        ) ?? null)
       : null
   const nativeFeeRaw =
     nativeFeeAsset && from !== 'shield' ? getTransferDomainBalanceRaw(nativeFeeAsset, from) : null
   const tokenFeeBalanceError =
-    selected?.asset.asset.kind === 'token' && nativeFeeAsset && nativeFeeRaw !== null
+    selected?.chain.chain.family === 'evm' &&
+    selected.asset.asset.kind === 'token' &&
+    nativeFeeAsset &&
+    nativeFeeRaw !== null
       ? getEvmTokenFeeBalanceError(
           'token',
           nativeFeeRaw,
@@ -1825,13 +1828,16 @@ function DepositWithdrawForm({
       clusterQuoted &&
       Boolean(estimateAmountRaw) &&
       !preparingShield &&
-      selected?.chain.chain.family === 'evm',
-    requestKey: `${clusterEstimateKey}:${JSON.stringify(evmMoveFee)}`,
-    estimate: () =>
-      confidentialFundingClient.previewClusterNetworkFee({
-        ...buildClusterPreviewRequest(estimateAmountRaw!),
-        feeSelection: evmMoveFee
-      })
+      (selected?.chain.chain.family === 'evm' || selected?.chain.chain.family === 'near'),
+    requestKey: `${clusterEstimateKey}:${
+      selected?.chain.chain.family === 'evm' ? JSON.stringify(evmMoveFee) : 'near'
+    }`,
+    estimate: () => {
+      const request = buildClusterPreviewRequest(estimateAmountRaw!)
+      return confidentialFundingClient.previewClusterNetworkFee(
+        selected?.chain.chain.family === 'evm' ? { ...request, feeSelection: evmMoveFee } : request
+      )
+    }
   }).value
   const clusterEstimateWithFee =
     clusterEstimate.value && clusterNetworkFee

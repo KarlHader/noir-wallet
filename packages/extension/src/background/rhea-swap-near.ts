@@ -9,6 +9,7 @@ import {
   NEAR_MAINNET_NATIVE_ASSET_ID,
   NEAR_MAINNET_WRAPPED_ASSET_ID,
   nearAccountStorageReserveYocto,
+  nearPrepaidMaximumFeeYocto,
   nearPublicKeyFromImplicitAccountId,
   parseNearAccountId,
   parseNearBase58,
@@ -97,6 +98,34 @@ const NEAR_NATIVE_HOLD_TOKENS = new Set([
 
 function isNearNativeHoldToken(tokenIn: string): boolean {
   return NEAR_NATIVE_HOLD_TOKENS.has(tokenIn)
+}
+
+function nearDirectPrepaidFeeYocto(
+  transactions: readonly NearWrapTransaction[],
+  gasPriceRaw: string,
+  minimumGasPurchasePriceRaw: string
+): string {
+  if (
+    !/^(?:0|[1-9][0-9]*)$/.test(gasPriceRaw) ||
+    !/^(?:0|[1-9][0-9]*)$/.test(minimumGasPurchasePriceRaw)
+  ) {
+    throw new Error('RHEA Swap NEAR gas price is unavailable')
+  }
+  let gasUnits = 0n
+  for (const transaction of transactions) {
+    for (const action of transaction.actions) {
+      if (action.type !== 'functionCall') continue
+      if (!/^(?:0|[1-9][0-9]*)$/.test(action.gas)) {
+        throw new Error('RHEA Swap NEAR action gas is invalid')
+      }
+      gasUnits += BigInt(action.gas)
+    }
+  }
+  return nearPrepaidMaximumFeeYocto({
+    gasUnits,
+    gasPriceYocto: BigInt(gasPriceRaw),
+    minimumGasPurchasePriceYocto: BigInt(minimumGasPurchasePriceRaw)
+  }).toString()
 }
 
 class NearSwapCommitError extends Error {
@@ -1207,6 +1236,36 @@ export class RheaSwapNearCoordinator {
       )
     })
     return hold.toString()
+  }
+
+  async readNearDirectNetworkFee(quoteHandle: string, senderValue: string): Promise<string> {
+    const sender = parseNearAccountId(senderValue, 'RHEA Swap NEAR sender')
+    const quote = await this.options.service.readQuoteSecurityContext(quoteHandle)
+    if (quote.request.sender !== sender) {
+      throw new Error('RHEA Swap NEAR binding does not match its build')
+    }
+    const plan = await this.options.service.readNearTransactionBatchPlan(quoteHandle)
+    if (plan.chain !== 'near') {
+      throw new Error('RHEA Swap NEAR quote source does not match its asset')
+    }
+    const parsed = parseNearDAppTransactionBatch([
+      {
+        transactions: plan.transactions.map(transaction => ({
+          ...(transaction.signerId === null ? {} : { signerId: transaction.signerId }),
+          receiverId: transaction.receiverId,
+          actions: transaction.actions
+        }))
+      }
+    ])
+    await this.options.rpc.assertExpectedChain()
+    const transactions = isNearNativeHoldToken(plan.tokenIn)
+      ? await this.nativeNearWrapBatch(plan, sender, parsed)
+      : parsed
+    const [gasPriceRaw, costs] = await Promise.all([
+      this.options.rpc.getGasPrice(),
+      this.options.rpc.getNativeTransferCostConfig()
+    ])
+    return nearDirectPrepaidFeeYocto(transactions, gasPriceRaw, costs.minGasPurchasePriceRaw)
   }
 
   private async assertNativeNearBalance(

@@ -20,6 +20,27 @@ export function nearAccountStorageReserveYocto(
   return reserve
 }
 
+/**
+ * Gas the user prepays: attached gas multiplied by the higher of the spot price
+ * and the protocol minimum purchase price. Attached deposits are not included.
+ */
+export function nearPrepaidMaximumFeeYocto(input: {
+  readonly gasUnits: bigint
+  readonly gasPriceYocto: bigint
+  readonly minimumGasPurchasePriceYocto: bigint
+}): bigint {
+  assertNonNegative(input.gasUnits, 'NEAR action gas')
+  assertNonNegative(input.gasPriceYocto, 'NEAR gas price')
+  assertNonNegative(input.minimumGasPurchasePriceYocto, 'NEAR minimum gas purchase price')
+  const price =
+    input.gasPriceYocto > input.minimumGasPurchasePriceYocto
+      ? input.gasPriceYocto
+      : input.minimumGasPurchasePriceYocto
+  const fee = input.gasUnits * price
+  if (fee > MAXIMUM_U128) throw new Error('NEAR maximum fee exceeds u128')
+  return fee
+}
+
 /** Native balance left after the maximum gas fee and the storage reserve. */
 export function nearSpendableNativeYocto(input: {
   readonly balanceYocto: bigint

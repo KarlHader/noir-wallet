@@ -922,10 +922,7 @@ test('native NEAR does not wrap when the minimum gas price makes the batch unaff
       }
     }
   })
-  const review = await confirmHarness.coordinator.prepare(
-    binding(true).quoteHandle,
-    binding(true)
-  )
+  const review = await confirmHarness.coordinator.prepare(binding(true).quoteHandle, binding(true))
   expect(confirmHarness.preparedTransactions[0].actions[0].methodName).toBe('near_deposit')
   amountRaw = balanceBetweenSpotAndMinimum
   await expect(
@@ -1109,4 +1106,46 @@ test('explicit backend signer must match the active NEAR account', async () => {
     /binding does not match/
   )
   expect(harness.calls).not.toContain('prepare:0')
+})
+
+test('reads direct NEAR network fee from prepaid gas and not the native hold', async () => {
+  const quoteContext = {
+    async readQuoteSecurityContext() {
+      return { request: { sender } }
+    }
+  }
+  const gasUnits = 1_000_000_000_000n + 30_000_000_000_000n
+  const gasPrice = 100_000_000n
+  const harness = createHarness({ service: quoteContext })
+  await expect(
+    harness.coordinator.readNearDirectNetworkFee(binding().quoteHandle, sender)
+  ).resolves.toBe((gasUnits * gasPrice).toString())
+  expect(harness.calls).not.toContain('access-key')
+  expect(harness.calls).not.toContain('native-balance')
+
+  const shortfall = createHarness({
+    service: quoteContext,
+    rpc: {
+      async getFungibleTokenBalance() {
+        return { contractId: 'wrap.near', accountId: sender, amountRaw: '0' }
+      }
+    }
+  })
+  await expect(
+    shortfall.coordinator.readNearDirectNetworkFee(binding().quoteHandle, sender)
+  ).resolves.toBe(((gasUnits + 50_000_000_000_000n) * gasPrice).toString())
+
+  const usdt = createHarness({
+    service: {
+      ...quoteContext,
+      async readNearTransactionBatchPlan() {
+        return { ...plan(), tokenIn: 'usdt.tether-token.near' }
+      }
+    }
+  })
+  await expect(
+    usdt.coordinator.readNearDirectNetworkFee(binding().quoteHandle, sender)
+  ).resolves.toBe((gasUnits * gasPrice).toString())
+  expect(usdt.calls).not.toContain('wrapped-balance')
+  expect(usdt.calls).not.toContain('access-key')
 })

@@ -67,6 +67,7 @@ export {
   parsePreparedNearConfidentialDeposit,
   parsePreparedNearConfidentialFungibleDeposit,
   parsePreparedNearIntentsDeposit,
+  estimateNearConfidentialDepositNetworkFee,
   prepareNearConfidentialFungibleDeposit,
   prepareNearIntentsDeposit,
   type PreparedNearConfidentialDeposit,

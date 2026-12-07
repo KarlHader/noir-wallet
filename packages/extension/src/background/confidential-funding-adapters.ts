@@ -14,6 +14,7 @@ import {
   type PreparedEvmTransfer
 } from '@/infrastructure/chains/evm'
 import {
+  estimateNearConfidentialDepositNetworkFee,
   parsePreparedNearConfidentialDeposit,
   prepareNearConfidentialFungibleDeposit,
   prepareNearIntentsDeposit,
@@ -262,8 +263,58 @@ export class NearConfidentialDepositAdapter implements ConfidentialDepositAdapte
       throw new Error('NEAR Shield deposit requires NEAR mainnet')
     }
     const depositAddress = assertNearConfidentialDepositAddress(input.recipient)
-    const account = await this.accounts.resolve(input.identity)
-    const privateSource = input.sourceDomain === 'private'
+    const signer = await this.resolveShieldSigner(input.identity, input.sourceDomain)
+    const asset = nearShieldDepositAsset(input.assetId)
+    const prepared = await this.prepareShieldDeposit(input, {
+      accountIndex: signer.accountIndex,
+      signerId: signer.signerId,
+      publicKey: signer.publicKey,
+      depositAddress,
+      asset
+    })
+    const signing = await this.signing.prepare({
+      identity: input.identity,
+      kind: input.sourceDomain === 'private' ? 'pea-near-transaction' : 'near-transaction',
+      prepared
+    })
+    return Object.freeze({
+      ...signing,
+      preparedTransfer: prepared
+    })
+  }
+
+  /**
+   * Card preview of the gas the user will prepay. Does not prepare a signature.
+   */
+  async estimateNetworkFee(input: {
+    readonly identity: ConfidentialSigningIdentity
+    readonly chainId: string
+    readonly assetId: string
+    readonly recipient: string
+    readonly amountRaw: string
+    readonly sourceDomain: 'public' | 'private'
+  }): Promise<string> {
+    if (parseChainId(input.chainId).id !== 'near:mainnet') {
+      throw new Error('NEAR Shield deposit requires NEAR mainnet')
+    }
+    const depositAddress = assertNearConfidentialDepositAddress(input.recipient)
+    const signer = await this.resolveShieldSigner(input.identity, input.sourceDomain)
+    return estimateNearConfidentialDepositNetworkFee({
+      chainId: 'near:mainnet',
+      assetId: input.assetId,
+      signerId: signer.signerId,
+      depositAddress,
+      amountRaw: input.amountRaw,
+      rpc: this.rpc
+    })
+  }
+
+  private async resolveShieldSigner(
+    identity: ConfidentialSigningIdentity,
+    sourceDomain: 'public' | 'private' | undefined
+  ): Promise<{ accountIndex: number; signerId: string; publicKey: string }> {
+    const account = await this.accounts.resolve(identity)
+    const privateSource = sourceDomain === 'private'
     const signerId = privateSource ? account.peaAccountId : account.mainAccountId
     if (
       !signerId ||
@@ -276,26 +327,11 @@ export class NearConfidentialDepositAdapter implements ConfidentialDepositAdapte
           : 'NEAR Shield deposit signer does not match the Main account'
       )
     }
-    const publicKey = privateSource
-      ? nearPublicKeyFromImplicitAccountId(signerId)
-      : account.publicKey
-    const asset = nearShieldDepositAsset(input.assetId)
-    const prepared = await this.prepareShieldDeposit(input, {
+    return {
       accountIndex: account.accountIndex,
       signerId,
-      publicKey,
-      depositAddress,
-      asset
-    })
-    const signing = await this.signing.prepare({
-      identity: input.identity,
-      kind: privateSource ? 'pea-near-transaction' : 'near-transaction',
-      prepared
-    })
-    return Object.freeze({
-      ...signing,
-      preparedTransfer: prepared
-    })
+      publicKey: privateSource ? nearPublicKeyFromImplicitAccountId(signerId) : account.publicKey
+    }
   }
 
   private async prepareShieldDeposit(
