@@ -1,10 +1,12 @@
 import { parseAccountId, type AccountId } from '@/core/accounts/domain'
+import type { ChainId } from '@/core/chains/domain'
 import { parseChainId } from '@/core/chains/registry'
 import { parseKeyDomainId, type KeyDomainId } from '@/core/keyring/domain'
 import { parsePreparedEvmTransfer } from '@/infrastructure/chains/evm/evm-transaction-builder'
 import {
   TRANSACTION_LIFECYCLE_STATUSES,
   applyTransactionSegmentEvent,
+  isTerminalTransactionStatus,
   parseTransactionEventId,
   parseTransactionGraph,
   parseTransactionId,
@@ -87,6 +89,77 @@ export function parseTransactionRepositoryScope(value: unknown): ParsedTransacti
   return Object.freeze({
     keyDomainId: parseKeyDomainId(value.keyDomainId),
     accountId: parseAccountId(value.accountId)
+  })
+}
+
+export function parseEvmActivityPrune(
+  originChainId: ChainId,
+  protectedTransactionIds: readonly TransactionId[]
+) {
+  const { id: chainId, namespace } = parseChainId(originChainId)
+  if (namespace !== 'eip155') throw new Error('Activity pruning requires an EVM chain')
+  return { chainId, protectedIds: new Set(protectedTransactionIds.map(parseTransactionId)) }
+}
+
+export function selectPrunableEvmActivity(
+  graphs: readonly TransactionGraph[],
+  { chainId, protectedIds }: ReturnType<typeof parseEvmActivityPrune>
+): TransactionId[] {
+  const activeIds = new Set(protectedIds)
+  const relatedIds = new Set<TransactionId>()
+  for (const graph of graphs) {
+    if (
+      !isTerminalTransactionStatus(graph.root.status) ||
+      graph.segments.some(
+        segment =>
+          segment.status === 'signed' ||
+          segment.status === 'broadcast' ||
+          segment.status === 'confirming'
+      )
+    ) {
+      activeIds.add(graph.root.id)
+    }
+    if (activeIds.has(graph.root.id) && graph.root.relation) {
+      relatedIds.add(graph.root.relation.transactionId)
+    }
+  }
+
+  return graphs.flatMap(graph => {
+    const { id, intent, relation } = graph.root
+    if (
+      activeIds.has(id) ||
+      relatedIds.has(id) ||
+      intent?.protocol ||
+      graph.segments.length !== 1
+    ) {
+      return []
+    }
+
+    const origins = graph.segments.filter(
+      segment =>
+        segment.role === 'origin' &&
+        segment.target.kind === 'onchain' &&
+        segment.target.chainId === chainId
+    )
+    if (origins.length === 0) return []
+    const hasRecoveryEvidence = origins.some(({ evidence, status }) => {
+      if (!evidence?.transactionHash) return false
+      if (relation?.kind === 'replacement-of' && activeIds.has(relation.transactionId)) return true
+      if (
+        intent?.sender?.chainId !== chainId ||
+        (intent.evm?.nonce === undefined &&
+          !/^evm-nonce:(0|[1-9][0-9]*)$/.test(evidence.externalReference ?? ''))
+      ) {
+        return false
+      }
+      if (graph.root.status === 'failed' && evidence.blockHash === undefined) return true
+      return (
+        isTerminalTransactionStatus(status) &&
+        evidence.blockHash !== undefined &&
+        evidence.blockHeight !== undefined
+      )
+    })
+    return hasRecoveryEvidence ? [] : [id]
   })
 }
 

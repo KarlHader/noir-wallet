@@ -1105,6 +1105,56 @@ test('keeps one signed raw transaction for exact rebroadcast after an ambiguous 
   await expect(testHarness.pendingStore.get(prepared.graph.root.id)).resolves.toBeNull()
 })
 
+test('clears terminal history while preserving an exact signed broadcast retry', async () => {
+  const submittedBytes = []
+  let available = false
+  const { orchestrator, pendingStore, repository } = harness({
+    rpc: rpc({
+      broadcastRawTransaction: async raw => {
+        submittedBytes.push(raw)
+        if (!available) throw new Error('network unavailable')
+        return transactionHash
+      },
+      hasTransaction: async () => false
+    })
+  })
+  const review = await prepare(orchestrator)
+  const signed = await orchestrator.approve({
+    scope,
+    transactionId: review.graph.root.id,
+    payloadFingerprint: review.signing.payloadFingerprint.digestHex
+  })
+  expect(signed.status).toBe('signed-pending-broadcast')
+  const history = localBroadcastGraph(9)
+  history.root.status = 'final'
+  delete history.root.intent.evm
+  history.segments[0].status = 'final'
+  delete history.segments[0].evidence.externalReference
+  await repository.create(history)
+
+  await expect(orchestrator.clearActivity(scope, chainId)).resolves.toBe(1)
+  await expect(repository.get(scope, history.root.id)).resolves.toBeNull()
+  await expect(repository.get(scope, review.graph.root.id)).resolves.toEqual(signed.graph)
+  await expect(pendingStore.get(review.graph.root.id)).resolves.toMatchObject({
+    phase: 'signed',
+    rawTransaction,
+    transactionHash
+  })
+  await expect(orchestrator.getNonceRecovery({ chainAccount: account })).resolves.toMatchObject({
+    action: 'retry-broadcast',
+    pendingNonce: '7',
+    transactionId: review.graph.root.id
+  })
+  available = true
+  await expect(
+    orchestrator.resumeBroadcast({ scope, transactionId: review.graph.root.id })
+  ).resolves.toMatchObject({
+    status: 'broadcast',
+    graph: { segments: [{ evidence: { transactionHash, externalReference: 'evm-nonce:7' } }] }
+  })
+  expect(submittedBytes).toEqual([rawTransaction, rawTransaction])
+})
+
 test('rejects a signed raw transaction that does not match the reviewed transfer', async () => {
   const calls = []
   const testHarness = harness({
@@ -1323,6 +1373,7 @@ test('does not offer a paid nonce recovery when a confirmed cancellation is ahea
   })
   await testHarness.repository.create(cleared)
   await testHarness.repository.create(later)
+  await expect(testHarness.orchestrator.clearActivity(scope, chainId)).resolves.toBe(0)
 
   await expect(
     testHarness.orchestrator.getNonceRecovery({ chainAccount: account })
