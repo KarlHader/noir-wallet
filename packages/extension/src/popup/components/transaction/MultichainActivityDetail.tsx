@@ -40,7 +40,6 @@ import {
   getActivityInteractionPresentation
 } from '@/popup/services/activity-interaction-adapters'
 import { resolveActivityChainId } from '@/core/activity/activity-chain'
-import { getActivityTransactionReferences } from '@/popup/services/activity-transaction-references'
 import {
   getActivityDetailTitle,
   getActivityRouteTitle,
@@ -420,12 +419,6 @@ export function MultichainActivityDetail({
     evmChainIds,
     getBitcoinNetworkConfig(network).chainId
   )
-  const isCrossChain = visibleItem.segments.length > 1
-  const transactionReferences = getActivityTransactionReferences(visibleItem)
-  const explorerReference = !isCrossChain ? transactionReferences[0] : undefined
-  const explorerUrl = explorerReference?.chainId
-    ? formatChainTransactionExplorerUrl(explorerReference.chainId, explorerReference.hash, network)
-    : ''
   const needsSubmissionCheck =
     activeConfidentialPlan !== null && needsConfidentialSubmissionCheck(activeConfidentialPlan)
   const canCheckSubmission =
@@ -609,6 +602,10 @@ export function MultichainActivityDetail({
         ? { fee: { value: scopedZcashRecord.fee, symbol: 'ZEC' } }
         : undefined
   })
+  const explorerReference = sharedView.showProgress ? undefined : sharedView.references[0]
+  const explorerUrl = explorerReference?.chainId
+    ? formatChainTransactionExplorerUrl(explorerReference.chainId, explorerReference.hash, network)
+    : ''
 
   return (
     <article

@@ -32,6 +32,7 @@ import type {
 } from '@/core/services/confidential-funding'
 import { getActivityInteractionPresentation } from '@/popup/services/activity-interaction-adapters'
 import { getActivityAddressAlias } from '@/popup/services/activity-address-alias'
+import { getActivityTransactionReferences } from '@/popup/services/activity-transaction-references'
 import {
   getActivityAction,
   isPublicSendToShield,
@@ -719,6 +720,36 @@ function isSignedOrderOrigin(segment: ActivitySegment): boolean {
   )
 }
 
+function getSingleTransactionSwapOrigin(item: ActivityItem): ActivitySegment | undefined {
+  const binding = item.snapshot?.protocol
+  if (
+    item.kind !== 'swap' ||
+    binding?.provider !== 'rhea-cross-chain-dex' ||
+    binding.isCrossChain !== false ||
+    !binding.origin?.chainId ||
+    binding.origin.chainId !== binding.destination?.chainId
+  )
+    return undefined
+
+  const origins = item.segments.filter(segment => segment.role === 'origin')
+  const [origin] = origins
+  if (origins.length !== 1 || origin?.target.kind !== 'onchain') return undefined
+  if (item.segments.some(segment => segment.role === 'refund' && segment.status !== 'created'))
+    return undefined
+
+  const references = getActivityTransactionReferences(item)
+  if (references.some(reference => reference.id !== origin.id)) return undefined
+  if (!isRheaIntentsRoute(binding.router)) return origin
+
+  const settledWithOrigin =
+    item.status === 'final' &&
+    references.length === 1 &&
+    item.segments.some(
+      segment => segment.role === 'destination' && segment.evidence?.transactionHash
+    )
+  return settledWithOrigin ? origin : undefined
+}
+
 export function getActivityDetailTitle(
   item: ActivityItem,
   interactionTitle?: string,
@@ -995,7 +1026,8 @@ export function getActivityStatusPresentation(item: ActivityItem): ActivityStatu
   if (item.kind === 'approve' && (item.status === 'broadcast' || item.status === 'confirming')) {
     return { label: 'Confirming', tone: 'neutral' }
   }
-  const evidence = findLatestOnchainEvidence(item)
+  const singleTransactionOrigin = getSingleTransactionSwapOrigin(item)
+  const evidence = singleTransactionOrigin?.evidence ?? findLatestOnchainEvidence(item)
   if (
     item.source === 'zcash-v1' &&
     item.status === 'confirming' &&
@@ -1012,7 +1044,13 @@ export function getActivityStatusPresentation(item: ActivityItem): ActivityStatu
       segment.role === 'relay' &&
       (segment.target.kind === 'relay' || segment.target.kind === 'protocol')
   )
-  if (relay && item.status !== 'final' && item.status !== 'failed' && !item.reconfirming) {
+  if (
+    relay &&
+    item.status !== 'final' &&
+    item.status !== 'failed' &&
+    !item.reconfirming &&
+    !singleTransactionOrigin
+  ) {
     const intentsRelay = isIntentsRelaySegment(relay, item)
     const waitingLabel = intentsRelay ? 'Waiting for Intents' : 'Waiting for relay'
     const origin = item.segments.find(segment => segment.role === 'origin')
@@ -1088,6 +1126,7 @@ export function getActivityProgressSteps(
   item: ActivityItem,
   chainName: (chainId: string) => string
 ): readonly TransactionProgressStep[] {
+  if (getSingleTransactionSwapOrigin(item)) return []
   const origin = item.segments.find(segment => segment.role === 'origin')
   const shieldSendAuthorization = resolveShieldAuthorizationOrigin(item, origin)
   return item.segments

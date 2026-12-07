@@ -109,7 +109,7 @@ export interface ActivityTransactionView {
     readonly chainId: string | null
   }[]
   readonly progressSteps: ReturnType<typeof getActivityProgressSteps>
-  readonly isCrossChain: boolean
+  readonly showProgress: boolean
   readonly isIncoming: boolean
   readonly isShieldMove: boolean
   readonly isShieldSend: boolean
@@ -303,6 +303,11 @@ export function buildActivityTransactionView(input: {
   const sender = item.snapshot?.sender
   const recipient = swap?.recipientAddress ?? getActivityTransferRecipient(item)
   const approval = getActivityApprovalDetails(item, assetMetadata)
+  const progressSteps = getActivityProgressSteps(item, chainId =>
+    chainId === 'near:mainnet'
+      ? 'NEAR'
+      : (resolveActivityChainMetadata(chainId, chainMetadata)?.displayName ?? 'Unknown network')
+  )
   return {
     item,
     network,
@@ -341,12 +346,8 @@ export function buildActivityTransactionView(input: {
     references,
     confidentialReference,
     replacementReferences,
-    progressSteps: getActivityProgressSteps(item, chainId =>
-      chainId === 'near:mainnet'
-        ? 'NEAR'
-        : (resolveActivityChainMetadata(chainId, chainMetadata)?.displayName ?? 'Unknown network')
-    ),
-    isCrossChain: item.segments.length > 1,
+    progressSteps,
+    showProgress: item.segments.length > 1 && progressSteps.length > 0,
     isIncoming:
       action.side === 'destination' ||
       (action.side === 'none' && (item.kind === 'receive' || direction === 'incoming')),
@@ -524,9 +525,10 @@ export function ActivityTransactionRoute({ view }: { readonly view: ActivityTran
         <ActivityNetworkLabel alias={view.primaryChainIconAlias} name={view.primaryNetworkName} />
       </DetailRow>
     )
-  const sameNetworkAccountTransfer =
-    isOwnedAccountTransfer(swap) && swap.sourceNetwork === swap.destinationNetwork
-  return sameNetworkAccountTransfer ? (
+  const showSingleNetwork =
+    swap.sourceNetwork === swap.destinationNetwork &&
+    (!view.showProgress || isOwnedAccountTransfer(swap))
+  return showSingleNetwork ? (
     <DetailRow label="Network">
       <ActivityNetworkLabel alias={swap.sourceChainIconAlias} name={swap.sourceNetwork} />
     </DetailRow>
@@ -769,10 +771,10 @@ export function ActivityTransactionReferences({
 }) {
   const { copyToClipboard, showToast, copyFailed, isCopied } = useCopyToClipboard()
   const confidentialReference = view.confidentialReference
-  if (view.isCrossChain && !confidentialReference) return null
+  if (view.showProgress && !confidentialReference) return null
   return (
     <>
-      {!view.isCrossChain &&
+      {!view.showProgress &&
         view.references.map(reference => (
           <DetailRow key={reference.id} label={reference.label}>
             <TransactionReferenceValue
@@ -789,7 +791,7 @@ export function ActivityTransactionReferences({
             />
           </DetailRow>
         ))}
-      {!view.isCrossChain &&
+      {!view.showProgress &&
         view.replacementReferences.map(reference => (
           <DetailRow key={`${reference.id}:replacement`} label="Replacement Hash">
             <TransactionReferenceValue
@@ -850,7 +852,7 @@ export function ActivityTransactionProgress({
   readonly precedingProgress?: PrecedingProgress
 }) {
   const { copyToClipboard, showToast, copyFailed, isCopied } = useCopyToClipboard()
-  if (!view.isCrossChain && !precedingProgress) return null
+  if (!view.showProgress && !precedingProgress) return null
   const referenceByStepId = new Map<string, ReactNode>()
   if (precedingProgress?.reference) {
     referenceByStepId.set(precedingProgress.step.id, precedingProgress.reference)

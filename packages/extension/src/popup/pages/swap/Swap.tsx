@@ -3306,7 +3306,6 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       (isPrivateFunding && !privateFundingDestinationToken) ||
       recipientError !== null ||
       hasInvalidWalletAmount ||
-      (swap.isZecSource && zcashAmountError !== null) ||
       (!swap.isZecSource && walletSourcesLoading)
     return blocked ? null : candidate
   }, [
@@ -3336,7 +3335,6 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
     hasInvalidWalletAmount,
     maxSelected,
     viewStep,
-    zcashAmountError,
     walletSourcesLoading,
     isPrivateFunding,
     publicPrivacySendRequested,
