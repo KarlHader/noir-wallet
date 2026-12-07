@@ -19,6 +19,7 @@ import {
   getActivityStatusPresentation,
   getConfirmedFailedActivityAmount,
   getActivitySwapPresentation,
+  resolveActivityDisplayAmount,
   getClusterSettledDestination,
   getActivitySwapSourceMethodLabel,
   hasMatchingActivityTokenIcons,
@@ -1135,5 +1136,79 @@ test.describe('Multichain Activity presentation', () => {
         destination: { assetId: 'eip155:1/slip44:60' }
       })
     ).toBeUndefined()
+  })
+
+  test('shows a swap into on-chain wNEAR as native NEAR and keeps a wNEAR spend', () => {
+    const wrappedId = 'near:mainnet/nep141:wrap.near'
+    const nativeId = 'near:mainnet/slip44:397'
+    const wrappedIcon = 'https://assets.example/wnear.png'
+    const assetMetadata = new Map([
+      [wrappedId, { metadata: { symbol: 'wNEAR', decimals: 24, iconUrl: wrappedIcon } }],
+      [nativeId, { metadata: { symbol: 'NEAR', decimals: 24 } }]
+    ])
+    const chainMetadata = new Map([['near:mainnet', { displayName: 'NEAR', iconAlias: 'near' }]])
+    const amountRaw = '572000000000000000000000'
+    const item = {
+      ...failedItem({ transactionHash }),
+      kind: 'swap',
+      status: 'final',
+      failureCode: undefined,
+      snapshot: {
+        schemaVersion: 1,
+        direction: 'outgoing',
+        primaryAmount: {
+          assetId: wrappedId,
+          amountRaw,
+          metadata: { symbol: 'wNEAR', decimals: 24, iconUrl: wrappedIcon }
+        },
+        counterAmount: {
+          assetId: wrappedId,
+          amountRaw,
+          metadata: { symbol: 'wNEAR', decimals: 24, iconUrl: wrappedIcon }
+        }
+      }
+    }
+
+    const route = getActivitySwapPresentation(item, assetMetadata, chainMetadata)
+    expect(route?.source).toMatchObject({
+      assetId: wrappedId,
+      symbol: 'wNEAR',
+      iconUrl: wrappedIcon
+    })
+    expect(route?.destination).toMatchObject({ assetId: nativeId, symbol: 'NEAR' })
+    expect(route?.destination?.iconUrl).toBeUndefined()
+    expect(route?.destinationNetwork).toBe('NEAR')
+  })
+
+  test('keeps a wNEAR transfer on the wrapped asset', () => {
+    const wrappedId = 'near:mainnet/nep141:wrap.near'
+    const nativeId = 'near:mainnet/slip44:397'
+    const wrappedIcon = 'https://assets.example/wnear.png'
+    const assetMetadata = new Map([
+      [wrappedId, { metadata: { symbol: 'wNEAR', decimals: 24, iconUrl: wrappedIcon } }],
+      [nativeId, { metadata: { symbol: 'NEAR', decimals: 24 } }]
+    ])
+    const amount = {
+      assetId: wrappedId,
+      amountRaw: '1000000000000000000000000',
+      metadata: { symbol: 'wNEAR', decimals: 24, iconUrl: wrappedIcon }
+    }
+    const item = {
+      ...failedItem({ transactionHash }),
+      status: 'final',
+      failureCode: undefined,
+      snapshot: {
+        schemaVersion: 1,
+        direction: 'outgoing',
+        primaryAmount: amount
+      }
+    }
+
+    expect(getActivitySwapPresentation(item, assetMetadata, new Map())).toBeNull()
+    expect(resolveActivityDisplayAmount(amount, assetMetadata)).toMatchObject({
+      assetId: wrappedId,
+      symbol: 'wNEAR',
+      iconUrl: wrappedIcon
+    })
   })
 })
