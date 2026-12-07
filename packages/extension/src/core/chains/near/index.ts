@@ -43,7 +43,11 @@ export {
   type NearIntentsDepositAction,
   type NearIntentsDepositPlan
 } from './near-intents-deposit-actions'
-export { nearAccountStorageReserveYocto, nearSpendableNativeYocto } from './near-native-reserve'
+export {
+  nearAccountStorageReserveYocto,
+  nearPrepaidMaximumFeeYocto,
+  nearSpendableNativeYocto
+} from './near-native-reserve'
 export {
   NEAR_WALLET_RUNTIME_ERROR_CODES,
   createNearWalletRuntimeError,

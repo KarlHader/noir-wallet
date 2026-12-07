@@ -540,8 +540,45 @@ export function filterConfidentialFundingSourceTokens(
   })
 }
 
-export function isConfidentialSwapDestinationSupported(token: RheaSwapToken): boolean {
+const NEAR_IMPLICIT_ACCOUNT = /^[0-9a-f]{64}$/
+
+export function isConfidentialSwapDestinationSupported(
+  token: Pick<RheaSwapToken, 'rheaChainId'>
+): boolean {
   return token.rheaChainId === 'zcash' || /^[1-9]\d*$/.test(token.rheaChainId)
+}
+
+/** Incognito Swap may receive on NEAR's PEA as well as Zcash and EVM. */
+export function isIncognitoSwapDestinationToken(
+  token: Pick<RheaSwapToken, 'rheaChainId'>
+): boolean {
+  return token.rheaChainId === 'near' || isConfidentialSwapDestinationSupported(token)
+}
+
+/** Chain shape for an Incognito destination. A ZEC source cannot target ZEC. */
+export function isIncognitoSwapDestinationChain(
+  token: RheaSwapToken,
+  source: RheaSwapToken | null
+): boolean {
+  if (isZecToken(token)) return !isZecToken(source)
+  return token.rheaChainId === 'near' || /^[1-9]\d*$/.test(token.rheaChainId)
+}
+
+/**
+ * Incognito source listing. A NEAR catalog token can be selected before it has
+ * a PEA balance; quote and submit still require that balance.
+ */
+export function isSelectableNearIncognitoSource(input: {
+  readonly blockchain: string
+  readonly privateExecutionAddress?: string
+  readonly mainAddress?: string
+}): boolean {
+  const pea = input.privateExecutionAddress
+  const main = input.mainAddress
+  return (
+    input.blockchain === 'near' &&
+    Boolean(pea && main && NEAR_IMPLICIT_ACCOUNT.test(pea) && pea !== main)
+  )
 }
 
 export function filterSwapDestinationTokens(

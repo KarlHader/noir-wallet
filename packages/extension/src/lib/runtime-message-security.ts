@@ -769,6 +769,9 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
   READ_RHEA_SWAP_NEAR_NATIVE_HOLD: {
     required: { quoteHandle: isRheaSwapQuoteHandle, sender: isNearRuntimeAccountId }
   },
+  READ_RHEA_SWAP_NEAR_NETWORK_FEE: {
+    required: { quoteHandle: isRheaSwapQuoteHandle, sender: isNearRuntimeAccountId }
+  },
   CONFIRM_RHEA_SWAP_NEAR: {
     required: { quoteHandle: isRheaSwapQuoteHandle, payloadFingerprint: isEvmPayloadFingerprint }
   },
@@ -1243,6 +1246,7 @@ const TRUSTED_RUNTIME_CONTEXTS: Readonly<Record<string, readonly OwnExtensionSen
     CANCEL_RHEA_SWAP_SOLANA: ['extension-page'],
     PREPARE_RHEA_SWAP_NEAR: ['extension-page'],
     READ_RHEA_SWAP_NEAR_NATIVE_HOLD: ['extension-page'],
+    READ_RHEA_SWAP_NEAR_NETWORK_FEE: ['extension-page'],
     CONFIRM_RHEA_SWAP_NEAR: ['extension-page'],
     CANCEL_RHEA_SWAP_NEAR: ['extension-page'],
     RECORD_RHEA_SWAP_SUBMISSION: ['extension-page'],

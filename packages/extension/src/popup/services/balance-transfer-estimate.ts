@@ -189,16 +189,27 @@ export async function estimateDirectTransfer(input: {
       const fees: EvmFeeEstimate[] = []
       for (const call of calls) {
         input.signal.throwIfAborted()
+        // Native RHEA deposits are value transfers. Empty calldata is rejected by the contract estimator.
+        const nativeValueTransfer = input.asset.asset.kind === 'native' && call.data === '0x'
         fees.push(
-          await evmWalletClient.estimateContractCallFee(
-            {
-              chainId: input.chain.chain.id,
-              contractAddress: call.to,
-              valueRaw: call.value,
-              calldata: call.data
-            },
-            { executionMode: input.executionMode }
-          )
+          nativeValueTransfer
+            ? await evmWalletClient.estimateTransferFee(
+                {
+                  assetId: input.asset.asset.id,
+                  recipient: call.to,
+                  amountRaw: call.value
+                },
+                { executionMode: input.executionMode }
+              )
+            : await evmWalletClient.estimateContractCallFee(
+                {
+                  chainId: input.chain.chain.id,
+                  contractAddress: call.to,
+                  valueRaw: call.value,
+                  calldata: call.data
+                },
+                { executionMode: input.executionMode }
+              )
         )
       }
       input.signal.throwIfAborted()
@@ -261,17 +272,48 @@ async function estimateNearDirectTransfer(
   try {
     input.signal.throwIfAborted()
     let nativeHoldRaw: string | undefined
-    if (input.asset.asset.kind === 'native') {
+    let networkFeeRaw: string | undefined
+    // A route quote remains useful when the batch gas cannot be read.
+    try {
       await rheaSwapClient.prepare(quote.quoteHandle)
       input.signal.throwIfAborted()
-      nativeHoldRaw = await rheaSwapClient.readNearDirectNativeHold(quote.quoteHandle, input.sender)
+      if (input.asset.asset.kind === 'native') {
+        try {
+          nativeHoldRaw = await rheaSwapClient.readNearDirectNativeHold(
+            quote.quoteHandle,
+            input.sender
+          )
+        } catch {
+          input.signal.throwIfAborted()
+        }
+      }
+      try {
+        networkFeeRaw = await rheaSwapClient.readNearDirectNetworkFee(
+          quote.quoteHandle,
+          input.sender
+        )
+      } catch {
+        input.signal.throwIfAborted()
+      }
+    } catch {
+      input.signal.throwIfAborted()
     }
     input.signal.throwIfAborted()
+    const feeAsset = input.nativeFeeAsset?.metadata ?? { symbol: 'NEAR', decimals: 24 }
     return {
       expiresAt: Math.min(quote.expiresAt ?? Infinity, Date.now() + 30_000),
       routeFeeRaw: routeFee(input.amountRaw, quote.estimatedOut),
       time: formatTransferTime(undefined, DIRECT_MAXIMUM_MINUTES),
-      ...(nativeHoldRaw === undefined ? {} : { nativeHoldRaw })
+      ...(nativeHoldRaw === undefined ? {} : { nativeHoldRaw }),
+      ...(networkFeeRaw === undefined
+        ? {}
+        : {
+            sourceNetworkFee: {
+              raw: networkFeeRaw,
+              symbol: feeAsset.symbol,
+              decimals: feeAsset.decimals
+            }
+          })
     }
   } finally {
     await rheaSwapClient.discard(quote.quoteHandle).catch(() => {})

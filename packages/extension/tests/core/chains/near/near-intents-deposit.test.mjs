@@ -9,6 +9,7 @@ import {
 import {
   NEAR_FT_TRANSFER_DEPOSIT_YOCTO,
   NEAR_FT_TRANSFER_GAS,
+  NEAR_MAINNET_NATIVE_ASSET_ID,
   NEAR_STORAGE_DEPOSIT_GAS,
   NEAR_STORAGE_DEPOSIT_YOCTO,
   NEAR_WRAP_DEPOSIT_GAS,
@@ -30,6 +31,7 @@ import {
   ChromeSessionNearPendingTransferStore,
   NearTransferOrchestrator,
   computeNearTransactionFingerprint,
+  estimateNearConfidentialDepositNetworkFee,
   formatNearBalanceShortage,
   parsePreparedNearConfidentialFungibleDeposit,
   parsePreparedNearTransfer,
@@ -387,7 +389,8 @@ test('prepares an exact-max intents deposit from wNEAR and native shortfall', as
   ])
   expect(parsePreparedNearTransfer(prepared)).toEqual(prepared)
   const overAmount = amount + 1n
-  const overRequired = maximumFee + reserve + (overAmount - wrapped) + NEAR_FT_TRANSFER_DEPOSIT_YOCTO
+  const overRequired =
+    maximumFee + reserve + (overAmount - wrapped) + NEAR_FT_TRANSFER_DEPOSIT_YOCTO
   await expect(
     prepareNearIntentsDeposit({
       chainId,
@@ -820,4 +823,121 @@ test('prepares a USDT confidential deposit from the token balance', async () => 
       rpc: rpc({ ...state, calls: [] })
     })
   ).rejects.toMatchObject({ code: 'insufficient-funds' })
+})
+
+test('previews NEAR cluster gas from the same maximum fee without an access key', async () => {
+  const amountRaw = (3n * oneNear).toString()
+  const state = {
+    calls: [],
+    balance: (20n * oneNear).toString(),
+    wrapped: oneNear.toString(),
+    registered: new Map([
+      [signerId, true],
+      [depositAddress, true]
+    ])
+  }
+  const prepared = await prepareNearIntentsDeposit({
+    chainId,
+    accountIndex: 4,
+    signerId,
+    publicKey,
+    depositAddress,
+    amountRaw,
+    wrapShortfall: true,
+    rpc: rpc(state)
+  })
+  state.calls = []
+  const fee = await estimateNearConfidentialDepositNetworkFee({
+    chainId,
+    assetId: NEAR_MAINNET_NATIVE_ASSET_ID,
+    signerId,
+    depositAddress,
+    amountRaw,
+    rpc: rpc(state)
+  })
+  expect(fee).toBe(prepared.maximumFeeYocto)
+  expect(fee).toBe((NEAR_WRAP_DEPOSIT_GAS + NEAR_FT_TRANSFER_GAS) * minimumGasPrice + '')
+  expect(state.calls.some(call => call.startsWith('key:') || call.startsWith('account:'))).toBe(
+    false
+  )
+
+  const wrappedState = {
+    calls: [],
+    balance: (20n * oneNear).toString(),
+    wrapped: (3n * oneNear).toString(),
+    registered: new Map([
+      [signerId, true],
+      [depositAddress, true]
+    ])
+  }
+  const wrappedPrepared = await prepareNearIntentsDeposit({
+    chainId,
+    accountIndex: 4,
+    signerId,
+    publicKey,
+    depositAddress,
+    amountRaw,
+    wrapShortfall: false,
+    rpc: rpc(wrappedState)
+  })
+  wrappedState.calls = []
+  await expect(
+    estimateNearConfidentialDepositNetworkFee({
+      chainId,
+      assetId: `${chainId}/nep141:wrap.near`,
+      signerId,
+      depositAddress,
+      amountRaw,
+      rpc: rpc(wrappedState)
+    })
+  ).resolves.toBe(wrappedPrepared.maximumFeeYocto)
+  expect(wrappedPrepared.maximumFeeYocto).toBe((NEAR_FT_TRANSFER_GAS * minimumGasPrice).toString())
+
+  const unregistered = {
+    calls: [],
+    balance: (20n * oneNear).toString(),
+    wrapped: '100000',
+    registered: new Map()
+  }
+  const unregisteredPrepared = await prepareNearConfidentialFungibleDeposit({
+    chainId,
+    accountIndex: 4,
+    assetId: usdtAssetId,
+    signerId,
+    publicKey,
+    depositAddress,
+    amountRaw: '100000',
+    rpc: rpc(unregistered)
+  })
+  unregistered.calls = []
+  const unregisteredFee = await estimateNearConfidentialDepositNetworkFee({
+    chainId,
+    assetId: usdtAssetId,
+    signerId,
+    depositAddress,
+    amountRaw: '100000',
+    rpc: rpc(unregistered)
+  })
+  expect(unregisteredFee).toBe(unregisteredPrepared.maximumFeeYocto)
+  expect(unregisteredFee).toBe(
+    ((NEAR_STORAGE_DEPOSIT_GAS + NEAR_FT_TRANSFER_GAS) * minimumGasPrice).toString()
+  )
+  expect(unregistered.calls).not.toContain(`balance:${usdtContractId}:${signerId}`)
+  expect(unregistered.calls.some(call => call.startsWith('key:'))).toBe(false)
+
+  const registeredRecipient = {
+    calls: [],
+    balance: (20n * oneNear).toString(),
+    wrapped: '100000',
+    registered: new Map([[depositAddress, true]])
+  }
+  const registeredFee = await estimateNearConfidentialDepositNetworkFee({
+    chainId,
+    assetId: usdtAssetId,
+    signerId,
+    depositAddress,
+    amountRaw: '100000',
+    rpc: rpc(registeredRecipient)
+  })
+  expect(registeredFee).toBe((NEAR_FT_TRANSFER_GAS * minimumGasPrice).toString())
 })

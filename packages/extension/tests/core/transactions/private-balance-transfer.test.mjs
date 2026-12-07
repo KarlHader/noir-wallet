@@ -646,6 +646,328 @@ test('quotes both cross-chain transfer directions and rejects a same-chain build
   }
 })
 
+test('estimates a same-chain native value transfer and keeps token calldata on the contract estimator', async () => {
+  const ethereum = nativeDepositAsset('eip155:1')
+  const sender = `0x${'1'.repeat(40)}`
+  const recipient = `0x${'2'.repeat(40)}`
+  const amountIn = '10000000000000000'
+  const quoteHandle = 'same-chain-deposit-quote'
+  const token = {
+    asset: {
+      asset: {
+        id: `eip155:1/erc20:0x${'a'.repeat(40)}`,
+        chainId: 'eip155:1',
+        namespace: 'erc20',
+        reference: `0x${'a'.repeat(40)}`,
+        kind: 'token'
+      },
+      metadata: { symbol: 'USDC', decimals: 6 },
+      balance: { totalRaw: '0', mainRaw: '0', privateRaw: '0' }
+    }
+  }
+  const fee = {
+    chainId: 'eip155:1',
+    maximumFeeWei: '21000',
+    maxFeePerGasWei: '1',
+    maxPriorityFeePerGasWei: '0',
+    gasLimit: '21000'
+  }
+  let calldata = '0x'
+  let executionKind = 'evm-transaction'
+  let failEstimate = false
+  const feeTypes = []
+  const originalChrome = globalThis.chrome
+  globalThis.chrome = {
+    runtime: {
+      sendMessage: async message => {
+        if (message.type === 'GET_RHEA_SWAP_TOKENS') {
+          return { result: { tokens: [], failedChainIds: [] } }
+        }
+        if (message.type === 'QUOTE_RHEA_SWAP') {
+          return {
+            result: {
+              quoteHandle,
+              recipient,
+              estimatedOut: '9900000000000000',
+              minAmountOut: '9800000000000000',
+              router: 'nearintents',
+              receivedAt: 1,
+              expiresAt: null
+            }
+          }
+        }
+        if (message.type === 'PREPARE_RHEA_SWAP') {
+          return {
+            result: {
+              quoteHandle,
+              recipient,
+              estimatedOut: '9900000000000000',
+              minAmountOut: '9800000000000000',
+              router: 'nearintents',
+              receivedAt: 1,
+              expiresAt: null,
+              executionId: 'same-chain-deposit-execution',
+              isCrossChain: false,
+              fromChain: '1',
+              toChain: '1',
+              tokenIn: message.request?.tokenIn ?? {
+                chain: '1',
+                address: '0x0000000000000000000000000000000000000000'
+              },
+              tokenOut: message.request?.tokenOut ?? {
+                chain: '1',
+                address: '0x0000000000000000000000000000000000000000'
+              },
+              amountIn,
+              execution: {
+                kind: executionKind,
+                chain: '1',
+                approvalRequired: false,
+                target: null,
+                amountRaw: amountIn
+              }
+            }
+          }
+        }
+        if (message.type === 'GET_RHEA_SWAP_EVM_PLAN') {
+          return {
+            result: {
+              quoteHandle,
+              executionId: 'same-chain-deposit-execution',
+              transaction: {
+                chainId: 1,
+                from: sender,
+                to: recipient,
+                value: amountIn,
+                data: calldata
+              },
+              approval: null
+            }
+          }
+        }
+        if (
+          message.type === 'ESTIMATE_EVM_TRANSFER_FEE' ||
+          message.type === 'ESTIMATE_EVM_CONTRACT_CALL_FEE'
+        ) {
+          feeTypes.push(message.type)
+          if (failEstimate) return { error: 'fee unavailable' }
+          return { result: fee }
+        }
+        if (message.type === 'DISCARD_RHEA_SWAP') return { success: true }
+        throw new Error(`Unexpected runtime message ${message.type}`)
+      }
+    }
+  }
+  const input = {
+    ...ethereum,
+    nativeFeeAsset: ethereum.asset,
+    amountRaw: amountIn,
+    sender,
+    recipient,
+    executionMode: 'main',
+    slippageBps: 100,
+    quoteMode: 'fast',
+    signal: new AbortController().signal
+  }
+  try {
+    await expect(estimateDirectTransfer(input)).resolves.toMatchObject({
+      routeFeeRaw: '100000000000000',
+      sourceNetworkFee: { raw: '21000', symbol: 'ETH', decimals: 18 }
+    })
+    expect(feeTypes).toEqual(['ESTIMATE_EVM_TRANSFER_FEE'])
+
+    calldata = '0x1234'
+    feeTypes.length = 0
+    await expect(estimateDirectTransfer({ ...input, asset: token.asset })).resolves.toMatchObject({
+      sourceNetworkFee: { raw: '21000', symbol: 'ETH', decimals: 18 }
+    })
+    expect(feeTypes).toEqual(['ESTIMATE_EVM_CONTRACT_CALL_FEE'])
+
+    executionKind = 'evm-signature'
+    calldata = '0x'
+    feeTypes.length = 0
+    const signed = await estimateDirectTransfer(input)
+    expect(signed.routeFeeRaw).toBe('100000000000000')
+    expect(signed.sourceNetworkFee).toBeUndefined()
+    expect(feeTypes).toEqual([])
+
+    executionKind = 'evm-transaction'
+    failEstimate = true
+    const quoted = await estimateDirectTransfer(input)
+    expect(quoted.routeFeeRaw).toBe('100000000000000')
+    expect(quoted.sourceNetworkFee).toBeUndefined()
+  } finally {
+    globalThis.chrome = originalChrome
+  }
+})
+
+test('shows NEAR prepaid gas on direct transfers without using the native hold as the fee', async () => {
+  const sender = 'alice.near'
+  const recipient = 'bob.near'
+  const amountIn = '1000'
+  const quoteHandle = 'near-direct-quote'
+  const chain = {
+    chain: {
+      id: 'near:mainnet',
+      family: 'near',
+      capabilities: { transaction: { status: 'available' } }
+    }
+  }
+  const near = {
+    chain,
+    asset: {
+      asset: {
+        id: 'near:mainnet/slip44:397',
+        chainId: 'near:mainnet',
+        namespace: 'slip44',
+        reference: '397',
+        kind: 'native'
+      },
+      metadata: { symbol: 'NEAR', decimals: 24 },
+      balance: { totalRaw: '0', mainRaw: '0', privateRaw: '0' }
+    }
+  }
+  const usdt = {
+    chain,
+    asset: {
+      asset: {
+        id: 'near:mainnet/nep141:usdt.tether-token.near',
+        chainId: 'near:mainnet',
+        namespace: 'nep141',
+        reference: 'usdt.tether-token.near',
+        kind: 'token'
+      },
+      metadata: { symbol: 'USDT', decimals: 6 },
+      balance: { totalRaw: '0', mainRaw: '0', privateRaw: '0' }
+    }
+  }
+  const catalogToken = (assetId, address, symbol, decimals) => ({
+    assetId,
+    blockchain: 'near',
+    contractAddress: address,
+    decimals,
+    icon: null,
+    price: 1,
+    priceUpdatedAt: '2026-09-02T00:00:00.000Z',
+    symbol,
+    rheaChainId: 'near',
+    tokenListChainId: 900001,
+    rheaAddress: address,
+    isNative: false,
+    sources: ['nearintents']
+  })
+  const messages = []
+  let quoted = null
+  const originalChrome = globalThis.chrome
+  globalThis.chrome = {
+    runtime: {
+      sendMessage: async message => {
+        messages.push(message.type)
+        if (message.type === 'GET_RHEA_SWAP_TOKENS') {
+          return {
+            result: {
+              tokens: [
+                catalogToken('nep141:wrap.near', 'wrap.near', 'wNEAR', 24),
+                catalogToken('nep141:usdt.tether-token.near', 'usdt.tether-token.near', 'USDT', 6)
+              ],
+              failedChainIds: []
+            }
+          }
+        }
+        if (message.type === 'QUOTE_RHEA_SWAP') {
+          quoted = message.request
+          return {
+            result: {
+              quoteHandle,
+              recipient,
+              estimatedOut: '900',
+              minAmountOut: '850',
+              router: 'nearintents',
+              receivedAt: 1,
+              expiresAt: null
+            }
+          }
+        }
+        if (message.type === 'PREPARE_RHEA_SWAP') {
+          return {
+            result: {
+              quoteHandle,
+              recipient,
+              estimatedOut: '900',
+              minAmountOut: '850',
+              router: 'nearintents',
+              receivedAt: 1,
+              expiresAt: null,
+              executionId: 'near-direct-execution',
+              isCrossChain: false,
+              fromChain: 'near',
+              toChain: 'near',
+              tokenIn: quoted.tokenIn,
+              tokenOut: quoted.tokenOut,
+              amountIn,
+              execution: {
+                kind: 'near-transaction-batch',
+                chain: 'near',
+                approvalRequired: false,
+                target: null,
+                amountRaw: amountIn
+              }
+            }
+          }
+        }
+        if (message.type === 'READ_RHEA_SWAP_NEAR_NATIVE_HOLD') {
+          return { result: { holdRaw: '2500' } }
+        }
+        if (message.type === 'READ_RHEA_SWAP_NEAR_NETWORK_FEE') {
+          return { result: { networkFeeRaw: '3100' } }
+        }
+        if (message.type === 'DISCARD_RHEA_SWAP') return { success: true }
+        throw new Error(`Unexpected runtime message ${message.type}`)
+      }
+    }
+  }
+  const input = {
+    nativeFeeAsset: null,
+    amountRaw: amountIn,
+    sender,
+    recipient,
+    executionMode: 'main',
+    slippageBps: 100,
+    quoteMode: 'fast',
+    signal: new AbortController().signal
+  }
+  try {
+    const native = await estimateDirectTransfer({ ...input, ...near })
+    expect(native).toMatchObject({
+      routeFeeRaw: '100',
+      nativeHoldRaw: '2500',
+      sourceNetworkFee: { raw: '3100', symbol: 'NEAR', decimals: 24 }
+    })
+    expect(native.nativeHoldRaw).not.toBe(native.sourceNetworkFee.raw)
+    expect(messages).toEqual([
+      'GET_RHEA_SWAP_TOKENS',
+      'QUOTE_RHEA_SWAP',
+      'PREPARE_RHEA_SWAP',
+      'READ_RHEA_SWAP_NEAR_NATIVE_HOLD',
+      'READ_RHEA_SWAP_NEAR_NETWORK_FEE',
+      'DISCARD_RHEA_SWAP'
+    ])
+
+    messages.length = 0
+    const token = await estimateDirectTransfer({ ...input, ...usdt })
+    expect(token.nativeHoldRaw).toBeUndefined()
+    expect(token.sourceNetworkFee).toEqual({ raw: '3100', symbol: 'NEAR', decimals: 24 })
+    expect(messages).toEqual([
+      'QUOTE_RHEA_SWAP',
+      'PREPARE_RHEA_SWAP',
+      'READ_RHEA_SWAP_NEAR_NETWORK_FEE',
+      'DISCARD_RHEA_SWAP'
+    ])
+  } finally {
+    globalThis.chrome = originalChrome
+  }
+})
+
 test('keeps the selected Shield withdrawal token when choosing its network', () => {
   const option = (chainId, symbol) => ({
     chain: { chain: { id: chainId } },
@@ -1402,7 +1724,21 @@ test('includes funded public NEAR in the Shield picker without changing EVM sele
         item => item.asset.asset.id
       )
     ).toEqual([nearAssetId])
-    expect(listNearShieldPickerAssets({ ...pickerInput, assets: [nearAsset('0')] })).toEqual([])
+    expect(
+      listNearShieldPickerAssets({ ...pickerInput, assets: [nearAsset('0')] }).map(
+        item => item.asset.asset.id
+      )
+    ).toEqual([nearAssetId])
+    expect(
+      listNearShieldPickerAssets({
+        assets: [nearAsset('0')],
+        managedAssets: [],
+        catalogTokens: tokens,
+        network: 'mainnet',
+        from: 'shield',
+        shieldBalances: [{ tokenId: 'nep141:wrap.near', available: '0' }]
+      })
+    ).toEqual([])
     expect(
       listNearShieldPickerAssets({
         ...pickerInput,

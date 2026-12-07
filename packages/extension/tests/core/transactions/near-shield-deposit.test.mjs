@@ -480,7 +480,9 @@ test('NEAR Incognito cluster preview uses the Shield confidential principal', as
     quotes: [],
     plans: 0,
     identityChains: [],
-    walletSource: { kind: 'software' }
+    walletSource: { kind: 'software' },
+    prepared: 0,
+    feeCalls: []
   }
   const coordinator = new ConfidentialFundingCoordinator({
     network: 'mainnet',
@@ -559,7 +561,12 @@ test('NEAR Incognito cluster preview uses the Shield confidential principal', as
       adapter: {
         kind: 'near',
         async prepareDeposit() {
+          state.prepared += 1
           throw new Error('cluster preview must not prepare a deposit')
+        },
+        async estimateNetworkFee(input) {
+          state.feeCalls.push(input)
+          return '2100000000000000000000'
         },
         async confirmDeposit() {
           throw new Error('cluster preview must not confirm a deposit')
@@ -657,6 +664,25 @@ test('NEAR Incognito cluster preview uses the Shield confidential principal', as
     })
     expect(state.quotes.slice(1).every(quote => quote.signerId === nearAccount)).toBe(true)
     expect(state.quotes.slice(1).every(quote => quote.recipient === peaAccount)).toBe(true)
+
+    state.quotes.length = 0
+    await expect(coordinator.preview(route, true)).resolves.toEqual({
+      raw: '2100000000000000000000',
+      symbol: 'NEAR',
+      decimals: 24
+    })
+    expect(state.prepared).toBe(0)
+    expect(state.plans).toBe(0)
+    expect(state.feeCalls).toEqual([
+      expect.objectContaining({
+        chainId: 'near:mainnet',
+        assetId: 'near:mainnet/slip44:397',
+        recipient: nearAccount,
+        amountRaw: '1000',
+        sourceDomain: 'public'
+      })
+    ])
+    expect(state.quotes.some(quote => quote.dry === false)).toBe(true)
   } finally {
     globalThis.__ENABLED_CHAIN_FEATURE_FLAGS__ = previousFlags
   }
@@ -1238,15 +1264,15 @@ test('a direct NEAR Unshield spends the EVM confidential principal', async () =>
     expect(plan.source.address).toBe(nearAccount)
     expect(evm.state.quotes.every(quote => quote.signerId === lowercaseRecipient)).toBe(true)
     expect(evm.state.quotes.every(quote => quote.recipient === nearAccount)).toBe(true)
-    expect(evm.state.quotes.filter(quote => quote.dry === false).map(quote => quote.viewer)).toEqual(
-      [
-        {
-          chainFamily: 'evm',
-          walletAddress: lowercaseRecipient,
-          signingMode: 'public'
-        }
-      ]
-    )
+    expect(
+      evm.state.quotes.filter(quote => quote.dry === false).map(quote => quote.viewer)
+    ).toEqual([
+      {
+        chainFamily: 'evm',
+        walletAddress: lowercaseRecipient,
+        signingMode: 'public'
+      }
+    ])
     expect(evm.state.sessionSigners.every(signer => signer === lowercaseRecipient)).toBe(true)
     await expect(evm.coordinator.confirm(review.planId, review.payloadFingerprint)).rejects.toThrow(
       'sign-reached'
@@ -1272,9 +1298,9 @@ test('a direct NEAR Unshield spends the EVM confidential principal', async () =>
     expect(nearPlan.signerId).toBe(nearAccount)
     expect(nearOnly.state.quotes.every(quote => quote.signerId === nearAccount)).toBe(true)
     expect(nearOnly.state.quotes.every(quote => quote.recipient === nearAccount)).toBe(true)
-    expect(nearOnly.state.quotes.filter(quote => quote.dry === false).map(quote => quote.viewer)).toEqual(
-      [{ chainFamily: 'near', walletAddress: nearAccount }]
-    )
+    expect(
+      nearOnly.state.quotes.filter(quote => quote.dry === false).map(quote => quote.viewer)
+    ).toEqual([{ chainFamily: 'near', walletAddress: nearAccount }])
     expect(nearOnly.state.sessionSigners.every(signer => signer === nearAccount)).toBe(true)
   } finally {
     globalThis.__ENABLED_CHAIN_FEATURE_FLAGS__ = previousFlags
@@ -1462,7 +1488,11 @@ test('Ledger NEAR deposits use the public account and reject private execution',
       calls.cancel += 1
     }
   }
-  const deposit = createNearShieldDeposit(activeNearStorage(importedSource), 'https://near.example', signer)
+  const deposit = createNearShieldDeposit(
+    activeNearStorage(importedSource),
+    'https://near.example',
+    signer
+  )
   const imported = await deposit.resolveAccount(nearDepositIdentity(importedSource))
   expect(imported.mainAccountId).toBe(nearAccount)
   expect(imported.peaAccountId).toBe('b'.repeat(64))

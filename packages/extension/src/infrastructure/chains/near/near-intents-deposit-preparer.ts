@@ -5,7 +5,9 @@ import {
   parseNearPublicKey
 } from '@/core/chains/near'
 import {
+  decodeNearContractId,
   isNearFungibleContractId,
+  NEAR_MAINNET_NATIVE_ASSET_ID,
   nearFungibleAssetId
 } from '@/core/chains/near/near-portfolio-assets'
 import { parseAssetId, parseChainId } from '@/core/chains/registry'
@@ -23,6 +25,7 @@ import {
 } from '@/core/chains/near/near-intents-deposit-actions'
 import {
   nearAccountStorageReserveYocto,
+  nearPrepaidMaximumFeeYocto,
   nearSpendableNativeYocto
 } from '@/core/chains/near/near-native-reserve'
 
@@ -252,10 +255,11 @@ export async function prepareNearIntentsDeposit(
     'NEAR minimum gas purchase price'
   )
   const estimatedFee = checkedU128(gasUnits * gasPrice, 'NEAR estimated fee')
-  const maximumFee = checkedU128(
-    gasUnits * (gasPrice > minimumPurchasePrice ? gasPrice : minimumPurchasePrice),
-    'NEAR maximum fee'
-  )
+  const maximumFee = nearPrepaidMaximumFeeYocto({
+    gasUnits,
+    gasPriceYocto: gasPrice,
+    minimumGasPurchasePriceYocto: minimumPurchasePrice
+  })
   const storageAmountPerByte = parseUnsigned(
     costs.storageAmountPerByteRaw,
     MAXIMUM_U128,
@@ -536,6 +540,128 @@ function fungibleContractId(assetId: string, chainId: string): string {
   return contractId
 }
 
+function classifyConfidentialDepositAsset(
+  assetId: string
+):
+  | Readonly<{ kind: 'wrap'; wrapShortfall: boolean }>
+  | Readonly<{ kind: 'fungible'; contractId: string }> {
+  const asset = parseAssetId(assetId)
+  if (asset.chainId !== MAINNET_CHAIN_ID) {
+    throw new Error('NEAR Shield deposit asset is not supported')
+  }
+  if (
+    asset.id === NEAR_MAINNET_NATIVE_ASSET_ID ||
+    (asset.namespace === 'nep141' &&
+      decodeNearContractId(asset.reference) === WRAP_NEAR_CONTRACT_ID)
+  ) {
+    return Object.freeze({
+      kind: 'wrap' as const,
+      wrapShortfall: asset.id === NEAR_MAINNET_NATIVE_ASSET_ID
+    })
+  }
+  return Object.freeze({
+    kind: 'fungible' as const,
+    contractId: fungibleContractId(assetId, MAINNET_CHAIN_ID)
+  })
+}
+
+function prepaidActionFeeYocto(
+  actions: readonly { readonly gas: string }[],
+  gasPriceRaw: string,
+  minimumGasPurchasePriceRaw: string
+): string {
+  const gasUnits = actions.reduce(
+    (total, action) =>
+      checkedU128(
+        total + parseUnsigned(action.gas, MAXIMUM_U128, 'NEAR action gas'),
+        'NEAR action gas'
+      ),
+    0n
+  )
+  return nearPrepaidMaximumFeeYocto({
+    gasUnits,
+    gasPriceYocto: parseUnsigned(gasPriceRaw, MAXIMUM_U128, 'NEAR gas price'),
+    minimumGasPurchasePriceYocto: parseUnsigned(
+      minimumGasPurchasePriceRaw,
+      MAXIMUM_U128,
+      'NEAR minimum gas purchase price'
+    )
+  }).toString()
+}
+
+/**
+ * Prepaid gas for a NEAR cluster deposit card.
+ * Matches the prepared maximum fee without reading an access key or rejecting a low balance.
+ */
+export async function estimateNearConfidentialDepositNetworkFee(input: {
+  readonly chainId: string
+  readonly assetId: string
+  readonly signerId: string
+  readonly depositAddress: string
+  readonly amountRaw: string
+  readonly rpc: Pick<
+    NearReadRpc,
+    | 'assertExpectedChain'
+    | 'getGasPrice'
+    | 'getNativeTransferCostConfig'
+    | 'getFungibleTokenBalance'
+    | 'isFungibleTokenAccountRegistered'
+    | 'isTransferRecipientRegistered'
+  >
+  readonly signal?: AbortSignal
+}): Promise<string> {
+  const chainId = parseChainId(input.chainId)
+  if (chainId.id !== MAINNET_CHAIN_ID) {
+    throw new Error('NEAR confidential deposit network fee requires NEAR mainnet')
+  }
+  const asset = classifyConfidentialDepositAsset(input.assetId)
+  const signerId = parseNearAccountId(input.signerId, 'NEAR signer account ID')
+  const depositAddress = parseNearAccountId(input.depositAddress, 'NEAR deposit address')
+  const amount = parseUnsigned(input.amountRaw, MAXIMUM_U128, 'NEAR deposit amount')
+  if (amount === 0n) throw new Error('NEAR deposit amount must be greater than zero')
+
+  await input.rpc.assertExpectedChain(input.signal)
+  if (asset.kind === 'wrap') {
+    const [gasPriceRaw, costs, wrappedBalance, signerRegistered, recipientRegistered] =
+      await Promise.all([
+        input.rpc.getGasPrice(input.signal),
+        input.rpc.getNativeTransferCostConfig(input.signal),
+        input.rpc.getFungibleTokenBalance(WRAP_NEAR_CONTRACT_ID, signerId, input.signal),
+        input.rpc.isFungibleTokenAccountRegistered(WRAP_NEAR_CONTRACT_ID, signerId, input.signal),
+        input.rpc.isTransferRecipientRegistered(WRAP_NEAR_CONTRACT_ID, depositAddress, input.signal)
+      ])
+    if (
+      wrappedBalance.contractId !== WRAP_NEAR_CONTRACT_ID ||
+      wrappedBalance.accountId !== signerId
+    ) {
+      throw new Error('wNEAR balance does not match the signer')
+    }
+    const plan = buildNearIntentsDepositActions({
+      signerId,
+      depositAddress,
+      amountYocto: amount,
+      wrappedBalanceYocto: parseUnsigned(wrappedBalance.amountRaw, MAXIMUM_U128, 'wNEAR balance'),
+      signerRegistered,
+      recipientRegistered,
+      wrapShortfall: asset.wrapShortfall
+    })
+    return prepaidActionFeeYocto(plan.actions, gasPriceRaw, costs.minGasPurchasePriceRaw)
+  }
+
+  const [gasPriceRaw, costs, recipientRegistered] = await Promise.all([
+    input.rpc.getGasPrice(input.signal),
+    input.rpc.getNativeTransferCostConfig(input.signal),
+    input.rpc.isTransferRecipientRegistered(asset.contractId, depositAddress, input.signal)
+  ])
+  const plan = buildNearConfidentialFungibleDepositActions({
+    contractId: asset.contractId,
+    depositAddress,
+    amountRaw: amount,
+    recipientRegistered
+  })
+  return prepaidActionFeeYocto(plan.actions, gasPriceRaw, costs.minGasPurchasePriceRaw)
+}
+
 export async function prepareNearConfidentialFungibleDeposit(
   input: PrepareNearConfidentialFungibleDepositInput
 ): Promise<PreparedNearConfidentialFungibleDeposit> {
@@ -609,10 +735,11 @@ export async function prepareNearConfidentialFungibleDeposit(
     'NEAR minimum gas purchase price'
   )
   const estimatedFee = checkedU128(gasUnits * gasPrice, 'NEAR estimated fee')
-  const maximumFee = checkedU128(
-    gasUnits * (gasPrice > minimumPurchasePrice ? gasPrice : minimumPurchasePrice),
-    'NEAR maximum fee'
-  )
+  const maximumFee = nearPrepaidMaximumFeeYocto({
+    gasUnits,
+    gasPriceYocto: gasPrice,
+    minimumGasPurchasePriceYocto: minimumPurchasePrice
+  })
   const storageAmountPerByte = parseUnsigned(
     costs.storageAmountPerByteRaw,
     MAXIMUM_U128,

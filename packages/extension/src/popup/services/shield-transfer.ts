@@ -41,7 +41,7 @@ import {
   isNearWrappedProtocolAsset,
   nearConfidentialPortfolioAssetId
 } from '@/core/chains/near/near-portfolio-assets'
-import { getTransferDomainBalanceRaw, type TransferDomain } from './private-balance-transfer'
+import type { TransferDomain } from './private-balance-transfer'
 import type { TokenPickerBalance } from './token-selector-visibility'
 import { getCrossChainSendAssetGroup } from './cross-chain-send-assets'
 import { formatIntentsConfirmationTime } from './confirmation-time-format'
@@ -609,8 +609,8 @@ export function listNearShieldPickerAssets(input: {
         ) > 0n
       )
     }
-    const publicRaw = getTransferDomainBalanceRaw(item.asset, 'public')
-    return publicRaw !== null && BigInt(publicRaw) > 0n
+    // Deposit keeps zero public balances so the grouped picker can fold them.
+    return true
   })
 }
 

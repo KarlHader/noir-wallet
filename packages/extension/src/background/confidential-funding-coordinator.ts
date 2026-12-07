@@ -434,7 +434,16 @@ export interface ConfidentialFundingCoordinatorOptions {
   readonly createId?: () => string
   readonly nearDeposit?: Readonly<{
     resolveAccount(identity: ConfidentialSigningIdentity): Promise<NearConfidentialAccount>
-    adapter: ConfidentialDepositAdapter
+    adapter: ConfidentialDepositAdapter & {
+      estimateNetworkFee?(input: {
+        readonly identity: ConfidentialSigningIdentity
+        readonly chainId: string
+        readonly assetId: string
+        readonly recipient: string
+        readonly amountRaw: string
+        readonly sourceDomain: 'public' | 'private'
+      }): Promise<string>
+    }
     broadcastSignedTransaction(rawTransaction: string): Promise<string>
     getTransactionStatus(transactionHash: string, signerId: string): Promise<NearTransactionStatus>
   }>
@@ -2228,7 +2237,9 @@ export class ConfidentialFundingCoordinator {
     chainId: ChainId
   ): Promise<NonNullable<ConfidentialFundingReview['sourceNetworkFee']> | null> {
     if (input.sourceDomain === 'shield') return null
-    if (parseChainId(input.source.chainId).namespace === 'near') return null
+    if (parseChainId(input.source.chainId).namespace === 'near') {
+      return this.previewNearClusterNetworkFee(input, identity, chainId)
+    }
     const feeAsset = this.options.assets.list(chainId).find(entry => entry.asset.kind === 'native')
     if (!feeAsset) return null
     try {
@@ -2259,6 +2270,40 @@ export class ConfidentialFundingCoordinator {
       if (quoteDeadline(quote) <= this.now()) return null
       return Object.freeze({
         raw: fee.maximumFeeWei,
+        symbol: feeAsset.metadata.symbol,
+        decimals: feeAsset.metadata.decimals
+      })
+    } catch {
+      return null
+    }
+  }
+
+  private async previewNearClusterNetworkFee(
+    input: ClusterFundingInput,
+    identity: ConfidentialSigningIdentity,
+    chainId: ChainId
+  ): Promise<NonNullable<ConfidentialFundingReview['sourceNetworkFee']> | null> {
+    const adapter = this.options.nearDeposit?.adapter
+    if (!adapter || typeof adapter.estimateNetworkFee !== 'function') return null
+    if (input.sourceDomain !== 'public' && input.sourceDomain !== 'private') return null
+    const feeAsset = this.options.assets
+      .list(parseChainId(input.source.chainId).id)
+      .find(entry => entry.asset.kind === 'native')
+    if (!feeAsset) return null
+    try {
+      const quote = await this.clusterDepositQuote(input, identity, 'prefetch')
+      const raw = await adapter.estimateNetworkFee({
+        identity,
+        chainId: input.source.chainId,
+        assetId: input.source.assetId,
+        recipient: quote.quote.depositAddress,
+        amountRaw: input.source.amountRaw,
+        sourceDomain: input.sourceDomain
+      })
+      this.assertSameAccount(identity, await this.options.signer.resolveIdentity(chainId))
+      if (!/^(?:0|[1-9][0-9]*)$/.test(raw) || quoteDeadline(quote) <= this.now()) return null
+      return Object.freeze({
+        raw,
         symbol: feeAsset.metadata.symbol,
         decimals: feeAsset.metadata.decimals
       })
