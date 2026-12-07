@@ -22,7 +22,13 @@ import {
   selectNearQuoteAssetExecution
 } from '../../../src/popup/services/near-quote-asset-execution.ts'
 import { selectWalletOwnedQuoteAssetExecution } from '../../../src/popup/services/quote-deposit-transfer-client.ts'
-import { isPrivateSwapDestinationSupported } from '../../../src/popup/services/swap-page-model.ts'
+import {
+  isConfidentialSwapDestinationSupported,
+  isIncognitoSwapDestinationChain,
+  isIncognitoSwapDestinationToken,
+  isPrivateSwapDestinationSupported,
+  isSelectableNearIncognitoSource
+} from '../../../src/popup/services/swap-page-model.ts'
 import { listShieldFundingAssets } from '../../../src/popup/services/shield-transfer.ts'
 
 const MAIN = 'alice.near'
@@ -285,6 +291,52 @@ test('accepts an Incognito NEAR destination at the persisted PEA', () => {
   expect(isPrivateSwapDestinationSupported(token, portfolio, targets, addresses, 'private')).toBe(
     true
   )
+  expect(isConfidentialSwapDestinationSupported(token)).toBe(false)
+  expect(isIncognitoSwapDestinationToken(token)).toBe(true)
+  expect(isIncognitoSwapDestinationToken({ rheaChainId: '8453' })).toBe(true)
+  expect(isIncognitoSwapDestinationToken({ rheaChainId: 'btc' })).toBe(false)
+  expect(isIncognitoSwapDestinationChain(token, null)).toBe(true)
+  expect(
+    isIncognitoSwapDestinationChain(
+      { ...token, blockchain: 'zec', rheaChainId: 'zcash' },
+      { ...token, blockchain: 'zec', rheaChainId: 'zcash' }
+    )
+  ).toBe(false)
+  expect(
+    isSelectableNearIncognitoSource({
+      blockchain: 'near',
+      privateExecutionAddress: PEA,
+      mainAddress: MAIN
+    })
+  ).toBe(true)
+  expect(
+    isSelectableNearIncognitoSource({
+      blockchain: 'near',
+      privateExecutionAddress: undefined,
+      mainAddress: MAIN
+    })
+  ).toBe(false)
+  expect(
+    isSelectableNearIncognitoSource({
+      blockchain: 'near',
+      privateExecutionAddress: MAIN,
+      mainAddress: MAIN
+    })
+  ).toBe(false)
+  expect(
+    isSelectableNearIncognitoSource({
+      blockchain: 'near',
+      privateExecutionAddress: PEA.toUpperCase(),
+      mainAddress: MAIN
+    })
+  ).toBe(false)
+  expect(
+    isSelectableNearIncognitoSource({
+      blockchain: 'eth',
+      privateExecutionAddress: PEA,
+      mainAddress: MAIN
+    })
+  ).toBe(false)
   expect(
     isPrivateSwapDestinationSupported(
       token,

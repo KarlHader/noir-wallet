@@ -1724,7 +1724,21 @@ test('includes funded public NEAR in the Shield picker without changing EVM sele
         item => item.asset.asset.id
       )
     ).toEqual([nearAssetId])
-    expect(listNearShieldPickerAssets({ ...pickerInput, assets: [nearAsset('0')] })).toEqual([])
+    expect(
+      listNearShieldPickerAssets({ ...pickerInput, assets: [nearAsset('0')] }).map(
+        item => item.asset.asset.id
+      )
+    ).toEqual([nearAssetId])
+    expect(
+      listNearShieldPickerAssets({
+        assets: [nearAsset('0')],
+        managedAssets: [],
+        catalogTokens: tokens,
+        network: 'mainnet',
+        from: 'shield',
+        shieldBalances: [{ tokenId: 'nep141:wrap.near', available: '0' }]
+      })
+    ).toEqual([])
     expect(
       listNearShieldPickerAssets({
         ...pickerInput,

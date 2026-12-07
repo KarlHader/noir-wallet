@@ -295,7 +295,10 @@ import {
   filterSwapDestinationTokens,
   filterSelectableSwapDestinationTokens,
   isConfidentialSwapDestinationSupported,
+  isIncognitoSwapDestinationChain,
+  isIncognitoSwapDestinationToken,
   isPrivateSwapDestinationSupported,
+  isSelectableNearIncognitoSource,
   getPreparedSwapNetworkFee,
   isPreparedSwapFeeUnaffordable,
   isRheaSwapQuoteFresh,
@@ -1880,17 +1883,23 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       if (!portfolio) return false
       const source = resolveWalletOwnedQuoteAsset(token, portfolio, receiveTargets)
       const target = resolveWalletQuoteReceiveTarget(token, portfolio, receiveTargets)
-      if (target?.kind === 'near') {
-        const privateAddress = privateExecutionAddresses.get(target.chain.id)
-        if (
-          !privateAddress ||
-          !/^[0-9a-f]{64}$/.test(privateAddress) ||
-          privateAddress === target.address ||
-          !source
-        ) {
-          return false
-        }
-        return Boolean(selectWalletOwnedQuoteAssetExecution(source, 'private', privateAddress))
+      if (token.blockchain === 'near') {
+        const nearTarget =
+          target?.kind === 'near'
+            ? target
+            : receiveTargets?.targets.find(
+                item => item.kind === 'near' && item.chain.id === NEAR_MAINNET_CHAIN_ID
+              )
+        const privateExecutionAddress = nearTarget
+          ? privateExecutionAddresses.get(nearTarget.chain.id)
+          : [...privateExecutionAddresses].find(
+              ([chainId]) => chainId === NEAR_MAINNET_CHAIN_ID
+            )?.[1]
+        return isSelectableNearIncognitoSource({
+          blockchain: token.blockchain,
+          privateExecutionAddress,
+          mainAddress: nearTarget?.address
+        })
       }
       const privateAddress =
         target?.kind === 'evm' ? privateExecutionAddresses.get(target.chain.id) : undefined
@@ -2631,9 +2640,12 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         shieldNativeZecSwap ||
         !isZecToken(token) ||
         (hasManagedZcashDestination && !isZecToken(source))) &&
-      (!privateDestinationSelectionRequested || isConfidentialSwapDestinationSupported(token)) &&
+      (!privateDestinationSelectionRequested ||
+        (privateSwapRequested
+          ? isIncognitoSwapDestinationToken(token)
+          : isConfidentialSwapDestinationSupported(token))) &&
       (!privateSwapRequested ||
-        ((isZecToken(token) ? !isZecToken(source) : /^[1-9]\d*$/.test(token.rheaChainId)) &&
+        (isIncognitoSwapDestinationChain(token, source) &&
           (supportsPrivateDestination(token, 'main') ||
             supportsPrivateDestination(token, 'private')))),
     [
@@ -5845,7 +5857,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       const filterDestinations = (tokens: readonly RheaSwapToken[]) =>
         filterSelectableSwapDestinationTokens({
           tokens,
-          confidentiality: selectorConfidentiality,
+          confidentiality: privateSwapRequested ? undefined : selectorConfidentiality,
           crossChainSendRequested,
           sourceToken: swap.tokenIn,
           capabilities: CROSS_CHAIN_SEND_CAPABILITIES
@@ -5865,8 +5877,12 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                 nativeIntentsCatalog,
                 nativeConfidentialDestinations
               ) !== null) &&
+            (!privateDestinationSelectionRequested ||
+              privateSwapRequested ||
+              isConfidentialSwapDestinationSupported(token)) &&
             (!privateSwapRequested ||
-              ((isZecToken(token) ? !swap.isZecSource : /^[1-9]\d*$/.test(token.rheaChainId)) &&
+              (isIncognitoSwapDestinationChain(token, swap.tokenIn) &&
+                isIncognitoSwapDestinationToken(token) &&
                 supportsPrivateDestination(token, 'private')))
         )
       const filterSources = (tokens: readonly RheaSwapToken[]) =>
@@ -5879,7 +5895,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       await openModal({
         showCloseButton: false,
         scroll: 'body',
-        fixedHeight: crossChainSendRequested,
+        fixedHeight: true,
         className: 'gap-0 p-0',
         body: resolve => (
           <TokenSelectorContent
@@ -6045,7 +6061,9 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                 if (
                   type === 'out' &&
                   privateDestinationSelectionRequested &&
-                  !isConfidentialSwapDestinationSupported(token)
+                  !(privateSwapRequested
+                    ? isIncognitoSwapDestinationToken(token)
+                    : isConfidentialSwapDestinationSupported(token))
                 )
                   return
                 resolve(undefined)
