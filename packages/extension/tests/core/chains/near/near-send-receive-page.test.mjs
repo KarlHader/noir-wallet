@@ -9,6 +9,7 @@ import {
   buildNearPrivateSendRouteInput,
   decideNearSendPage,
   guardNearPublicPrepare,
+  isNearPrivateSendAsset,
   nearIncognitoReceiveUnavailableMessage,
   nearPrivatePreparationMatches,
   readNearSendAccount,
@@ -73,6 +74,51 @@ function publicQuote(overrides = {}) {
 }
 
 describe('NEAR send and receive page decisions', () => {
+  it('offers Send privately for every direct NEAR mainnet asset', () => {
+    const eligible = (assetId, kind, reference) =>
+      isNearPrivateSendAsset({
+        id: assetId,
+        chainId: 'near:mainnet',
+        kind,
+        reference
+      })
+    assert.equal(eligible('near:mainnet/slip44:397', 'native', '397'), true)
+    assert.equal(eligible('near:mainnet/nep141:wrap.near', 'token', 'wrap.near'), true)
+    assert.equal(
+      eligible('near:mainnet/nep141:usdt.tether-token.near', 'token', 'usdt.tether-token.near'),
+      true
+    )
+    assert.equal(eligible('near:mainnet/nep141:eth.omft.near', 'token', 'eth.omft.near'), false)
+    assert.equal(eligible('near:mainnet/nep141:bnb.omdep.near', 'token', 'bnb.omdep.near'), false)
+    assert.equal(
+      isNearPrivateSendAsset({
+        id: 'near:testnet/slip44:397',
+        chainId: 'near:testnet',
+        kind: 'native',
+        reference: '397'
+      }),
+      false
+    )
+    assert.equal(
+      isNearPrivateSendAsset({
+        id: 'near:testnet/nep141:usdt.tether-token.near',
+        chainId: 'near:testnet',
+        kind: 'token',
+        reference: 'usdt.tether-token.near'
+      }),
+      false
+    )
+    assert.equal(
+      isNearPrivateSendAsset({
+        id: 'eip155:1/erc20:0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+        chainId: 'eip155:1',
+        kind: 'token',
+        reference: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
+      }),
+      false
+    )
+  })
+
   it('selects the Main account id for public receive', () => {
     assert.deepEqual(
       selectNearReceiveAddress({

@@ -45,7 +45,12 @@ test('keeps EVM private-key and hardware swap availability', () => {
         networks: [evmNetwork()]
       })
     )
-  ).toEqual({ canDepositWithdraw: true, canSwapPublic: true, canSwapPrivate: true })
+  ).toEqual({
+    canDepositWithdraw: true,
+    canDepositWithdrawNear: false,
+    canSwapPublic: true,
+    canSwapPrivate: true
+  })
   expect(
     availability(
       account({
@@ -56,19 +61,30 @@ test('keeps EVM private-key and hardware swap availability', () => {
         networks: [evmNetwork()]
       })
     )
-  ).toEqual({ canDepositWithdraw: false, canSwapPublic: true, canSwapPrivate: false })
+  ).toEqual({
+    canDepositWithdraw: false,
+    canDepositWithdrawNear: false,
+    canSwapPublic: true,
+    canSwapPrivate: false
+  })
 })
 
 test('opens NEAR imported index 0 actions only when a privacy address exists', () => {
   const source = { kind: 'private-key', chainFamily: 'near' }
   expect(availability(account({ walletSource: source, networks: [nearNetwork()] }))).toEqual({
     canDepositWithdraw: true,
+    canDepositWithdrawNear: true,
     canSwapPublic: true,
     canSwapPrivate: true
   })
   expect(
     availability(account({ walletSource: source, networks: [nearNetwork({ includePea: false })] }))
-  ).toEqual({ canDepositWithdraw: false, canSwapPublic: true, canSwapPrivate: false })
+  ).toEqual({
+    canDepositWithdraw: false,
+    canDepositWithdrawNear: false,
+    canSwapPublic: true,
+    canSwapPrivate: false
+  })
 })
 
 test('keeps later NEAR key indexes closed and lets hardware enter public swap', () => {
@@ -80,7 +96,12 @@ test('keeps later NEAR key indexes closed and lets hardware enter public swap', 
         networks: [nearNetwork()]
       })
     )
-  ).toEqual({ canDepositWithdraw: false, canSwapPublic: false, canSwapPrivate: false })
+  ).toEqual({
+    canDepositWithdraw: false,
+    canDepositWithdrawNear: false,
+    canSwapPublic: false,
+    canSwapPrivate: false
+  })
   for (const vendor of ['ledger', 'keystone']) {
     expect(
       availability(
@@ -89,6 +110,11 @@ test('keeps later NEAR key indexes closed and lets hardware enter public swap', 
           networks: [nearNetwork()]
         })
       )
-    ).toEqual({ canDepositWithdraw: false, canSwapPublic: true, canSwapPrivate: false })
+    ).toEqual({
+      canDepositWithdraw: false,
+      canDepositWithdrawNear: false,
+      canSwapPublic: true,
+      canSwapPrivate: false
+    })
   }
 })

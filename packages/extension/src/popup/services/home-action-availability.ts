@@ -9,6 +9,7 @@ const PUBLIC_SWAP_FAMILIES = new Set(['zcash', 'evm', 'bitcoin'])
 
 export interface HomeActionAvailability {
   readonly canDepositWithdraw: boolean
+  readonly canDepositWithdrawNear: boolean
   readonly canSwapPublic: boolean
   readonly canSwapPrivate: boolean
 }
@@ -45,7 +46,12 @@ export function resolveHomeActionAvailability(input: {
 }): HomeActionAvailability {
   const { account } = input
   if (!account) {
-    return { canDepositWithdraw: false, canSwapPublic: false, canSwapPrivate: false }
+    return {
+      canDepositWithdraw: false,
+      canDepositWithdrawNear: false,
+      canSwapPublic: false,
+      canSwapPrivate: false
+    }
   }
   const canMoveEvm =
     input.evmOperationsEnabled && getPrivateTransferChainIds(account, input.mainnet).length > 0
@@ -70,6 +76,7 @@ export function resolveHomeActionAvailability(input: {
     canEnterNearPublicSwap(account)
   return {
     canDepositWithdraw: canMoveEvm || canMoveNear,
+    canDepositWithdrawNear: canMoveNear,
     canSwapPublic,
     canSwapPrivate: canMoveEvm || nearPrivateSwap
   }

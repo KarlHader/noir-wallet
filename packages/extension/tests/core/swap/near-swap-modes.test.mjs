@@ -28,6 +28,7 @@ import {
 import { selectWalletOwnedQuoteAssetExecution } from '../../../src/popup/services/quote-deposit-transfer-client.ts'
 import {
   isConfidentialSwapDestinationSupported,
+  isSamePublicPrivateSendDestination,
   isIncognitoSwapDestinationChain,
   isIncognitoSwapDestinationToken,
   isPrivateSwapDestinationSupported,
@@ -296,6 +297,23 @@ test('accepts an Incognito NEAR destination at the persisted PEA', () => {
     true
   )
   expect(isConfidentialSwapDestinationSupported(token)).toBe(false)
+  const usdt = {
+    assetId: 'nep141:usdt.tether-token.near',
+    blockchain: 'near',
+    rheaChainId: 'near',
+    rheaAddress: 'usdt.tether-token.near',
+    isNative: false
+  }
+  expect(isSamePublicPrivateSendDestination(usdt, usdt)).toBe(true)
+  expect(
+    isSamePublicPrivateSendDestination(usdt, { ...usdt, rheaAddress: 'wrap.near', isNative: true })
+  ).toBe(false)
+  expect(
+    isSamePublicPrivateSendDestination(
+      { ...usdt, rheaChainId: '1', rheaAddress: '0xabc' },
+      { ...usdt, rheaChainId: '1', rheaAddress: '0xabc' }
+    )
+  ).toBe(true)
   expect(isIncognitoSwapDestinationToken(token)).toBe(true)
   expect(isIncognitoSwapDestinationToken({ rheaChainId: '8453' })).toBe(true)
   expect(isIncognitoSwapDestinationToken({ rheaChainId: 'btc' })).toBe(false)

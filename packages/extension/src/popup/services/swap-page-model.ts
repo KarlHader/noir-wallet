@@ -552,6 +552,28 @@ export function isConfidentialSwapDestinationSupported(
   return token.rheaChainId === 'zcash' || /^[1-9]\d*$/.test(token.rheaChainId)
 }
 
+/**
+ * Public Send privately stays on one asset. NEAR uses rhea chain "near", which
+ * isConfidentialSwapDestinationSupported does not list.
+ */
+export function isSamePublicPrivateSendDestination(
+  source: Pick<
+    RheaSwapToken,
+    'assetId' | 'blockchain' | 'rheaChainId' | 'rheaAddress' | 'isNative'
+  >,
+  token: Pick<RheaSwapToken, 'assetId' | 'blockchain' | 'rheaChainId' | 'rheaAddress' | 'isNative'>
+): boolean {
+  if (token.assetId !== source.assetId || token.blockchain !== source.blockchain) return false
+  if (source.rheaChainId === 'near') {
+    return (
+      token.rheaChainId === 'near' &&
+      token.rheaAddress === source.rheaAddress &&
+      token.isNative === source.isNative
+    )
+  }
+  return isConfidentialSwapDestinationSupported(token)
+}
+
 /** Incognito Swap may receive on NEAR's PEA as well as Zcash and EVM. */
 export function isIncognitoSwapDestinationToken(
   token: Pick<RheaSwapToken, 'rheaChainId'>

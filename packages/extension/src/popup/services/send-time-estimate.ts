@@ -13,6 +13,10 @@ export function estimateBitcoinSendTime(tier: NetworkFeeTier): string {
   return formatConfirmationTime({ minimumSeconds: seconds, maximumSeconds: seconds })
 }
 
+export function estimateNearSendTime(): string {
+  return formatConfirmationTime({ minimumSeconds: 1, maximumSeconds: 1 })
+}
+
 export function estimateConfidentialSendTime(
   quoteSeconds: number | undefined,
   chainConfirmationTime = '—'

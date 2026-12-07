@@ -56,7 +56,8 @@ export interface NearPrivateSendQuoteRequest {
   readonly slippageTolerance: number
   readonly deadline: string
   readonly referral: typeof NOIR_SEND_REFERRAL
-  readonly quoteWaitingTimeMs: 0
+  /** 1Click rejects 0. The accepted wait is 1000–6000 ms. */
+  readonly quoteWaitingTimeMs: 6000
 }
 
 export type NearPrivateSendSigning =
@@ -410,7 +411,7 @@ function buildQuoteRequest(input: {
     slippageTolerance: input.slippageTolerance,
     deadline: input.deadline,
     referral: NOIR_SEND_REFERRAL,
-    quoteWaitingTimeMs: 0
+    quoteWaitingTimeMs: 6000
   })
 }
 

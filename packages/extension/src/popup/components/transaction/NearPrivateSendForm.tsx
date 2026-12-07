@@ -1,6 +1,8 @@
+import { Icon } from '@iconify/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatSortAddress } from '@/lib/format'
 import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
+import nearLogo from '@/images/figma-near-confidential.svg'
 import { collectNearDirectoryIncognitoAccountIds } from '@/core/accounts/near-address-role'
 import { parseNearAccountId } from '@/core/chains/near'
 import type { PortfolioAssetView, PortfolioChainView } from '@/core/portfolio'
@@ -8,12 +10,20 @@ import { postExactNearIntentsQuote } from '@/core/services/intents-api'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
 import type { ChainSelectorOption } from '@/popup/components/common/ChainSelector'
 import { RecipientSelector } from '@/popup/components/transaction/RecipientSelector'
+import { QuoteFeeAmount } from '@/popup/components/transaction/QuoteFeeAmount'
 import {
   SendFormActions,
   SendRecipientAddress,
+  SendRouteInfoCard,
   type SendFormAdapter
 } from '@/popup/components/transaction/SendInputCards'
 import { SendTransferScreen } from '@/popup/components/transaction/SendTransferView'
+import {
+  useNearPublicPrivateSendPreview,
+  type NearPublicPrivateSendPreview
+} from '@/popup/hooks/useNearPublicPrivateSendPreview'
+import { carryQuotePreview } from '@/popup/hooks/useQuoteReview'
+import { useNavigate } from '@/popup/provider/Router'
 import { accountNetworksClient } from '@/popup/services/account-networks-client'
 import { readNearSendSpendableRaw } from '@/popup/services/near-quote-asset-execution'
 import {
@@ -33,7 +43,12 @@ import {
   getNearSendApprovalError,
   getNearSendPrepareError
 } from '@/popup/services/near-send-validation'
+import { buildPublicPrivateEvmSendPath } from '@/popup/services/evm-send-validation'
 import { formatPortfolioNetworkName } from '@/popup/services/portfolio-format'
+import { rheaQuoteTerms } from '@/popup/services/quote-review'
+import { getRheaSwapErrorMessage } from '@/popup/services/rhea-swap-client'
+import { getSwapQuoteNotice } from '@/popup/services/swap-quote-error-message'
+import { isRheaSwapQuoteFresh } from '@/popup/services/swap-page-model'
 import { formatSendReviewAmounts, parseSendAmount } from '@/popup/services/send-transfer-model'
 import { openModal } from '@/popup/provider/ModalManager'
 import { useWalletStore } from '@/store/wallet-store'
@@ -204,6 +219,20 @@ export function NearPrivateSendForm({
   const availableKnown = RAW_AMOUNT.test(availableRaw)
   const insufficient =
     amountRaw !== null && availableKnown && BigInt(amountRaw) > BigInt(availableRaw)
+  const spendable = amountRaw !== null && availableKnown && !insufficient
+  const walletId = useWalletStore(state => state.currentWalletId)
+  const accountId = useWalletStore(state => state.currentAccountId)
+  const { navigate } = useNavigate()
+  const publicPreview = useNearPublicPrivateSendPreview({
+    active: source === 'main',
+    asset,
+    chain,
+    sender: accountState.status === 'ready' ? (accountState.account?.mainAccountId ?? '') : '',
+    recipient: parsedRecipient ?? '',
+    amount,
+    amountRaw,
+    spendable
+  })
   const accountMessage =
     accountState.status === 'loading'
       ? 'Loading account...'
@@ -240,7 +269,42 @@ export function NearPrivateSendForm({
     })
   }
 
+  const continuePublicSend = () => {
+    const quoted = publicPreview.preview
+    if (!walletId || !accountId || !parsedRecipient || !amountRaw) return
+    if (
+      !quoted ||
+      quoted.key !== publicPreview.key ||
+      quoted.quote.recipient !== parsedRecipient ||
+      quoted.sourceAmountRaw !== amountRaw ||
+      !isRheaSwapQuoteFresh(quoted.quote)
+    ) {
+      publicPreview.reportUnavailable()
+      return
+    }
+    try {
+      navigate(
+        carryQuotePreview(
+          buildPublicPrivateEvmSendPath({
+            assetId: asset.asset.id,
+            recipient: parsedRecipient,
+            amount,
+            maximum: false,
+            walletId,
+            accountId,
+            network: 'mainnet'
+          }),
+          { ...rheaQuoteTerms(quoted.quote), sourceAmount: amountRaw }
+        ),
+        { replace: true }
+      )
+    } catch (caught) {
+      setError(getRheaSwapErrorMessage(caught))
+    }
+  }
+
   const continueSend = async () => {
+    if (source !== 'incognito') return
     const account = accountState.account
     if (!account || !parsedRecipient || !amountRaw || insufficient || preparing) return
     const now = Date.now()
@@ -358,6 +422,8 @@ export function NearPrivateSendForm({
     }
   }
 
+  const quoteNotice =
+    source === 'main' && !publicPreview.loading ? getSwapQuoteNotice(publicPreview.error) : null
   const reviewAmounts = review
     ? formatSendReviewAmounts(
         review.amountRaw,
@@ -445,16 +511,40 @@ export function NearPrivateSendForm({
               !parsedRecipient ||
               !amountRaw ||
               insufficient ||
-              preparing ||
-              approving
+              (source === 'main' ? !publicPreview.ready : preparing || approving)
             }
-            loading={preparing}
-            onContinue={() => void continueSend()}
+            loading={
+              source === 'main' ? publicPreview.key !== null && publicPreview.loading : preparing
+            }
+            onContinue={() => {
+              if (source === 'main') {
+                continuePublicSend()
+                return
+              }
+              void continueSend()
+            }}
             privacy={{ checked: true, onChange: onTogglePrivacy ?? (() => undefined) }}
           />
         ),
+        globalNotice:
+          source === 'main' && !publicPreview.loading && publicPreview.error
+            ? {
+                message: quoteNotice ?? publicPreview.error,
+                tone: quoteNotice ? 'muted' : 'warning',
+                onRetry: publicPreview.retry
+              }
+            : null,
         children: (
           <>
+            {source === 'main' && (
+              <NearConfidentialSendRoute
+                symbol={asset.metadata.symbol}
+                decimals={asset.metadata.decimals}
+                loading={publicPreview.loading}
+                ready={publicPreview.ready}
+                preview={publicPreview.preview}
+              />
+            )}
             {insufficient && (
               <p role="alert" className="text-xs text-danger">
                 Insufficient {asset.metadata.symbol} balance.
@@ -535,6 +625,60 @@ export function NearPrivateSendForm({
               }
             : null
       }}
+    />
+  )
+}
+
+function NearConfidentialSendRoute({
+  symbol,
+  decimals,
+  loading,
+  ready,
+  preview
+}: {
+  readonly symbol: string
+  readonly decimals: number
+  readonly loading: boolean
+  readonly ready: boolean
+  readonly preview: NearPublicPrivateSendPreview | null
+}) {
+  const quoted = ready && preview ? preview : null
+  return (
+    <SendRouteInfoCard
+      provider={
+        <span className="inline-flex items-center gap-2">
+          <img src={nearLogo} alt="" className="size-5 rounded" />
+          NEAR Confidential Intents
+          {loading && (
+            <Icon
+              icon="lucide:loader-circle"
+              width={14}
+              height={14}
+              className="animate-spin text-muted"
+            />
+          )}
+        </span>
+      }
+      fee={
+        quoted ? (
+          quoted.quote.appFeeBps !== undefined ? (
+            <QuoteFeeAmount
+              sourceAmountRaw={quoted.sourceAmountRaw}
+              decimals={decimals}
+              symbol={symbol}
+              bps={quoted.quote.appFeeBps}
+              fallbackAmount={quoted.routeCost}
+            />
+          ) : quoted.routeCost == null ? (
+            '—'
+          ) : (
+            <AmountDisplay value={quoted.routeCost} symbol={symbol} profile="fee" />
+          )
+        ) : (
+          '—'
+        )
+      }
+      estimatedReceive={quoted ? { value: quoted.estimatedReceive, symbol } : undefined}
     />
   )
 }

@@ -1,4 +1,6 @@
 import { ZEC_ZCASH_ASSET } from '@/config/intents'
+import { parseNearAccountId } from '@/core/chains/near/identifiers'
+import { NEAR_MAINNET_CHAIN_ID } from '@/core/chains/near/near-portfolio-assets'
 import { normalizeZcashTransparentRecipient } from '@/core/zcash/address'
 import { formatInsufficientBalance } from '@/lib/format'
 import { EvmWalletClientError } from './evm-wallet-client'
@@ -120,10 +122,25 @@ export function buildPrivateEvmTransferPath(input: {
   return `/swap?${query.toString()}`
 }
 
+function canonicalNearAccountId(value: string): string | null {
+  try {
+    const accountId = parseNearAccountId(value)
+    return accountId === value ? accountId : null
+  } catch {
+    return null
+  }
+}
+
+function isNearMainnetWalletAssetId(assetId: string): boolean {
+  const prefix = `${NEAR_MAINNET_CHAIN_ID}/`
+  return assetId.startsWith(prefix) && assetId.length > prefix.length
+}
+
 function normalizePublicPrivateSendRecipient(assetId: string, recipient: string): string | null {
   if (assetId === ZEC_ZCASH_ASSET) {
     return normalizeZcashTransparentRecipient(recipient, 'mainnet')
   }
+  if (isNearMainnetWalletAssetId(assetId)) return canonicalNearAccountId(recipient)
   return /^eip155:[1-9][0-9]*\//.test(assetId) &&
     /^0x[0-9a-fA-F]{40}$/.test(recipient) &&
     !/^0x0{40}$/i.test(recipient)

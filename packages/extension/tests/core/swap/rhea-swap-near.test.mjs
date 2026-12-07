@@ -3,6 +3,10 @@ import { createHash } from 'node:crypto'
 import { expect } from '@playwright/test'
 
 import { RheaSwapNearCoordinator } from '../../../src/background/rhea-swap-near.ts'
+import {
+  NEAR_MOVE_DEPOSIT_ADDRESS,
+  NEAR_MOVE_MEMO
+} from '../../../src/core/chains/near/near-incognito-move.ts'
 import { NearRpcError } from '../../../src/infrastructure/chains/near/near-rpc-client.ts'
 import { InMemoryTransactionRepository } from '../../../src/infrastructure/persistence/repositories/in-memory-transaction-repository.ts'
 import { assertPersistableTransactionGraph } from '../../../src/infrastructure/persistence/repositories/transaction-repository-support.ts'
@@ -1151,4 +1155,101 @@ test('reads the direct NEAR network fee separately from the native hold', async 
   ).resolves.toBe((displayedGas * gasPrice).toString())
   expect(usdt.calls).not.toContain('wrapped-balance')
   expect(usdt.calls).not.toContain('access-key')
+})
+
+test('public-private-send signs one memo-free NEAR direct deposit', async () => {
+  const depositAddress = 'ab'.repeat(32)
+  const directService = (purpose, extras = {}) => ({
+    async readPreparedBuild() {
+      return {
+        request: { confidentiality: 'basic' },
+        fromChain: 'near',
+        toChain: 'near',
+        raw: extras.raw ?? {},
+        execution: { depositAddress: extras.depositAddress ?? depositAddress },
+        deposit: { depositAddress: extras.depositAddress ?? depositAddress }
+      }
+    },
+    async readQuoteSecurityContext() {
+      return {
+        scope: { purpose },
+        request: {
+          sender,
+          recipient: extras.recipient ?? 'bob.near',
+          amountIn: '1000'
+        }
+      }
+    },
+    ...(extras.service ?? {})
+  })
+  const registered = {
+    async isTransferRecipientRegistered() {
+      return true
+    }
+  }
+  for (const purpose of ['public-private-send', 'public-private-move']) {
+    const harness = createHarness({
+      service: directService(purpose),
+      rpc: registered
+    })
+    await harness.coordinator.prepare(binding(true).quoteHandle, binding(true))
+    expect(harness.preparedTransactions).toHaveLength(1)
+    expect(harness.preparedTransactions[0].receiverId).toBe('wrap.near')
+    expect(harness.preparedTransactions[0].actions.map(action => action.methodName)).toEqual([
+      'ft_transfer'
+    ])
+  }
+
+  const usdtBinding = {
+    ...binding(),
+    origin: {
+      chainId: 'near:mainnet',
+      assetId: 'near:mainnet/nep141:usdt.tether-token.near',
+      protocolChainId: 'near',
+      protocolAssetId: 'nep141:usdt.tether-token.near'
+    }
+  }
+  const usdt = createHarness({
+    service: {
+      ...directService('public-private-send'),
+      async readNearTransactionBatchPlan() {
+        return { ...plan(), tokenIn: 'usdt.tether-token.near' }
+      }
+    },
+    rpc: {
+      async getFungibleTokenBalance(contractId, accountId) {
+        return { contractId, accountId, amountRaw: '5000' }
+      },
+      ...registered
+    }
+  })
+  await usdt.coordinator.prepare(usdtBinding.quoteHandle, usdtBinding)
+  expect(usdt.preparedTransactions).toHaveLength(1)
+  expect(usdt.preparedTransactions[0].receiverId).toBe('usdt.tether-token.near')
+  expect(usdt.preparedTransactions[0].actions.map(action => action.methodName)).toEqual([
+    'ft_transfer'
+  ])
+
+  const unchanged = createHarness({ service: directService('wallet-swap') })
+  await unchanged.coordinator.prepare(binding().quoteHandle, binding())
+  expect(unchanged.preparedTransactions.map(transaction => transaction.receiverId)).toEqual([
+    'router.near',
+    'recipient.near'
+  ])
+
+  const memo = createHarness({
+    service: directService('public-private-send', { raw: { memo: 'note' } })
+  })
+  await expect(memo.coordinator.prepare(binding(true).quoteHandle, binding(true))).rejects.toThrow(
+    NEAR_MOVE_MEMO
+  )
+  expect(memo.calls).not.toContain('prepare:0')
+
+  const unusable = createHarness({
+    service: directService('public-private-send', { depositAddress: 'bob.near' })
+  })
+  await expect(
+    unusable.coordinator.prepare(binding(true).quoteHandle, binding(true))
+  ).rejects.toThrow(NEAR_MOVE_DEPOSIT_ADDRESS)
+  expect(unusable.calls).not.toContain('prepare:0')
 })

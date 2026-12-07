@@ -1,9 +1,8 @@
 import { parseNearAccountId } from '@/core/chains/near'
+import { nearDirectQuoteAsset } from '@/core/chains/near/near-incognito-move'
 import { resolveNearAddressRole } from '@/core/accounts/near-address-role'
 import {
   describeNearPrivateSendRoute,
-  NEAR_PRIVATE_SEND_CHAIN_ASSET_ID,
-  NEAR_PRIVATE_SEND_QUOTE_ASSET_ID,
   type NearPrivateSendAccount,
   type NearPrivateSendDepositRoute,
   type NearPrivateSendKeySource,
@@ -112,12 +111,13 @@ export function createNearPrivateSendDeadline(now: number): string | null {
   return Number.isNaN(Date.parse(deadline)) ? null : deadline
 }
 
-export function isNearPrivateSendAsset(assetId: string): boolean {
-  return (
-    assetId === NEAR_PRIVATE_SEND_QUOTE_ASSET_ID ||
-    assetId === NEAR_PRIVATE_SEND_CHAIN_ASSET_ID ||
-    assetId === 'near:mainnet/slip44:397'
-  )
+export function isNearPrivateSendAsset(asset: {
+  readonly id: string
+  readonly chainId: string
+  readonly kind: string
+  readonly reference?: string
+}): boolean {
+  return nearDirectQuoteAsset(asset) !== null
 }
 
 export function readNearSendAccount(input: {

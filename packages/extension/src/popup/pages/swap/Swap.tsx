@@ -300,6 +300,7 @@ import {
   filterSwapDestinationTokens,
   filterSelectableSwapDestinationTokens,
   isConfidentialSwapDestinationSupported,
+  isSamePublicPrivateSendDestination,
   isIncognitoSwapDestinationChain,
   isIncognitoSwapDestinationToken,
   isPrivateSwapDestinationSupported,
@@ -2176,8 +2177,10 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         ? fundingSource === 'transparent' &&
           Boolean(currentAccount?.addresses.transparent) &&
           !getFundingSourceUnavailableReason(currentWallet?.keySource, 'transparent')
-        : walletOwnedSource?.family === 'evm' &&
-          walletOwnedSource.refundAddress.toLowerCase() === resolvedRefundAddress.toLowerCase()))
+        : walletOwnedSource?.family === 'near'
+          ? walletOwnedSource.refundAddress === resolvedRefundAddress
+          : walletOwnedSource?.family === 'evm' &&
+            walletOwnedSource.refundAddress.toLowerCase() === resolvedRefundAddress.toLowerCase()))
   const reverseUnavailableReason =
     isPrivateFunding || privateTransferRequested
       ? 'Switching this transfer is unavailable'
@@ -2347,11 +2350,12 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
               receiveTargets
             })
           : privateTransferRequested && lockedSourceToken
-            ? swap.destinationTokens.find(
-                token =>
-                  token.assetId === lockedSourceToken.assetId &&
-                  token.blockchain === lockedSourceToken.blockchain &&
-                  isConfidentialSwapDestinationSupported(token)
+            ? swap.destinationTokens.find(token =>
+                publicPrivacySendRequested
+                  ? isSamePublicPrivateSendDestination(lockedSourceToken, token)
+                  : token.assetId === lockedSourceToken.assetId &&
+                    token.blockchain === lockedSourceToken.blockchain &&
+                    isConfidentialSwapDestinationSupported(token)
               )
             : undefined,
     [
@@ -2362,6 +2366,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       portfolio,
       receiveTargets,
       privateTransferRequested,
+      publicPrivacySendRequested,
       lockedSourceToken,
       swap.destinationTokens
     ]

@@ -879,7 +879,8 @@ export class RheaSwapNearCoordinator {
       return null
     }
     const quote = await this.options.service.readQuoteSecurityContext(quoteHandle)
-    if (quote.scope?.purpose !== 'public-private-move') return null
+    const purpose = quote.scope?.purpose
+    if (purpose !== 'public-private-move' && purpose !== 'public-private-send') return null
     const rawDeposit =
       build.raw.deposit && typeof build.raw.deposit === 'object'
         ? (build.raw.deposit as { memo?: unknown; depositMemo?: unknown })

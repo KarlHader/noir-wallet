@@ -23,7 +23,7 @@ import {
   type NearTransferReview,
   type NearTransferSubmission
 } from '@/popup/services/near-wallet-client'
-import { estimateBitcoinSendTime } from '@/popup/services/send-time-estimate'
+import { estimateBitcoinSendTime, estimateNearSendTime } from '@/popup/services/send-time-estimate'
 import {
   estimateSolanaFee,
   matchesNearReview,
@@ -155,7 +155,7 @@ function NearSendBranch({
   const chainId = selection.chain.chain.id
   const assetId = selection.asset.asset.id
   const accountState = useNearSendAccount(chainId)
-  const mainnetPrivateAsset = chainId === 'near:mainnet' && isNearPrivateSendAsset(assetId)
+  const mainnetPrivateAsset = isNearPrivateSendAsset(selection.asset.asset)
   const publicNetworks = source === 'incognito' ? [] : destinationNetworks
   const selectPublicNetwork = source === 'incognito' ? undefined : onSelectDestinationNetwork
   if (source === 'incognito' || (sendPrivately && mainnetPrivateAsset)) {
@@ -180,6 +180,7 @@ function NearSendBranch({
       key="near"
       destinationNetworks={publicNetworks}
       onSelectDestinationNetwork={selectPublicNetwork}
+      routeInfo={{ time: estimateNearSendTime() }}
       config={{
         family: 'near',
         selection: {
@@ -242,10 +243,12 @@ function ConfiguredTransfer<
   config,
   shareForm = false,
   destinationNetworks = [],
-  onSelectDestinationNetwork
+  onSelectDestinationNetwork,
+  routeInfo
 }: Pick<NetworkSendFormProps, 'destinationNetworks' | 'onSelectDestinationNetwork'> & {
   readonly config: SendTransferConfig<R, S>
   readonly shareForm?: boolean
+  readonly routeInfo?: { readonly time: string }
 }) {
   const state = useSendTransfer(config)
   const [networkPickerOpen, setNetworkPickerOpen] = useState(false)
@@ -255,6 +258,7 @@ function ConfiguredTransfer<
     <SendTransferView
       state={state}
       shareForm={shareForm}
+      routeInfo={routeInfo}
       networkSelection={
         canSelectNetwork
           ? {
