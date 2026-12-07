@@ -1259,6 +1259,7 @@ test.describe('confidential funding persisted recovery', () => {
 
   test('previews Shield sends and swaps without creating plans, reserving balances, or signing', async () => {
     const h = directPreparationHarness()
+    h.state.session = null
     const send = h.request('60')
     const sendPreview = await h.coordinator.preview(send)
     expect(sendPreview).toMatchObject({
@@ -1296,8 +1297,6 @@ test.describe('confidential funding persisted recovery', () => {
     await expect(h.coordinator.preview(h.request('60', 'account:other'))).rejects.toThrow(
       'account or network changed'
     )
-    h.state.session.expiresAt = h.state.now + 60_000
-    await expect(h.coordinator.preview(send)).rejects.toThrow('Refresh Shield balances')
     expect(h.plans.size).toBe(0)
     expect(h.state.formalQuotes).toBe(0)
     expect(h.state.signatures).toBe(0)
@@ -1353,7 +1352,9 @@ test.describe('confidential funding persisted recovery', () => {
 
     h.state.quoteCalls.length = 0
     const shieldCluster = { ...cluster, sourceDomain: 'shield' }
-    await expect(h.coordinator.preview(shieldCluster)).rejects.toThrow(/Refresh Shield balances/)
+    await expect(h.coordinator.preview(shieldCluster)).rejects.toThrow(
+      'Shield authorization is required.'
+    )
     h.state.session = session
     const shieldPreview = await h.coordinator.preview(shieldCluster)
     expect(shieldPreview).toMatchObject({

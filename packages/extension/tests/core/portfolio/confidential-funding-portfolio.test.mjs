@@ -3,6 +3,7 @@ import { expect } from '@playwright/test'
 import { withTimeout } from '../../../src/lib/async-utils.ts'
 
 import { ConfidentialFundingCoordinator } from '../../../src/background/confidential-funding-coordinator.ts'
+import { ConfidentialFundingApiError } from '../../../src/services/confidential/confidential-funding-api.ts'
 import {
   buildConfidentialPortfolioView,
   excludeDeprecatedConfidentialAssets,
@@ -651,6 +652,22 @@ test(
       expect(first).toBe(balances)
       expect(second).toBe(balances)
       expect(updates).toHaveLength(1)
+
+      const recoveryReads = []
+      const expiredSession = context(async () => balances)
+      expiredSession.coordinator = {
+        refreshBalances: async (requestedScope, authorize, notify, allowHardwareAuthorization) => {
+          expect(requestedScope).toEqual(scope)
+          expect(notify).toBe(true)
+          expect(allowHardwareAuthorization).toBe(false)
+          recoveryReads.push(authorize)
+          if (recoveryReads.length === 1)
+            throw new ConfidentialFundingApiError('Session expired', 401, false)
+          return balances
+        }
+      }
+      await expect(handler(expiredSession, automatic)).resolves.toBe(balances)
+      expect(recoveryReads).toEqual([true, true])
 
       await expect(
         handler(

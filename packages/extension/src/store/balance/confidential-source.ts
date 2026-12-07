@@ -47,12 +47,25 @@ function recoverConfidentialBalances(
   const existing = pending.get(key)
   if (existing) return existing
   const operation = (async () => {
-    for (let attempt = 0; ; attempt += 1) {
+    let retryIndex = 0
+    let authorizeRead = authorize
+    let retryExpiredSession = authorize
+    for (;;) {
       if (!(await isCurrentBalanceScope(scope))) throw new Error('Active Wallet Account changed')
       try {
-        return await coordinator.refreshBalances(scope, attempt === 0 && authorize, true, false)
+        return await coordinator.refreshBalances(scope, authorizeRead, true, false)
       } catch (error) {
-        const delay = balanceRetryDelays[attempt]
+        if (
+          retryExpiredSession &&
+          error instanceof ConfidentialFundingApiError &&
+          error.status === 401
+        ) {
+          retryExpiredSession = false
+          authorizeRead = true
+          continue
+        }
+        authorizeRead = false
+        const delay = balanceRetryDelays[retryIndex++]
         if (delay === undefined || classifyBalanceReadError(error) !== 'balance_unavailable')
           throw error
         await new Promise<void>(resolve => setTimeout(resolve, delay))

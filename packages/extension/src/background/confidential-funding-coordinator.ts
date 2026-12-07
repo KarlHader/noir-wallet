@@ -2022,15 +2022,13 @@ export class ConfidentialFundingCoordinator {
     ) {
       throw new Error('Confidential funding account or network changed')
     }
-    const nearShieldPrincipal = await this.nearDirectShieldPrincipal(sourceIdentity, input)
-    if (input.operation !== 'cluster' || input.sourceDomain === 'shield') {
-      const sessionIdentity =
-        input.operation === 'cluster' && this.isNearIncognitoCluster(input)
-          ? await this.nearClusterPrincipal(
-              sourceIdentity,
-              await this.requireNearAccount(sourceIdentity)
-            )
-          : (nearShieldPrincipal ?? sourceIdentity)
+    if (input.operation === 'cluster' && input.sourceDomain === 'shield') {
+      const sessionIdentity = this.isNearIncognitoCluster(input)
+        ? await this.nearClusterPrincipal(
+            sourceIdentity,
+            await this.requireNearAccount(sourceIdentity)
+          )
+        : sourceIdentity
       const session = await this.options.store.getSession(
         input.network,
         input.keyDomainId,
@@ -2047,26 +2045,12 @@ export class ConfidentialFundingCoordinator {
       return this.previewCluster(input, sourceIdentity, destinationIdentity, sourceSigningChain)
     }
     const recipient = await this.fundingDestinationAddress(input, destinationIdentity)
-    const shieldSpend =
-      input.operation === 'withdraw' && input.sourceDomain === 'shield'
-        ? await this.selectShieldConfidentialSpend({
-            preferred: nearShieldPrincipal ?? sourceIdentity,
-            near: () => this.nearExecutionIdentity(sourceIdentity),
-            protocolAssetId: input.source.protocolAssetId,
-            amountRaw: input.source.amountRaw,
-            plans: (await this.options.store.listPlans()).filter(
-              plan =>
-                plan.network === input.network &&
-                plan.keyDomainId === input.keyDomainId &&
-                plan.accountId === input.accountId
-            )
-          })
-        : null
+    const nearShieldPrincipal = await this.nearDirectShieldPrincipal(sourceIdentity, input)
     const binding = {
       originAsset: input.source.protocolAssetId,
       destinationAsset: input.destination.protocolAssetId,
       amountRaw: input.source.amountRaw,
-      signerId: shieldSpend?.identity.address ?? sourceIdentity.address,
+      signerId: (nearShieldPrincipal ?? sourceIdentity).address,
       recipient,
       depositType: 'CONFIDENTIAL_INTENTS' as const,
       refundType: 'CONFIDENTIAL_INTENTS' as const,
@@ -2390,12 +2374,18 @@ export class ConfidentialFundingCoordinator {
     }
   }
 
-  async prepare(value: PrepareConfidentialFundingInput): Promise<ConfidentialFundingReview> {
-    return this.prepareQueue.run(() => this.prepareExclusive(value))
+  async prepare(
+    value: PrepareConfidentialFundingInput,
+    options?: Readonly<{ recoverSoftwareAuthorization: boolean }>
+  ): Promise<ConfidentialFundingReview> {
+    return this.prepareQueue.run(() =>
+      this.prepareExclusive(value, options?.recoverSoftwareAuthorization === true)
+    )
   }
 
   private async prepareExclusive(
-    value: PrepareConfidentialFundingInput
+    value: PrepareConfidentialFundingInput,
+    recoverSoftwareAuthorization: boolean
   ): Promise<ConfidentialFundingReview> {
     const input = this.parseInput(value)
     const destinationSigningChain = await this.resolveFundingSigningChain(input)
@@ -2415,7 +2405,12 @@ export class ConfidentialFundingCoordinator {
       return this.reservationQueue.run(() =>
         input.operation === 'cluster'
           ? this.prepareCluster(input, sourceIdentity, destinationIdentity)
-          : this.prepareDirect(input, sourceIdentity, destinationIdentity)
+          : this.prepareDirect(
+              input,
+              sourceIdentity,
+              destinationIdentity,
+              recoverSoftwareAuthorization
+            )
       )
     }
 
@@ -2657,7 +2652,8 @@ export class ConfidentialFundingCoordinator {
       { operation: 'deposit' | 'withdraw' | 'swap' | 'confidential-transfer' }
     >,
     sourceIdentity: ConfidentialSigningIdentity,
-    destinationIdentity: ConfidentialSigningIdentity
+    destinationIdentity: ConfidentialSigningIdentity,
+    recoverSoftwareAuthorization: boolean
   ): Promise<ConfidentialFundingReview> {
     const allPlans = (await this.options.store.listPlans()).filter(
       plan =>
@@ -2727,13 +2723,18 @@ export class ConfidentialFundingCoordinator {
           protocolAssetId: input.source.protocolAssetId,
           amountRaw: input.source.amountRaw,
           plans,
-          allowSoftwareAuthorization: nearShieldPrincipal !== null
+          allowSoftwareAuthorization: recoverSoftwareAuthorization || nearShieldPrincipal !== null
         })
       : null
     const sessionIdentity = selected?.identity ?? confidentialIdentity
     let baseline = '0'
     if (!isDeposit) {
-      const session = selected?.session ?? (await this.readUsableSession(sessionIdentity))
+      const canAuthenticate =
+        recoverSoftwareAuthorization &&
+        input.operation === 'swap' &&
+        sessionIdentity.context.keyDomainSource.kind !== 'hardware'
+      const session =
+        selected?.session ?? (await this.ensureSession(sessionIdentity, canAuthenticate))
       if (!session) throw new Error(CONFIDENTIAL_SESSION_REQUIRED_ERROR)
       const balances =
         selected?.balances ??
@@ -5747,7 +5748,10 @@ export class ConfidentialFundingCoordinator {
       frozenRequest: undefined,
       withdraws: Object.freeze(sanitizedRows)
     })
-    if (processing.operation === 'withdraw' && !processing.requiresDeposit) {
+    if (
+      !processing.requiresDeposit &&
+      (processing.operation === 'withdraw' || processing.operation === 'swap')
+    ) {
       void this.refreshPlanBalance(processing, accessToken).catch(() => {})
     }
     return processing

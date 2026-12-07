@@ -371,8 +371,7 @@ export function Home() {
     enabled: homeActions.canManageNear,
     scope: shieldBalanceScope,
     hardware: hardwareWallet,
-    authorizationPath: '/shield-provider?provider=near-confidential',
-    retryInBackground: true
+    authorizationPath: '/shield-provider?provider=near-confidential'
   })
   const showShieldBalanceLoading = shieldBalances.balances === null && shieldBalances.loading
   const showNearConfidentialSetup =

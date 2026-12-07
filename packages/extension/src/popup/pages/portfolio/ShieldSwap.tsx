@@ -15,7 +15,10 @@ import {
 import { useSearchParams } from 'react-router-dom'
 import { Icon } from '@iconify/react'
 import type { SwapToken } from '@/core/services/intents-api'
-import type { ConfidentialFundingReview } from '@/core/services/confidential-funding'
+import {
+  CONFIDENTIAL_SESSION_REQUIRED_ERROR,
+  type ConfidentialFundingReview
+} from '@/core/services/confidential-funding'
 import type { PortfolioReadModel } from '@/core/portfolio'
 import type { RheaSwapToken } from '@/core/services/rhea-swap'
 import { confidentialDestinationFormToken } from '@/popup/services/swap-page-model'
@@ -64,7 +67,6 @@ import {
 } from '@/popup/components/transaction/ConfidentialActivitySheet'
 import { Button } from '@/popup/components/ui/button'
 import {
-  CONFIDENTIAL_PREVIEW_CONNECTION_ERROR,
   confidentialFundingClient,
   type PrepareConfidentialFundingRequest
 } from '@/popup/services/confidential-funding-client'
@@ -231,18 +233,19 @@ function ShieldSwapForm({
   const cancelledPlanId = useRef<string | null>(null)
   const [busy, setBusy] = useState(false)
   const reviewRequestId = useRef(0)
-  const [balanceRefreshRequired, setBalanceRefreshRequired] = useState(false)
   const [uncertain, setUncertain] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const confirmationAttempt = useRef<string | null>(null)
+  const hardware = activeAccount?.walletSource.kind === 'hardware'
   const {
-    balances: currentBalances,
+    balances: trustedBalances,
     loading: loadingBalances,
     connecting,
     error: balanceError,
+    needsHardwareAuthorization,
     refreshBalances: loadBalances
   } = useShieldBalances({
-    hardware: activeAccount?.walletSource.kind === 'hardware',
+    hardware,
     active,
     enabled: canManageNear,
     scope: account ? { network, keyDomainId: account.walletId, accountId: account.accountId } : null
@@ -291,7 +294,6 @@ function ShieldSwapForm({
     setPrepared(null)
     quoteReview.reset()
     setActiveActivity(null)
-    setBalanceRefreshRequired(false)
     setBusy(false)
     setRefreshingReview(false)
     setUncertain(false)
@@ -304,9 +306,12 @@ function ShieldSwapForm({
     [model, managedAssets, tokens, network]
   )
   const portfolioBalances = useMemo(() => shieldPortfolioBalances(model), [model])
-  const trustedBalances = balanceRefreshRequired ? null : currentBalances
-  const displayBalances = balanceRefreshRequired ? null : (currentBalances ?? portfolioBalances)
+  const displayBalances = trustedBalances ?? portfolioBalances
   const balanceLoading = !displayBalances && loadingBalances
+  const connectShieldRequired =
+    hardware && (needsHardwareAuthorization || error === CONFIDENTIAL_SESSION_REQUIRED_ERROR)
+  const actionError = error === CONFIDENTIAL_SESSION_REQUIRED_ERROR && hardware ? null : error
+  const balanceNotice = !trustedBalances && !connectShieldRequired ? balanceError : null
   const sourceChoices = useMemo(() => {
     const funded = shieldFundingSources(options, displayBalances)
     const fundedIds = new Set(funded.map(asset => asset.asset.asset.id))
@@ -681,7 +686,6 @@ function ShieldSwapForm({
     setAmount('')
     setUncertain(false)
     setError(null)
-    setBalanceRefreshRequired(true)
     setActiveActivity({
       plan: {
         network,
@@ -692,13 +696,11 @@ function ShieldSwapForm({
       display
     })
   }
-  const refreshBalances = async () => {
-    if (!account || !canManageNear || connecting || !scopeStillCurrent()) return
-    setError(null)
-    if (await loadBalances()) {
-      if (scopeStillCurrent()) setBalanceRefreshRequired(false)
-      if (scopeStillCurrent() && previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR)
-        retryPreview()
+  const connectShield = async () => {
+    if (!connectShieldRequired || connecting || !scopeStillCurrent()) return
+    setError(CONFIDENTIAL_SESSION_REQUIRED_ERROR)
+    if ((await loadBalances(true)) && scopeStillCurrent()) {
+      setError(current => (current === CONFIDENTIAL_SESSION_REQUIRED_ERROR ? null : current))
     }
   }
   const prepare = async () => {
@@ -712,6 +714,7 @@ function ShieldSwapForm({
       !previewRequest ||
       !preview ||
       preview.expiresAt <= Date.now() + 5_000 ||
+      connectShieldRequired ||
       busy ||
       !draftStillCurrent()
     )
@@ -968,10 +971,7 @@ function ShieldSwapForm({
 
   const finishActivity = useCallback(() => {
     setActiveActivity(null)
-    void loadBalances(activeAccount?.walletSource.kind !== 'hardware').then(success => {
-      if (success && latestScope.current === scopeKey) setBalanceRefreshRequired(false)
-    })
-  }, [activeAccount?.walletSource.kind, loadBalances, scopeKey])
+  }, [])
   const viewActivity = useCallback(() => {
     const transactionId = activeActivity?.plan.transactionId
     setActiveActivity(null)
@@ -1302,7 +1302,9 @@ function ShieldSwapForm({
             setError(null)
           }}
           maxDisabled={busy || connecting || currentBalance === null || currentBalance === '0'}
-          maxDisabledReason={!trustedBalances ? 'Refresh Shield balance' : 'No available balance'}
+          maxDisabledReason={
+            !trustedBalances ? 'Shield balance unavailable' : 'No available balance'
+          }
         />
         <SwapDestinationPanel
           canSwitchAssets={Boolean(!busy && from && to && canReverse)}
@@ -1366,16 +1368,14 @@ function ShieldSwapForm({
             }
           />
         )}
-        {error || balanceError ? (
+        {actionError || balanceNotice ? (
           <TransactionNotice
             className="mt-3"
-            tone={error ? 'error' : 'warning'}
+            tone={actionError ? 'error' : 'warning'}
             message={
-              classifyError(error || balanceError, { source: from?.asset.metadata.symbol })
+              classifyError(actionError || balanceNotice, { source: from?.asset.metadata.symbol })
                 .userMessage
             }
-            onRetry={balanceError && !error ? () => void refreshBalances() : undefined}
-            retrying={connecting}
           />
         ) : status === 'error' && tokens.length === 0 && trustedBalances ? (
           <TransactionNotice
@@ -1399,19 +1399,7 @@ function ShieldSwapForm({
               previewNotice ??
               classifyError(previewError, { source: from?.asset.metadata.symbol }).userMessage
             }
-            onRetry={
-              noRoute
-                ? undefined
-                : previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
-                  ? () => void refreshBalances()
-                  : retryPreview
-            }
-            retrying={connecting}
-            retryLabel={
-              previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
-                ? 'Refresh balances'
-                : undefined
-            }
+            onRetry={noRoute ? undefined : retryPreview}
           />
         ) : null}
       </div>
@@ -1419,21 +1407,27 @@ function ShieldSwapForm({
         <Button
           size="wallet"
           className="w-full disabled:bg-card disabled:text-muted disabled:opacity-100"
-          isLoading={busy || (validAmount && Boolean(previewRequest) && previewLoading)}
-          disabled={
-            !canManageNear ||
-            !trustedBalances ||
-            !from ||
-            !to ||
-            !validAmount ||
-            !previewRequest ||
-            !preview ||
-            previewLoading ||
-            busy
+          isLoading={
+            connectShieldRequired
+              ? connecting
+              : busy || (validAmount && Boolean(previewRequest) && previewLoading)
           }
-          onClick={() => void prepare()}
+          disabled={
+            connectShieldRequired
+              ? connecting || busy
+              : !canManageNear ||
+                !trustedBalances ||
+                !from ||
+                !to ||
+                !validAmount ||
+                !previewRequest ||
+                !preview ||
+                previewLoading ||
+                busy
+          }
+          onClick={() => void (connectShieldRequired ? connectShield() : prepare())}
         >
-          Swap
+          {connectShieldRequired ? 'Connect Shield' : 'Swap'}
         </Button>
       </div>
       {active && picker === 'to' && (

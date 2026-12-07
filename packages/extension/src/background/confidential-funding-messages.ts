@@ -56,7 +56,7 @@ const handlers = {
     message: Readonly<{ quoteId: string }>
   ) => coordinator.cancelNativeZecIntentsSwap(message.quoteId),
   PREPARE_CONFIDENTIAL_FUNDING: ({ coordinator }: FundingContext, message: PrepareMessage) =>
-    coordinator.prepare(message.request),
+    coordinator.prepare(message.request, { recoverSoftwareAuthorization: true }),
   PREVIEW_CONFIDENTIAL_FUNDING: (
     { coordinator }: FundingContext,
     message: PrepareMessage & Readonly<{ clusterFeeOnly?: boolean }>

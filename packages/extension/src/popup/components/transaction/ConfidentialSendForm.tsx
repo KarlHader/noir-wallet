@@ -3,7 +3,10 @@ import type { PortfolioReadModel, PortfolioAssetView } from '@/core/portfolio'
 import nearLogo from '@/images/figma-near-confidential.svg'
 import { resolveEvmChainIconAlias } from '@/config/icons'
 import type { IntentsManagedAsset } from '@/core/services/intents-managed-assets'
-import type { ConfidentialFundingReview } from '@/core/services/confidential-funding'
+import {
+  CONFIDENTIAL_SESSION_REQUIRED_ERROR,
+  type ConfidentialFundingReview
+} from '@/core/services/confidential-funding'
 import { formatBaseUnitAmount, formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import { classifyError } from '@/lib/errors'
 import { resolveChainIconAlias } from '@/lib/chain-icon'
@@ -51,7 +54,6 @@ import { buildShieldActionPath } from '@/popup/services/shield-action-selection'
 import { getSwapQuoteNotice } from '@/popup/services/swap-quote-error-message'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/popup/components/ui/dialog'
 import {
-  CONFIDENTIAL_PREVIEW_CONNECTION_ERROR,
   confidentialFundingClient,
   type PrepareConfidentialFundingRequest
 } from '@/popup/services/confidential-funding-client'
@@ -192,8 +194,6 @@ export function ConfidentialSendForm({
   const quoteReview = useQuoteReview()
   const preparedRef = useRef(prepared)
   preparedRef.current = prepared
-  const [previewGeneration, setPreviewGeneration] = useState(0)
-  const [recoveryPending, setRecoveryPending] = useState(false)
   const [refreshingReview, setRefreshingReview] = useState(false)
   const [busy, setBusy] = useState(false)
   const [uncertain, setUncertain] = useState(false)
@@ -212,14 +212,16 @@ export function ConfidentialSendForm({
   const confirmationAttempt = useRef<string | null>(null)
   const cancelledPlanId = useRef<string | null>(null)
   const reviewRequestId = useRef(0)
+  const hardware = activeAccount?.walletSource.kind === 'hardware'
   const {
     spendableBalances,
     loading: loadingBalances,
     connecting,
     errorCode: balanceErrorCode,
+    needsHardwareAuthorization,
     refreshBalances: loadBalances
   } = useShieldBalances({
-    hardware: activeAccount?.walletSource.kind === 'hardware',
+    hardware,
     active,
     enabled: canManageNear,
     scope: account ? { network, keyDomainId: account.walletId, accountId: account.accountId } : null
@@ -254,7 +256,6 @@ export function ConfidentialSendForm({
     if (!active) {
       setRecipientPickerOpen(false)
       setNetworkPickerOpen(false)
-      setRecoveryPending(false)
     }
   }, [active])
 
@@ -280,7 +281,6 @@ export function ConfidentialSendForm({
     setRecipientPickerOpen(false)
     setNetworkPickerOpen(false)
     setPrepared(null)
-    setRecoveryPending(false)
     setRefreshingReview(false)
     setBusy(false)
     setUncertain(false)
@@ -290,7 +290,6 @@ export function ConfidentialSendForm({
 
   useEffect(() => {
     setError(null)
-    setRecoveryPending(false)
   }, [draftKey])
 
   useEffect(() => {
@@ -482,12 +481,8 @@ export function ConfidentialSendForm({
     applyRouteSelection(source.asset.asset.id, destination?.chain.chain.id ?? source.chain.chain.id)
   }, [catalogSettled, awaitingCatalog, source, destination, applyRouteSelection])
   const availableRaw = shieldFundingAvailableRaw(source, displayBalances)
-  const balanceAuthorizationRequired = balanceErrorCode === 'authorization_required'
-  const balanceErrorMessage = balanceAuthorizationRequired
-    ? 'Connect your Shield account to load balances.'
-    : balanceErrorCode === 'account_unavailable'
-      ? 'Unable to access your Shield account.'
-      : 'Unable to load Shield balances.'
+  const connectShieldRequired =
+    hardware && (needsHardwareAuthorization || error === CONFIDENTIAL_SESSION_REQUIRED_ERROR)
   const displayedAsset = source?.asset ?? initialAsset
   const amountState =
     source && displayBalances
@@ -535,7 +530,6 @@ export function ConfidentialSendForm({
     if (
       !account ||
       !canManageNear ||
-      !spendableBalances ||
       !source ||
       !destination ||
       !previewAmountRaw ||
@@ -557,7 +551,6 @@ export function ConfidentialSendForm({
     account?.walletId,
     account?.accountId,
     canManageNear,
-    spendableBalances,
     source,
     destination,
     previewAmountRaw,
@@ -570,10 +563,7 @@ export function ConfidentialSendForm({
     loading: previewLoading,
     error: previewError,
     retry: retryPreview
-  } = useConfidentialFundingPreview(
-    active ? previewRequest : null,
-    `${scopeKey}:${previewGeneration}`
-  )
+  } = useConfidentialFundingPreview(active ? previewRequest : null, scopeKey)
   const previewNotice = getSwapQuoteNotice(previewError)
   const previewFee =
     source && destination && previewRequest && preview && preview.expiresAt > Date.now()
@@ -599,7 +589,6 @@ export function ConfidentialSendForm({
   }
   const openActivity = (transactionId: string) => {
     if (!scopeStillCurrent() || !account) return
-    void loadBalances(false)
     preparedRef.current = null
     setPrepared(null)
     quoteReview.reset()
@@ -635,29 +624,18 @@ export function ConfidentialSendForm({
         : undefined
     )
   }
-  const refreshBalances = async () => {
-    if (!account || !canManageNear || connecting || !scopeStillCurrent()) return
-    const requestedDraftKey = draftKey
-    setRecoveryPending(true)
-    try {
-      const refreshed = await loadBalances()
-      if (!scopeStillCurrent() || latestDraftKey.current !== requestedDraftKey) return
-      if (refreshed) {
-        setPreviewGeneration(value => value + 1)
-        setError(null)
-      }
-    } catch {
-      if (scopeStillCurrent() && latestDraftKey.current === requestedDraftKey)
-        setError('Unable to load Shield balances.')
-    } finally {
-      if (scopeStillCurrent() && latestDraftKey.current === requestedDraftKey)
-        setRecoveryPending(false)
+  const connectShield = async () => {
+    if (!connectShieldRequired || connecting || !scopeStillCurrent()) return
+    setError(CONFIDENTIAL_SESSION_REQUIRED_ERROR)
+    if ((await loadBalances(true)) && scopeStillCurrent()) {
+      setError(current => (current === CONFIDENTIAL_SESSION_REQUIRED_ERROR ? null : current))
     }
   }
   const prepare = async () => {
     if (
       !account ||
       !canManageNear ||
+      !spendableBalances ||
       !source ||
       !destination ||
       !amountState?.amountRaw ||
@@ -665,9 +643,7 @@ export function ConfidentialSendForm({
       !previewRequest ||
       !preview ||
       preview.expiresAt <= Date.now() + 5_000 ||
-      recoveryPending ||
-      Boolean(error) ||
-      Boolean(balanceErrorCode) ||
+      connectShieldRequired ||
       busy ||
       !scopeStillCurrent()
     )
@@ -722,12 +698,7 @@ export function ConfidentialSendForm({
     } catch (cause) {
       if (scopeStillCurrent() && latestDraftKey.current === submittedDraftKey) {
         quoteReview.reset()
-        setRecoveryPending(true)
         setError(cause instanceof Error ? cause.message : `${actionLabel} quote unavailable`)
-        setPreviewGeneration(value => value + 1)
-        await loadBalances(false).catch(() => false)
-        if (scopeStillCurrent() && latestDraftKey.current === submittedDraftKey)
-          setRecoveryPending(false)
       }
     } finally {
       if (mounted.current && latestScope.current === scopeKey && latestEntry.current === entryKey)
@@ -840,7 +811,7 @@ export function ConfidentialSendForm({
           preparedRef.current = null
           setPrepared(null)
           quoteReview.reset()
-          setPreviewGeneration(value => value + 1)
+          retryPreview()
         }
         setError(cause instanceof Error ? cause.message : `${actionLabel} quote unavailable`)
       }
@@ -1192,33 +1163,25 @@ export function ConfidentialSendForm({
       }
     />
   )
-  const retryingBalance = connecting || recoveryPending
   let globalNotice: TransactionNoticeContent | null = null
-  if (balanceErrorCode) {
+  if (!spendableBalances && balanceErrorCode && !connectShieldRequired) {
     globalNotice = {
-      message: balanceErrorMessage,
-      tone: 'warning',
-      onRetry: () => void refreshBalances(),
-      retrying: retryingBalance,
-      retryLabel: balanceAuthorizationRequired ? 'Connect' : 'Refresh balances'
+      message:
+        balanceErrorCode === 'account_unavailable'
+          ? 'Unable to access your Shield account.'
+          : 'Unable to load Shield balances.',
+      tone: 'warning'
     }
   } else if (!recipientError && !amountState?.error) {
-    if (error) {
+    if (error && !connectShieldRequired) {
       globalNotice = {
-        message: classifyError(error).userMessage,
-        onRetry: () => void refreshBalances(),
-        retrying: retryingBalance
+        message: classifyError(error).userMessage
       }
     } else if (!previewLoading && previewError) {
-      const needsBalanceRefresh = previewError === CONFIDENTIAL_PREVIEW_CONNECTION_ERROR
       globalNotice = {
-        message: needsBalanceRefresh
-          ? 'Shield balances need to be updated.'
-          : (previewNotice ?? classifyError(previewError).userMessage),
+        message: previewNotice ?? classifyError(previewError).userMessage,
         tone: previewNotice ? 'muted' : 'warning',
-        onRetry: needsBalanceRefresh ? () => void refreshBalances() : retryPreview,
-        retrying: retryingBalance,
-        retryLabel: needsBalanceRefresh ? 'Refresh balances' : undefined
+        onRetry: retryPreview
       }
     }
   }
@@ -1311,21 +1274,22 @@ export function ConfidentialSendForm({
         globalNotice={globalNotice}
         footer={
           <SendFormActions
-            loading={busy || previewLoading}
+            continueLabel={connectShieldRequired ? 'Connect Shield' : undefined}
+            loading={connectShieldRequired ? connecting : busy || previewLoading}
             disabled={
-              !canManageNear ||
-              !spendableBalances ||
-              !source ||
-              !destination ||
-              !amountState?.amountRaw ||
-              !recipientValid ||
-              !preview ||
-              previewLoading ||
-              recoveryPending ||
-              Boolean(error) ||
-              Boolean(balanceErrorCode)
+              connectShieldRequired
+                ? connecting || busy
+                : !canManageNear ||
+                  !spendableBalances ||
+                  !source ||
+                  !destination ||
+                  !amountState?.amountRaw ||
+                  !recipientValid ||
+                  !preview ||
+                  previewLoading ||
+                  busy
             }
-            onContinue={() => void prepare()}
+            onContinue={() => void (connectShieldRequired ? connectShield() : prepare())}
           />
         }
       >

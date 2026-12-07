@@ -692,7 +692,6 @@ function DepositWithdrawForm({
     hardware: hardwareShield,
     active: usesConfidentialBalances || shieldPickerOpen,
     enabled: canLoadShield,
-    retryInBackground: true,
     scope: effective
       ? { network: currentNetwork, keyDomainId: effective.walletId, accountId: effective.accountId }
       : null

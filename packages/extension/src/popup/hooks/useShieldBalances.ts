@@ -12,15 +12,13 @@ export function useShieldBalances({
   enabled,
   scope,
   hardware,
-  authorizationPath,
-  retryInBackground = false
+  authorizationPath
 }: Readonly<{
   active: boolean
   enabled: boolean
   scope: BalanceScope | null
   hardware: boolean
   authorizationPath?: string
-  retryInBackground?: boolean
 }>) {
   const { pathname, search } = useLocation()
   const network = useWalletStore(state => state.currentNetwork)
@@ -33,7 +31,7 @@ export function useShieldBalances({
       enabled: balanceEnabled,
       autoRefresh: false,
       confidentialAuthorize: !hardware,
-      retryConfidentialInBackground: retryInBackground
+      retryConfidentialInBackground: true
     }
   )
   const [hardwareTab, setHardwareTab] = useState<{ scopeKey: string; error?: string } | null>(null)

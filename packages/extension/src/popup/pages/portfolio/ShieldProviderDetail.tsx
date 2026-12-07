@@ -131,8 +131,7 @@ function ShieldProviderContent() {
     enabled: canManageNear,
     scope: account
       ? { network: currentNetwork, keyDomainId: account.walletId, accountId: account.accountId }
-      : null,
-    retryInBackground: true
+      : null
   })
   const zcashVaultEntry = resolveShieldZcashVaultEntry({
     network: currentNetwork,

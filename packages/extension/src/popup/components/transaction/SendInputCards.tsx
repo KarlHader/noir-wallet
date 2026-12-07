@@ -118,11 +118,13 @@ export function SendFormActions({
   onContinue,
   disabled,
   loading,
+  continueLabel,
   privacy
 }: {
   readonly onContinue: () => void
   readonly disabled: boolean
   readonly loading?: boolean
+  readonly continueLabel?: string
   readonly privacy?: { readonly checked: boolean; readonly onChange: () => void }
 }) {
   const { t, copy } = useSendCopy()
@@ -152,7 +154,7 @@ export function SendFormActions({
         isLoading={loading}
         onClick={onContinue}
       >
-        {t('continue')}
+        {continueLabel ? copy(continueLabel) : t('continue')}
       </Button>
     </>
   )

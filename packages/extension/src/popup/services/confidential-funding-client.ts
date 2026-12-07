@@ -27,8 +27,6 @@ export type ExternalShieldDeposit = Omit<StoredExternalShieldDeposit, 'quote'> &
   Readonly<{ minimumInputRaw?: string; quoteAppFeeBps?: number }>
 export type { CreateExternalShieldDepositInput, ExternalShieldDepositScope }
 
-export { CONFIDENTIAL_SESSION_REQUIRED_ERROR as CONFIDENTIAL_PREVIEW_CONNECTION_ERROR } from '@/core/services/confidential-funding'
-
 export interface PrepareConfidentialFundingRequest {
   readonly purpose?: ConfidentialFundingPlan['purpose']
   readonly network: Network
