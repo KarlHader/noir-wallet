@@ -1,7 +1,7 @@
 import { useDeferredValue, useMemo, useState, type ReactNode } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { Icon } from '@iconify/react'
-import { formatSymbol } from '@/lib/format'
+import { formatShieldSymbol } from '@/lib/format'
 import providerPlaceholder from '@/images/figma-receive-provider.svg'
 import { resolveChainIconAlias } from '@/lib/chain-icon'
 import { ChainIcon } from '@/popup/components/common/ChainIcon'
@@ -45,7 +45,7 @@ function receiveTokenIcon(token: ShieldReceiveToken) {
   ) : (
     <TokenIcon
       assetId={token.routes[0]?.assetId}
-      symbol={formatSymbol(token.symbol)}
+      symbol={formatShieldSymbol(token.symbol)}
       icon={token.iconUrl}
       size={32}
     />
@@ -105,7 +105,7 @@ function ShieldReceiveTokenList({
             >
               {receiveTokenIcon(token)}
               <span className="min-w-0 flex-1 text-sm font-medium">
-                {formatSymbol(token.symbol)}
+                {formatShieldSymbol(token.symbol)}
                 {token.subtitle && (
                   <span
                     className="block truncate text-xs font-normal text-muted"
@@ -295,7 +295,7 @@ function ShieldReceiveForm({
             icon={token && receiveTokenIcon(token)}
             placeholderIcon={<Icon icon="lucide:coins" width={16} />}
             label={token ? 'Token' : 'Select token'}
-            value={token ? formatSymbol(token.symbol) : undefined}
+            value={token ? formatShieldSymbol(token.symbol) : undefined}
           />
         </button>
         <button
