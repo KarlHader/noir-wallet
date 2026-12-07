@@ -237,6 +237,7 @@ function costs() {
   return {
     chainId,
     minGasPurchasePriceRaw: minimumGasPrice.toString(),
+    accountCreationChargeRaw: '0',
     storageAmountPerByteRaw: storagePrice.toString(),
     actionReceiptCreation: {
       executionGas: '108059500000',
@@ -254,6 +255,16 @@ function costs() {
       sendSirGas: '0'
     },
     addFullAccessKey: {
+      executionGas: '0',
+      sendNotSirGas: '0',
+      sendSirGas: '0'
+    },
+    functionCall: {
+      executionGas: '0',
+      sendNotSirGas: '0',
+      sendSirGas: '0'
+    },
+    functionCallPerByte: {
       executionGas: '0',
       sendNotSirGas: '0',
       sendSirGas: '0'
@@ -825,7 +836,7 @@ test('prepares a USDT confidential deposit from the token balance', async () => 
   ).rejects.toMatchObject({ code: 'insufficient-funds' })
 })
 
-test('previews NEAR cluster gas from the same maximum fee without an access key', async () => {
+test('previews the NEAR cluster network fee without an access key', async () => {
   const amountRaw = (3n * oneNear).toString()
   const state = {
     calls: [],
@@ -855,8 +866,16 @@ test('previews NEAR cluster gas from the same maximum fee without an access key'
     amountRaw,
     rpc: rpc(state)
   })
-  expect(fee).toBe(prepared.maximumFeeYocto)
-  expect(fee).toBe((NEAR_WRAP_DEPOSIT_GAS + NEAR_FT_TRANSFER_GAS) * minimumGasPrice + '')
+  const receiptGas = 108_059_500_000n
+  const simpleExecutionGas = 1_000_000_000_000n
+  const expectedSimpleFee = actionCount =>
+    ((receiptGas * 2n + simpleExecutionGas * BigInt(actionCount)) * gasPrice).toString()
+  expect(fee).toBe(prepared.expectedFeeYocto)
+  expect(fee).toBe(expectedSimpleFee(2))
+  expect(prepared.maximumFeeYocto).toBe(
+    ((NEAR_WRAP_DEPOSIT_GAS + NEAR_FT_TRANSFER_GAS) * minimumGasPrice).toString()
+  )
+  expect(BigInt(fee) < BigInt(prepared.maximumFeeYocto)).toBe(true)
   expect(state.calls.some(call => call.startsWith('key:') || call.startsWith('account:'))).toBe(
     false
   )
@@ -890,7 +909,8 @@ test('previews NEAR cluster gas from the same maximum fee without an access key'
       amountRaw,
       rpc: rpc(wrappedState)
     })
-  ).resolves.toBe(wrappedPrepared.maximumFeeYocto)
+  ).resolves.toBe(wrappedPrepared.expectedFeeYocto)
+  expect(wrappedPrepared.expectedFeeYocto).toBe(expectedSimpleFee(1))
   expect(wrappedPrepared.maximumFeeYocto).toBe((NEAR_FT_TRANSFER_GAS * minimumGasPrice).toString())
 
   const unregistered = {
@@ -918,8 +938,9 @@ test('previews NEAR cluster gas from the same maximum fee without an access key'
     amountRaw: '100000',
     rpc: rpc(unregistered)
   })
-  expect(unregisteredFee).toBe(unregisteredPrepared.maximumFeeYocto)
-  expect(unregisteredFee).toBe(
+  expect(unregisteredFee).toBe(unregisteredPrepared.expectedFeeYocto)
+  expect(unregisteredFee).toBe(expectedSimpleFee(2))
+  expect(unregisteredPrepared.maximumFeeYocto).toBe(
     ((NEAR_STORAGE_DEPOSIT_GAS + NEAR_FT_TRANSFER_GAS) * minimumGasPrice).toString()
   )
   expect(unregistered.calls).not.toContain(`balance:${usdtContractId}:${signerId}`)
@@ -939,5 +960,6 @@ test('previews NEAR cluster gas from the same maximum fee without an access key'
     amountRaw: '100000',
     rpc: rpc(registeredRecipient)
   })
-  expect(registeredFee).toBe((NEAR_FT_TRANSFER_GAS * minimumGasPrice).toString())
+  expect(registeredFee).toBe(expectedSimpleFee(1))
+  expect(BigInt(registeredFee) < NEAR_FT_TRANSFER_GAS * minimumGasPrice).toBe(true)
 })

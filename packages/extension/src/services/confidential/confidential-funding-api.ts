@@ -158,6 +158,12 @@ function positiveRaw(value: unknown, label: string): string {
   return value
 }
 
+/** One whole token, used when a bridge floor of zero cannot be quoted. */
+function oneWholeTokenRaw(decimals: number): string | undefined {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) return undefined
+  return (10n ** BigInt(decimals)).toString()
+}
+
 function optionalRaw(value: unknown): string | undefined {
   return typeof value === 'string' && /^\d+$/.test(value) ? value : undefined
 }
@@ -985,6 +991,7 @@ export class ConfidentialFundingApi {
     readonly refundTo: string
     readonly slippageBps: number
     readonly viewer: OneClickViewer
+    readonly decimals: number
   }): Promise<ConfidentialQuote> {
     const normalized = normalizeNearConfidentialQuote({
       originAsset: input.originAsset,
@@ -1035,12 +1042,13 @@ export class ConfidentialFundingApi {
       }
       minimumInputRaw = quote.quote.minAmountIn!
     } catch (error) {
-      const minimum =
+      const reported =
         error instanceof ConfidentialFundingApiError && error.status === 400
           ? error.message.match(
-              /amount is too low for bridge,?\s*try at least ([1-9][0-9]*)\b/i
+              /amount is too low for bridge,?\s*try at least (0|[1-9][0-9]*)\b/i
             )?.[1]
           : undefined
+      const minimum = reported === '0' ? oneWholeTokenRaw(input.decimals) : reported
       if (!minimum || minimum.length > 78 || BigInt(minimum) <= BigInt(request.amount)) throw error
       minimumInputRaw = minimum
     }

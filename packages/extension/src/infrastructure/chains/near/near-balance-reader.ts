@@ -190,33 +190,14 @@ export async function readNearBalances(
   if (native.blockHash.length === 0) {
     throw new Error('NEAR missing-account projection requires a final block')
   }
-  const tokens = await mapWithConcurrency(
-    account === null ? [] : tokenDefinitions,
-    async definition => {
-      const indexedBalance = indexedTokenBalances?.get(definition.contractId)
-      if (indexedTokenBalances && indexedBalance?.amountRaw !== null) {
-        return Object.freeze({
-          assetId: createAssetId(
-            parsedChainId.id,
-            'nep141',
-            nearContractAssetReference(definition.contractId)
-          ),
-          contractId: definition.contractId,
-          symbol: definition.symbol,
-          decimals: definition.decimals,
-          amountRaw: indexedBalance?.amountRaw ?? '0',
-          blockHash: native.blockHash,
-          blockHeight: indexedBalance?.lastUpdateBlockHeight ?? native.blockHeight
-        })
-      }
-      const balance = await input.rpc.getFungibleTokenBalance(
-        definition.contractId,
-        accountId,
-        input.signal
-      )
-      if (balance.contractId !== definition.contractId || balance.accountId !== accountId) {
-        throw new Error('NEAR fungible token response identity mismatch')
-      }
+  // NEP-141 balances live on the token contract, so a missing implicit account can
+  // still hold them. A successful index is complete: omitted tokens are zero, and
+  // ft_balance_of runs only when the index is unavailable or a row has no amount.
+  const tokens = await mapWithConcurrency(tokenDefinitions, async definition => {
+    const indexedBalance = indexedTokenBalances?.get(definition.contractId)
+    const indexedAmount = indexedBalance?.amountRaw
+    const useIndexedAmount = indexedTokenBalances !== null && indexedAmount !== null
+    if (useIndexedAmount) {
       return Object.freeze({
         assetId: createAssetId(
           parsedChainId.id,
@@ -226,12 +207,33 @@ export async function readNearBalances(
         contractId: definition.contractId,
         symbol: definition.symbol,
         decimals: definition.decimals,
-        amountRaw: balance.amountRaw,
-        blockHash: balance.blockHash,
-        blockHeight: balance.blockHeight
+        amountRaw: indexedAmount ?? '0',
+        blockHash: native.blockHash,
+        blockHeight: indexedBalance?.lastUpdateBlockHeight ?? native.blockHeight
       })
     }
-  )
+    const balance = await input.rpc.getFungibleTokenBalance(
+      definition.contractId,
+      accountId,
+      input.signal
+    )
+    if (balance.contractId !== definition.contractId || balance.accountId !== accountId) {
+      throw new Error('NEAR fungible token response identity mismatch')
+    }
+    return Object.freeze({
+      assetId: createAssetId(
+        parsedChainId.id,
+        'nep141',
+        nearContractAssetReference(definition.contractId)
+      ),
+      contractId: definition.contractId,
+      symbol: definition.symbol,
+      decimals: definition.decimals,
+      amountRaw: balance.amountRaw,
+      blockHash: balance.blockHash,
+      blockHeight: balance.blockHeight
+    })
+  })
   const updatedAt = (input.now ?? Date.now)()
   if (!Number.isSafeInteger(updatedAt) || updatedAt < 0) {
     throw new Error('Invalid NEAR balance timestamp')

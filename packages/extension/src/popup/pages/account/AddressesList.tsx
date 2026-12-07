@@ -369,17 +369,13 @@ function AddressNetworkGroup({
       >
         {icon}
         <div className="min-w-0 flex-1">
-          <h2 className="flex items-center gap-1.5 text-base font-medium leading-[21px] text-foreground">
+          <h2 className="flex min-w-0 items-center gap-1.5 text-base font-medium leading-[21px] text-foreground">
             <span className="truncate">{displayName}</span>
-            <span className="shrink-0 rounded bg-private/15 px-1.5 py-0.5 text-xs text-private">
-              Incognito
-            </span>
           </h2>
           <AddressValue
             value={nearIncognito.address}
             className="mt-0.5 block text-xs leading-4 text-muted"
           />
-          <p className="mt-1 text-xs leading-4 text-muted">{nearIncognito.notice}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <button

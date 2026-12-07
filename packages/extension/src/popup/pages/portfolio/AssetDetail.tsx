@@ -7,6 +7,7 @@ import { portfolioMessages } from '@/popup/i18n/portfolio-messages'
 import Big from '@/lib/big'
 import { parseAssetId } from '@/core/chains/registry'
 import { supportsEvmPrivateExecution } from '@/core/chains/evm'
+import { resolveEvmFeatureRuntimePolicy } from '@/core/chains/feature-runtime-policy'
 import { resolveConfidentialIdentity } from '@/core/accounts/confidential-identity'
 import type { ActivityItem } from '@/core/activity'
 import { findAssetPrice } from '@/core/prices'
@@ -67,6 +68,7 @@ import {
   formatChainAssetExplorerUrl
 } from '@/popup/services/chain-explorer'
 import { useNavigate } from '@/popup/provider/Router'
+import { resolveHomeActionAvailability } from '@/popup/services/home-action-availability'
 import { canCompleteIncognitoSetup } from '@/popup/services/incognito-card-availability'
 import { useActiveAccountNetworks } from '@/popup/hooks/useActiveAccountNetworks'
 import { useIncognitoSetup } from '@/popup/hooks/useIncognitoSetup'
@@ -292,6 +294,15 @@ export function AssetDetail() {
     evmAccountNetwork?.privateExecutionAddress &&
     evmMainAddress
   )
+  const evmOperationsEnabled = resolveEvmFeatureRuntimePolicy(
+    __ENABLED_CHAIN_FEATURE_FLAGS__
+  ).newOperationsEnabled
+  const moveAndSwapActions = resolveHomeActionAvailability({
+    account: storageV2Account ?? null,
+    mainnet: currentNetwork === 'mainnet',
+    evmOperationsEnabled,
+    enabledFlags: __ENABLED_CHAIN_FEATURE_FLAGS__
+  })
   const shieldChainIds = getShieldTransferChainIds(storageV2Account, currentNetwork === 'mainnet')
   // Chain membership only. NEAR shield login opens near-confidential actions below.
   const evmShieldEligible = Boolean(chain && shieldChainIds.includes(chain.chain.id))
@@ -408,6 +419,28 @@ export function AssetDetail() {
       { state: { moveAssetHint } }
     )
   }
+  // NEAR Incognito cannot call handlePrivateTransfer: that handler returns
+  // immediately unless the account can move an EVM balance privately.
+  const openNearPrivateTransfer = (intent: BalanceTransferIntent) => {
+    if (!asset || !moveAndSwapActions.canDepositWithdrawNear) return
+    const moveAssetHint = {
+      scope: `${currentNetwork}:${effectiveWalletId ?? ''}:${effectiveAccountId ?? ''}:${chainEndpointRuntimeKey}`,
+      assetId: asset.asset.id,
+      symbol: asset.metadata.symbol,
+      iconUrl: asset.metadata.iconUrl
+    }
+    navigate(
+      `/transfer?${new URLSearchParams({
+        assetId: asset.asset.id,
+        entry: 'asset-detail',
+        from: intent === 'deposit' ? 'public' : 'private',
+        to: intent === 'deposit' ? 'private' : 'public',
+        mode: 'private',
+        intent
+      })}`,
+      { state: { moveAssetHint } }
+    )
+  }
   const quote = asset ? findAssetPrice(displayPrices, asset.asset.id) : undefined
   const explorerUrl =
     asset && chain ? formatChainAssetExplorerUrl(chain.chain.id, asset.asset, currentNetwork) : ''
@@ -484,7 +517,6 @@ export function AssetDetail() {
       query.set('sourceAccountId', effectiveAccountId)
     }
     if (domain === 'private') query.set('mode', 'private')
-    if (chain.chain.family === 'near' && domain === 'private') query.set('source', 'incognito')
     if (chain.chain.family === 'evm') {
       if (domain === 'public') query.set('sourceMode', 'main')
     }
@@ -578,16 +610,16 @@ export function AssetDetail() {
     ...(domain === 'private' && chain?.chain.family === 'near'
       ? [
           {
-            action: 'send' as const,
-            label: 'Send',
-            disabled: !canSend,
-            onClick: () => handleSend('private')
+            action: 'deposit' as const,
+            label: 'Deposit',
+            disabled: !moveAndSwapActions.canDepositWithdrawNear,
+            onClick: () => openNearPrivateTransfer('deposit')
           },
           {
-            action: 'receive' as const,
-            label: 'Receive',
-            disabled: !canReceive,
-            onClick: () => handleReceive('incognito')
+            action: 'withdraw' as const,
+            label: 'Withdraw',
+            disabled: !moveAndSwapActions.canDepositWithdrawNear,
+            onClick: () => openNearPrivateTransfer('withdraw')
           }
         ]
       : []),
@@ -610,6 +642,9 @@ export function AssetDetail() {
       label: 'Swap',
       disabled:
         !canSwap ||
+        (domain === 'private' &&
+          chain?.chain.family === 'near' &&
+          !moveAndSwapActions.canSwapPrivate) ||
         (domain === 'private' && chain?.chain.family !== 'near' && !privateTransferEligible),
       onClick: () => handleSwap(domain)
     }
@@ -1142,21 +1177,21 @@ export function AssetDetail() {
               chain.chain.family === 'near' ? (
                 <>
                   <WalletActionButton
-                    icon={<WalletActionIcon action="send" />}
-                    label="Send"
-                    disabled={!canSend}
-                    onClick={() => handleSend('private')}
+                    icon={<WalletActionIcon action="deposit" />}
+                    label="Deposit"
+                    disabled={!moveAndSwapActions.canDepositWithdrawNear}
+                    onClick={() => openNearPrivateTransfer('deposit')}
                   />
                   <WalletActionButton
-                    icon={<WalletActionIcon action="receive" />}
-                    label="Receive"
-                    disabled={!canReceive}
-                    onClick={() => handleReceive('incognito')}
+                    icon={<WalletActionIcon action="withdraw" />}
+                    label="Withdraw"
+                    disabled={!moveAndSwapActions.canDepositWithdrawNear}
+                    onClick={() => openNearPrivateTransfer('withdraw')}
                   />
                   <WalletActionButton
                     icon={<WalletActionIcon action="swap" />}
                     label="Swap"
-                    disabled={!canSwap}
+                    disabled={!canSwap || !moveAndSwapActions.canSwapPrivate}
                     onClick={() => handleSwap('private')}
                   />
                 </>

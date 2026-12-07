@@ -12,6 +12,7 @@ import type { NearGasCostComponents, NearReadRpc } from './near-rpc-types'
 import { NEAR_FT_TRANSFER_GAS as FUNGIBLE_TOKEN_TRANSFER_GAS } from '@/core/chains/near/near-intents-deposit-actions'
 import { nearAccountStorageReserveYocto } from '@/core/chains/near/near-native-reserve'
 import { encodeNearFunctionArgs } from './near-rpc-codecs'
+import { nearExpectedNetworkFeeFromConfig, nearFunctionCallArgBytes } from './near-network-fee'
 import {
   parsePreparedNearIntentsDeposit,
   type PreparedNearIntentsDeposit
@@ -90,6 +91,7 @@ export interface PreparedNearNativeTransfer {
   readonly receiverId: string
   readonly depositYocto: string
   readonly estimatedFeeYocto: string
+  readonly expectedFeeYocto: string
   readonly maximumFeeYocto: string
   readonly storageReserveYocto: string
   readonly totalRequiredYocto: string
@@ -129,6 +131,7 @@ export interface PreparedNearTokenTransfer {
   readonly contractId: string
   readonly amountRaw: string
   readonly estimatedFeeYocto: string
+  readonly expectedFeeYocto: string
   readonly maximumFeeYocto: string
   readonly storageReserveYocto: string
   readonly totalRequiredYocto: string
@@ -194,6 +197,7 @@ export function parsePreparedNearNativeTransfer(value: unknown): PreparedNearNat
       'receiverId',
       'depositYocto',
       'estimatedFeeYocto',
+      'expectedFeeYocto',
       'maximumFeeYocto',
       'storageReserveYocto',
       'totalRequiredYocto',
@@ -216,6 +220,7 @@ export function parsePreparedNearNativeTransfer(value: unknown): PreparedNearNat
   const receiverId = parseNearAccountId(record.receiverId, 'Prepared NEAR receiver account ID')
   const deposit = parseUnsigned(record.depositYocto, MAXIMUM_U128, 'NEAR transfer amount')
   const estimatedFee = parseUnsigned(record.estimatedFeeYocto, MAXIMUM_U128, 'NEAR estimated fee')
+  const expectedFee = parseUnsigned(record.expectedFeeYocto, MAXIMUM_U128, 'NEAR network fee')
   const maximumFee = parseUnsigned(record.maximumFeeYocto, MAXIMUM_U128, 'NEAR maximum fee')
   const storageReserve = parseUnsigned(
     record.storageReserveYocto,
@@ -226,6 +231,7 @@ export function parsePreparedNearNativeTransfer(value: unknown): PreparedNearNat
   if (
     deposit === 0n ||
     estimatedFee > maximumFee ||
+    expectedFee > maximumFee ||
     totalRequired !== deposit + maximumFee + storageReserve
   ) {
     throw new Error('Prepared NEAR transfer has invalid debit fields')
@@ -273,6 +279,7 @@ export function parsePreparedNearNativeTransfer(value: unknown): PreparedNearNat
     receiverId,
     depositYocto: deposit.toString(),
     estimatedFeeYocto: estimatedFee.toString(),
+    expectedFeeYocto: expectedFee.toString(),
     maximumFeeYocto: maximumFee.toString(),
     storageReserveYocto: storageReserve.toString(),
     totalRequiredYocto: totalRequired.toString(),
@@ -295,6 +302,7 @@ export function parsePreparedNearTokenTransfer(value: unknown): PreparedNearToke
       'contractId',
       'amountRaw',
       'estimatedFeeYocto',
+      'expectedFeeYocto',
       'maximumFeeYocto',
       'storageReserveYocto',
       'totalRequiredYocto',
@@ -328,6 +336,7 @@ export function parsePreparedNearTokenTransfer(value: unknown): PreparedNearToke
   }
   const amount = parseUnsigned(record.amountRaw, MAXIMUM_U128, 'NEAR token transfer amount')
   const estimatedFee = parseUnsigned(record.estimatedFeeYocto, MAXIMUM_U128, 'NEAR estimated fee')
+  const expectedFee = parseUnsigned(record.expectedFeeYocto, MAXIMUM_U128, 'NEAR network fee')
   const maximumFee = parseUnsigned(record.maximumFeeYocto, MAXIMUM_U128, 'NEAR maximum fee')
   const storageReserve = parseUnsigned(
     record.storageReserveYocto,
@@ -338,6 +347,7 @@ export function parsePreparedNearTokenTransfer(value: unknown): PreparedNearToke
   if (
     amount === 0n ||
     estimatedFee > maximumFee ||
+    expectedFee > maximumFee ||
     totalRequired !== maximumFee + storageReserve + 1n
   ) {
     throw new Error('Prepared NEAR token transfer has invalid debit fields')
@@ -390,6 +400,7 @@ export function parsePreparedNearTokenTransfer(value: unknown): PreparedNearToke
     contractId,
     amountRaw: amount.toString(),
     estimatedFeeYocto: estimatedFee.toString(),
+    expectedFeeYocto: expectedFee.toString(),
     maximumFeeYocto: maximumFee.toString(),
     storageReserveYocto: storageReserve.toString(),
     totalRequiredYocto: totalRequired.toString(),
@@ -536,6 +547,15 @@ export async function prepareNearNativeTransfer(
     gasUnits * (gasPrice > minimumPurchasePrice ? gasPrice : minimumPurchasePrice),
     'NEAR maximum fee'
   )
+  const expectedFee = nearExpectedNetworkFeeFromConfig({
+    gasPriceYocto: gasPrice,
+    costs,
+    selfReceiver: signerId === receiverId,
+    implicitReceiver,
+    createsImplicitAccount: receiver === null,
+    actions: [{ kind: 'transfer' }]
+  })
+  if (expectedFee > maximumFee) throw new Error('NEAR network fee exceeds its prepaid maximum')
   const storageAmountPerByte = parseUnsigned(
     costs.storageAmountPerByteRaw,
     MAXIMUM_U128,
@@ -573,6 +593,7 @@ export async function prepareNearNativeTransfer(
     receiverId,
     depositYocto: deposit.toString(),
     estimatedFeeYocto: estimatedFee.toString(),
+    expectedFeeYocto: expectedFee.toString(),
     maximumFeeYocto: maximumFee.toString(),
     storageReserveYocto: storageReserve.toString(),
     totalRequiredYocto: totalRequired.toString(),
@@ -649,6 +670,21 @@ export async function prepareNearTokenTransfer(
       (gasPrice > minimumPurchasePrice ? gasPrice : minimumPurchasePrice),
     'NEAR maximum fee'
   )
+  const transferArgs = Object.freeze({ receiver_id: recipientId, amount: amount.toString() })
+  const expectedFee = nearExpectedNetworkFeeFromConfig({
+    gasPriceYocto: gasPrice,
+    costs,
+    selfReceiver: signerId === contractId,
+    actions: [
+      {
+        kind: 'function-call',
+        methodName: 'ft_transfer',
+        argsByteLength: nearFunctionCallArgBytes('ft_transfer', transferArgs),
+        attachedGas: FUNGIBLE_TOKEN_TRANSFER_GAS
+      }
+    ]
+  })
+  if (expectedFee > maximumFee) throw new Error('NEAR network fee exceeds its prepaid maximum')
   const storageAmountPerByte = parseUnsigned(
     costs.storageAmountPerByteRaw,
     MAXIMUM_U128,
@@ -695,6 +731,7 @@ export async function prepareNearTokenTransfer(
     contractId,
     amountRaw: amount.toString(),
     estimatedFeeYocto: estimatedFee.toString(),
+    expectedFeeYocto: expectedFee.toString(),
     maximumFeeYocto: maximumFee.toString(),
     storageReserveYocto: storageReserve.toString(),
     totalRequiredYocto: totalRequired.toString(),

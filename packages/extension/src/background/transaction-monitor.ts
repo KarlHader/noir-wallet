@@ -4,6 +4,7 @@ import { backgroundSwapTokenCatalog } from './swap-token-catalog'
 import { transactionRecorder } from './transaction-recorder'
 import { zcashTxMonitor } from './zcash-tx-monitor'
 import { formatChainName } from '@/lib/format'
+import { formatSwapReceiveSymbol } from '@/lib/swap-receive-symbol'
 import { loadTransactions } from '@/lib/indexed-db'
 import { safeBig } from '@/lib/big'
 import { ANALYTICS_EVENTS, trackEvent } from '@/background/analytics/reporter'
@@ -175,10 +176,19 @@ export class TransactionMonitor {
             {
               depositAddress,
               tokenInSymbol: 'ZEC',
-              tokenOutSymbol:
-                boundNativeQuote?.destinationSymbol ??
-                destinationToken?.symbol ??
-                (nativeSwap ? 'Token' : 'ZEC'),
+              tokenOutSymbol: boundNativeQuote
+                ? formatSwapReceiveSymbol({
+                    symbol: boundNativeQuote.destinationSymbol,
+                    blockchain: boundNativeQuote.destinationBlockchain,
+                    assetId:
+                      boundNativeQuote.destination.protocolAssetId ||
+                      boundNativeQuote.destination.assetId
+                  })
+                : destinationToken
+                  ? formatSwapReceiveSymbol(destinationToken)
+                  : nativeSwap
+                    ? 'Token'
+                    : 'ZEC',
               amountIn: transaction.amount,
               amountOut: nativeSwap
                 ? transaction.quoteBinding?.expectedAmountOut &&

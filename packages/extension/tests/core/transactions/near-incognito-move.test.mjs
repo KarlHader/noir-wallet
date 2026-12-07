@@ -225,6 +225,162 @@ test('public-private-move accepts a public NEAR sender and rejects the PEA', () 
   expect(publicRouteCalled).toBe(false)
 })
 
+test('public-private-send accepts an external NEAR recipient from a public sender', () => {
+  const quoteAccount = {
+    walletId: 'wallet',
+    accountId: 'account',
+    accountIndex: 0,
+    walletSource: { kind: 'software' },
+    networks: [
+      {
+        chainId: 'near:mainnet',
+        privateExecutionAddress: PEA,
+        addresses: [{ value: MAIN }, { value: 'carol.near' }]
+      }
+    ]
+  }
+  const noPea = {
+    ...quoteAccount,
+    networks: [
+      {
+        chainId: 'near:mainnet',
+        addresses: [{ value: MAIN }]
+      }
+    ]
+  }
+  const scope = { walletId: 'wallet', accountId: 'account' }
+  const external = 'bob.near'
+  const request = (tokenIn, tokenOut, sender, recipient = external) => ({
+    fromChain: 'near',
+    toChain: 'near',
+    tokenIn: { address: tokenIn },
+    tokenOut: { address: tokenOut },
+    sender,
+    recipient,
+    confidentiality: 'basic'
+  })
+  let publicRouteCalled = false
+  const rejectPublic = () => {
+    publicRouteCalled = true
+    throw new Error('public route')
+  }
+  for (const [tokenIn, tokenOut] of [
+    ['near', 'wrap.near'],
+    ['wrap.near', 'near'],
+    ['native', 'wrap.near'],
+    ['usdt.tether-token.near', 'usdt.tether-token.near']
+  ]) {
+    expect(() =>
+      assertNearPrivateQuoteRoute(
+        request(tokenIn, tokenOut, MAIN),
+        quoteAccount,
+        'public-private-send',
+        scope,
+        rejectPublic
+      )
+    ).not.toThrow()
+  }
+  expect(() =>
+    assertNearPrivateQuoteRoute(
+      request('near', 'wrap.near', 'carol.near', PEA),
+      quoteAccount,
+      'public-private-send',
+      undefined,
+      rejectPublic
+    )
+  ).not.toThrow()
+  expect(() =>
+    assertNearPrivateQuoteRoute(
+      request('near', 'wrap.near', MAIN),
+      noPea,
+      'public-private-send',
+      scope,
+      rejectPublic
+    )
+  ).not.toThrow()
+  expect(publicRouteCalled).toBe(false)
+  for (const [purpose, quote, message] of [
+    [
+      'public-private-send',
+      request('near', 'wrap.near', PEA),
+      'Public Confidential Send route is invalid.'
+    ],
+    [
+      'public-private-send',
+      request('near', 'wrap.near', MAIN, MAIN),
+      'Public Confidential Send route is invalid.'
+    ],
+    [
+      'public-private-send',
+      { ...request('near', 'wrap.near', MAIN), recipient: undefined },
+      'Public Confidential Send route is invalid.'
+    ],
+    [
+      'public-private-send',
+      request('near', 'wrap.near', MAIN, 'Bob.near'),
+      'Public Confidential Send route is invalid.'
+    ],
+    [
+      'public-private-send',
+      request('usdt.tether-token.near', 'wrap.near', MAIN),
+      'Public Confidential Send route is invalid.'
+    ],
+    [
+      'public-private-send',
+      request('usdc.omft.near', 'usdc.omft.near', MAIN),
+      'Public Confidential Send route is invalid.'
+    ],
+    [
+      'public-private-send',
+      request('usdc.omdep.near', 'usdc.omdep.near', MAIN),
+      'Public Confidential Send route is invalid.'
+    ],
+    [
+      'public-private-send',
+      { ...request('near', 'wrap.near', MAIN), confidentiality: undefined },
+      'Private quote account changed. Get a new quote.'
+    ],
+    [
+      'public-private-move',
+      request('near', 'wrap.near', MAIN),
+      'Private quote account changed. Get a new quote.'
+    ],
+    [
+      'confidential-funding',
+      request('near', 'wrap.near', MAIN),
+      'Private quote account changed. Get a new quote.'
+    ],
+    [
+      'private-transfer',
+      request('near', 'wrap.near', MAIN),
+      'Private quote account changed. Get a new quote.'
+    ]
+  ]) {
+    expect(() =>
+      assertNearPrivateQuoteRoute(quote, quoteAccount, purpose, scope, rejectPublic)
+    ).toThrow(message)
+  }
+  expect(() =>
+    assertNearPrivateQuoteRoute(
+      request('near', 'wrap.near', MAIN),
+      quoteAccount,
+      'public-private-send',
+      { walletId: 'wallet', accountId: 'other' },
+      rejectPublic
+    )
+  ).toThrow('Private quote account changed. Get a new quote.')
+  expect(() =>
+    assertNearPrivateQuoteRoute(
+      request('near', 'wrap.near', MAIN),
+      null,
+      'public-private-send',
+      scope,
+      rejectPublic
+    )
+  ).toThrow('Private quote account changed. Get a new quote.')
+  expect(publicRouteCalled).toBe(false)
+})
+
 test('flag-off and testnet expose no NEAR Move', () => {
   const funded = account()
   expect(nearIncognitoMoveExposed('mainnet', [])).toBe(false)

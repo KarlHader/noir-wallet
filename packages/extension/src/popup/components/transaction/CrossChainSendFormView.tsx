@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { QuoteFeeAmount } from './QuoteFeeAmount'
 import type { RheaSwapToken } from '@/core/services/rhea-swap'
 import { formatChainName, formatInsufficientBalance, formatSymbol } from '@/lib/format'
+import { formatSwapReceiveSymbol } from '@/lib/swap-receive-symbol'
 import { ChainSelector, type ChainSelectorOption } from '@/popup/components/common/ChainSelector'
 import { getSwapQuoteNotice } from '@/popup/services/swap-quote-error-message'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
@@ -194,7 +195,7 @@ export function CrossChainSendFormView({
           }
           estimatedReceive={
             !isQuoting && tokenOut && estimatedOut
-              ? { value: estimatedOut, symbol: formatSymbol(tokenOut.symbol) || sourceSymbol }
+              ? { value: estimatedOut, symbol: formatSwapReceiveSymbol(tokenOut) || sourceSymbol }
               : undefined
           }
         />

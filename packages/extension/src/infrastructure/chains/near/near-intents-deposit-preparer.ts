@@ -30,6 +30,8 @@ import {
 } from '@/core/chains/near/near-native-reserve'
 
 import { encodeNearFunctionArgs } from './near-rpc-codecs'
+import { nearExpectedNetworkFeeFromConfig, nearFunctionCallArgBytes } from './near-network-fee'
+import type { NearNativeTransferCostConfig } from './near-rpc-types'
 import { formatNearBalanceShortage } from './near-rpc-client'
 import type { NearReadRpc } from './near-rpc-types'
 import {
@@ -66,6 +68,7 @@ export interface PreparedNearConfidentialFungibleDeposit {
   readonly amountRaw: string
   readonly storageFeeYocto: string
   readonly estimatedFeeYocto: string
+  readonly expectedFeeYocto: string
   readonly maximumFeeYocto: string
   readonly storageReserveYocto: string
   readonly totalRequiredYocto: string
@@ -114,6 +117,7 @@ export interface PreparedNearIntentsDeposit {
   readonly wrapAmountYocto: string
   readonly storageFeeYocto: string
   readonly estimatedFeeYocto: string
+  readonly expectedFeeYocto: string
   readonly maximumFeeYocto: string
   readonly storageReserveYocto: string
   readonly totalRequiredYocto: string
@@ -159,6 +163,26 @@ function assertExactKeys(value: Record<string, unknown>, keys: readonly string[]
   ) {
     throw new Error(`${label} has invalid fields`)
   }
+}
+
+function expectedDepositFeeYocto(input: {
+  readonly gasPriceYocto: bigint
+  readonly costs: NearNativeTransferCostConfig
+  readonly selfReceiver: boolean
+  readonly actions: readonly NearIntentsDepositAction[]
+}): bigint {
+  const expected = nearExpectedNetworkFeeFromConfig({
+    gasPriceYocto: input.gasPriceYocto,
+    costs: input.costs,
+    selfReceiver: input.selfReceiver,
+    actions: input.actions.map(action => ({
+      kind: 'function-call' as const,
+      methodName: action.methodName,
+      argsByteLength: nearFunctionCallArgBytes(action.methodName, action.args),
+      attachedGas: BigInt(action.gas)
+    }))
+  })
+  return expected
 }
 
 function encodeAction(action: NearIntentsDepositAction): NearTransferAction {
@@ -260,6 +284,13 @@ export async function prepareNearIntentsDeposit(
     gasPriceYocto: gasPrice,
     minimumGasPurchasePriceYocto: minimumPurchasePrice
   })
+  const expectedFee = expectedDepositFeeYocto({
+    gasPriceYocto: gasPrice,
+    costs,
+    selfReceiver: signerId === plan.receiverId,
+    actions: plan.actions
+  })
+  if (expectedFee > maximumFee) throw new Error('NEAR network fee exceeds its prepaid maximum')
   const storageAmountPerByte = parseUnsigned(
     costs.storageAmountPerByteRaw,
     MAXIMUM_U128,
@@ -306,6 +337,7 @@ export async function prepareNearIntentsDeposit(
     wrapAmountYocto: plan.wrapAmountYocto.toString(),
     storageFeeYocto: plan.storageFeeYocto.toString(),
     estimatedFeeYocto: estimatedFee.toString(),
+    expectedFeeYocto: expectedFee.toString(),
     maximumFeeYocto: maximumFee.toString(),
     storageReserveYocto: storageReserve.toString(),
     totalRequiredYocto: totalRequired.toString(),
@@ -336,6 +368,7 @@ export function parsePreparedNearIntentsDeposit(value: unknown): PreparedNearInt
     'wrapAmountYocto',
     'storageFeeYocto',
     'estimatedFeeYocto',
+    'expectedFeeYocto',
     'maximumFeeYocto',
     'storageReserveYocto',
     'totalRequiredYocto',
@@ -383,6 +416,7 @@ export function parsePreparedNearIntentsDeposit(value: unknown): PreparedNearInt
   const wrapAmount = parseUnsigned(record.wrapAmountYocto, MAXIMUM_U128, 'NEAR wrap amount')
   const storageFee = parseUnsigned(record.storageFeeYocto, MAXIMUM_U128, 'NEAR storage deposit fee')
   const estimatedFee = parseUnsigned(record.estimatedFeeYocto, MAXIMUM_U128, 'NEAR estimated fee')
+  const expectedFee = parseUnsigned(record.expectedFeeYocto, MAXIMUM_U128, 'NEAR network fee')
   const maximumFee = parseUnsigned(record.maximumFeeYocto, MAXIMUM_U128, 'NEAR maximum fee')
   const storageReserve = parseUnsigned(
     record.storageReserveYocto,
@@ -392,6 +426,7 @@ export function parsePreparedNearIntentsDeposit(value: unknown): PreparedNearInt
   const totalRequired = parseUnsigned(record.totalRequiredYocto, MAXIMUM_U128, 'NEAR total debit')
   if (
     estimatedFee > maximumFee ||
+    expectedFee > maximumFee ||
     totalRequired !==
       maximumFee + storageReserve + wrapAmount + storageFee + NEAR_FT_TRANSFER_DEPOSIT_YOCTO
   ) {
@@ -506,6 +541,7 @@ export function parsePreparedNearIntentsDeposit(value: unknown): PreparedNearInt
     wrapAmountYocto: wrapAmount.toString(),
     storageFeeYocto: storageFee.toString(),
     estimatedFeeYocto: estimatedFee.toString(),
+    expectedFeeYocto: expectedFee.toString(),
     maximumFeeYocto: maximumFee.toString(),
     storageReserveYocto: storageReserve.toString(),
     totalRequiredYocto: totalRequired.toString(),
@@ -565,33 +601,9 @@ function classifyConfidentialDepositAsset(
   })
 }
 
-function prepaidActionFeeYocto(
-  actions: readonly { readonly gas: string }[],
-  gasPriceRaw: string,
-  minimumGasPurchasePriceRaw: string
-): string {
-  const gasUnits = actions.reduce(
-    (total, action) =>
-      checkedU128(
-        total + parseUnsigned(action.gas, MAXIMUM_U128, 'NEAR action gas'),
-        'NEAR action gas'
-      ),
-    0n
-  )
-  return nearPrepaidMaximumFeeYocto({
-    gasUnits,
-    gasPriceYocto: parseUnsigned(gasPriceRaw, MAXIMUM_U128, 'NEAR gas price'),
-    minimumGasPurchasePriceYocto: parseUnsigned(
-      minimumGasPurchasePriceRaw,
-      MAXIMUM_U128,
-      'NEAR minimum gas purchase price'
-    )
-  }).toString()
-}
-
 /**
- * Prepaid gas for a NEAR cluster deposit card.
- * Matches the prepared maximum fee without reading an access key or rejecting a low balance.
+ * Expected network fee for a NEAR cluster deposit card.
+ * Matches the prepared display fee without reading an access key or rejecting a low balance.
  */
 export async function estimateNearConfidentialDepositNetworkFee(input: {
   readonly chainId: string
@@ -645,7 +657,12 @@ export async function estimateNearConfidentialDepositNetworkFee(input: {
       recipientRegistered,
       wrapShortfall: asset.wrapShortfall
     })
-    return prepaidActionFeeYocto(plan.actions, gasPriceRaw, costs.minGasPurchasePriceRaw)
+    return expectedDepositFeeYocto({
+      gasPriceYocto: parseUnsigned(gasPriceRaw, MAXIMUM_U128, 'NEAR gas price'),
+      costs,
+      selfReceiver: signerId === plan.receiverId,
+      actions: plan.actions
+    }).toString()
   }
 
   const [gasPriceRaw, costs, recipientRegistered] = await Promise.all([
@@ -659,7 +676,12 @@ export async function estimateNearConfidentialDepositNetworkFee(input: {
     amountRaw: amount,
     recipientRegistered
   })
-  return prepaidActionFeeYocto(plan.actions, gasPriceRaw, costs.minGasPurchasePriceRaw)
+  return expectedDepositFeeYocto({
+    gasPriceYocto: parseUnsigned(gasPriceRaw, MAXIMUM_U128, 'NEAR gas price'),
+    costs,
+    selfReceiver: signerId === plan.receiverId,
+    actions: plan.actions
+  }).toString()
 }
 
 export async function prepareNearConfidentialFungibleDeposit(
@@ -740,6 +762,13 @@ export async function prepareNearConfidentialFungibleDeposit(
     gasPriceYocto: gasPrice,
     minimumGasPurchasePriceYocto: minimumPurchasePrice
   })
+  const expectedFee = expectedDepositFeeYocto({
+    gasPriceYocto: gasPrice,
+    costs,
+    selfReceiver: signerId === plan.receiverId,
+    actions: plan.actions
+  })
+  if (expectedFee > maximumFee) throw new Error('NEAR network fee exceeds its prepaid maximum')
   const storageAmountPerByte = parseUnsigned(
     costs.storageAmountPerByteRaw,
     MAXIMUM_U128,
@@ -771,6 +800,7 @@ export async function prepareNearConfidentialFungibleDeposit(
     amountRaw: amount.toString(),
     storageFeeYocto: plan.storageFeeYocto.toString(),
     estimatedFeeYocto: estimatedFee.toString(),
+    expectedFeeYocto: expectedFee.toString(),
     maximumFeeYocto: maximumFee.toString(),
     storageReserveYocto: storageReserve.toString(),
     totalRequiredYocto: totalRequired.toString(),
@@ -802,6 +832,7 @@ export function parsePreparedNearConfidentialFungibleDeposit(
     'amountRaw',
     'storageFeeYocto',
     'estimatedFeeYocto',
+    'expectedFeeYocto',
     'maximumFeeYocto',
     'storageReserveYocto',
     'totalRequiredYocto',
@@ -838,6 +869,7 @@ export function parsePreparedNearConfidentialFungibleDeposit(
   if (amount === 0n) throw new Error('NEAR fungible deposit amount must be greater than zero')
   const storageFee = parseUnsigned(record.storageFeeYocto, MAXIMUM_U128, 'NEAR storage deposit fee')
   const estimatedFee = parseUnsigned(record.estimatedFeeYocto, MAXIMUM_U128, 'NEAR estimated fee')
+  const expectedFee = parseUnsigned(record.expectedFeeYocto, MAXIMUM_U128, 'NEAR network fee')
   const maximumFee = parseUnsigned(record.maximumFeeYocto, MAXIMUM_U128, 'NEAR maximum fee')
   const storageReserve = parseUnsigned(
     record.storageReserveYocto,
@@ -848,6 +880,7 @@ export function parsePreparedNearConfidentialFungibleDeposit(
   if (
     (storageFee !== 0n && storageFee !== NEAR_STORAGE_DEPOSIT_YOCTO) ||
     estimatedFee > maximumFee ||
+    expectedFee > maximumFee ||
     totalRequired !== maximumFee + storageReserve + storageFee + NEAR_FT_TRANSFER_DEPOSIT_YOCTO
   ) {
     throw new Error('Invalid prepared NEAR fungible deposit debit')
@@ -939,6 +972,7 @@ export function parsePreparedNearConfidentialFungibleDeposit(
     amountRaw: amount.toString(),
     storageFeeYocto: storageFee.toString(),
     estimatedFeeYocto: estimatedFee.toString(),
+    expectedFeeYocto: expectedFee.toString(),
     maximumFeeYocto: maximumFee.toString(),
     storageReserveYocto: storageReserve.toString(),
     totalRequiredYocto: totalRequired.toString(),

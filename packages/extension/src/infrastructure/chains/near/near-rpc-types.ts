@@ -75,6 +75,7 @@ export interface NearGasCostComponents {
 export interface NearNativeTransferCostConfig {
   readonly chainId: string
   readonly minGasPurchasePriceRaw: string
+  readonly accountCreationChargeRaw: string
   readonly storageAmountPerByteRaw: string
   readonly actionReceiptCreation: NearGasCostComponents
   readonly transfer: NearGasCostComponents

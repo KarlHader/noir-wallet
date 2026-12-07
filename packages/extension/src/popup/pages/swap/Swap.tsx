@@ -77,6 +77,11 @@ import {
   getAccountDisplayName,
   getChainFromAssetId
 } from '@/lib/format'
+import {
+  collapseNearWrapReceiveTokens,
+  formatSwapReceiveSymbol,
+  swapReceiveTokenSearchFields
+} from '@/lib/swap-receive-symbol'
 import { useSwapPreferences } from '@/store/swap-store'
 import { useTransaction } from '../../hooks/useTransaction'
 import { useFeeEstimate } from '../../hooks/useFeeEstimate'
@@ -295,6 +300,7 @@ import {
   filterSwapDestinationTokens,
   filterSelectableSwapDestinationTokens,
   isConfidentialSwapDestinationSupported,
+  isSamePublicPrivateSendDestination,
   isIncognitoSwapDestinationChain,
   isIncognitoSwapDestinationToken,
   isPrivateSwapDestinationSupported,
@@ -2171,8 +2177,10 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         ? fundingSource === 'transparent' &&
           Boolean(currentAccount?.addresses.transparent) &&
           !getFundingSourceUnavailableReason(currentWallet?.keySource, 'transparent')
-        : walletOwnedSource?.family === 'evm' &&
-          walletOwnedSource.refundAddress.toLowerCase() === resolvedRefundAddress.toLowerCase()))
+        : walletOwnedSource?.family === 'near'
+          ? walletOwnedSource.refundAddress === resolvedRefundAddress
+          : walletOwnedSource?.family === 'evm' &&
+            walletOwnedSource.refundAddress.toLowerCase() === resolvedRefundAddress.toLowerCase()))
   const reverseUnavailableReason =
     isPrivateFunding || privateTransferRequested
       ? 'Switching this transfer is unavailable'
@@ -2342,11 +2350,12 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
               receiveTargets
             })
           : privateTransferRequested && lockedSourceToken
-            ? swap.destinationTokens.find(
-                token =>
-                  token.assetId === lockedSourceToken.assetId &&
-                  token.blockchain === lockedSourceToken.blockchain &&
-                  isConfidentialSwapDestinationSupported(token)
+            ? swap.destinationTokens.find(token =>
+                publicPrivacySendRequested
+                  ? isSamePublicPrivateSendDestination(lockedSourceToken, token)
+                  : token.assetId === lockedSourceToken.assetId &&
+                    token.blockchain === lockedSourceToken.blockchain &&
+                    isConfidentialSwapDestinationSupported(token)
               )
             : undefined,
     [
@@ -2357,6 +2366,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       portfolio,
       receiveTargets,
       privateTransferRequested,
+      publicPrivacySendRequested,
       lockedSourceToken,
       swap.destinationTokens
     ]
@@ -3400,7 +3410,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
       const expectedAddress =
         typeof target === 'string'
           ? target
-          : record.sourceMode === 'private' && target?.kind === 'evm'
+          : record.sourceMode === 'private' && (target?.kind === 'evm' || target?.kind === 'near')
             ? privateExecutionAddresses.get(target.chain.id)
             : target?.address
       if (
@@ -3846,7 +3856,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
           /^\d+$/.test(privateFundingMinimumRaw) &&
           BigInt(result.minAmountOut) < BigInt(privateFundingMinimumRaw)
         ) {
-          const message = `Increase the amount to receive enough ${tokenOut.symbol}`
+          const message = `Increase the amount to receive enough ${formatSwapReceiveSymbol(tokenOut)}`
           swap.setQuoteError(message)
           if (lockedAssetFlowRequested || feeTierOverride) setTransferPreparationError(message)
           return
@@ -3876,7 +3886,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
           /^\d+$/.test(privateFundingMinimumRaw) &&
           BigInt(review.minAmountOut) < BigInt(privateFundingMinimumRaw)
         ) {
-          const message = `Increase the amount to receive enough ${tokenOut.symbol}`
+          const message = `Increase the amount to receive enough ${formatSwapReceiveSymbol(tokenOut)}`
           swap.setQuoteError(message)
           if (lockedAssetFlowRequested || feeTierOverride) setTransferPreparationError(message)
           return
@@ -4490,7 +4500,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
           depositAddress: swap.depositAddress,
           status: null,
           tokenInSymbol: swap.tokenIn?.symbol || '',
-          tokenOutSymbol: swap.tokenOut?.symbol || '',
+          tokenOutSymbol: formatSwapReceiveSymbol(swap.tokenOut),
           amountIn: swap.amountIn,
           amountOut: swap.amountOut,
           destinationAsset: swap.tokenOut?.assetId,
@@ -4740,7 +4750,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
         const monitorParams = {
           depositAddress: review.depositAddress,
           tokenInSymbol: 'ZEC',
-          tokenOutSymbol: swap.tokenOut.symbol,
+          tokenOutSymbol: formatSwapReceiveSymbol(swap.tokenOut),
           amountOut: formatBaseUnitDecimalAmount(review.expectedOutputRaw, swap.tokenOut.decimals),
           actionName: 'Swap',
           originChain: 'zcash',
@@ -5885,6 +5895,8 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                 isIncognitoSwapDestinationToken(token) &&
                 supportsPrivateDestination(token, 'private')))
         )
+      const visibleDestinations = (tokens: readonly RheaSwapToken[]) =>
+        collapseNearWrapReceiveTokens(filterDestinations(tokens), swap.tokenOut)
       const filterSources = (tokens: readonly RheaSwapToken[]) =>
         tokens.filter(
           token =>
@@ -5906,7 +5918,9 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
               scopeNetwork={currentNetwork}
               onScopeInvalidated={() => resolve(undefined)}
               openingWalletPointer={{ walletId: currentWalletId, accountId: currentAccountId }}
-              filterLocalTokens={type === 'out' ? filterDestinations : filterSources}
+              filterLocalTokens={type === 'out' ? visibleDestinations : filterSources}
+              formatListSymbol={type === 'out' ? formatSwapReceiveSymbol : undefined}
+              tokenSearchFields={type === 'out' ? swapReceiveTokenSearchFields : undefined}
               availableNetworks={getEnabledSwapChains(selectionSwapChains).map(chain => ({
                 id: chain.blockchain,
                 label: formatChainName(chain.blockchain),
@@ -6004,7 +6018,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
               initialTokens={
                 type === 'in'
                   ? filterSources(swap.sourceTokens)
-                  : filterDestinations(swap.destinationTokens)
+                  : visibleDestinations(swap.destinationTokens)
               }
               catalogDirection={type === 'in' ? 'from' : 'cross-chain-to'}
               loadTokens={(filter, onTokens, isCancelled) =>
@@ -6012,7 +6026,9 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                   .loadSelectorTokens(
                     type === 'in' ? 'from' : 'cross-chain-to',
                     tokens =>
-                      onTokens(type === 'out' ? filterDestinations(tokens) : filterSources(tokens)),
+                      onTokens(
+                        type === 'out' ? visibleDestinations(tokens) : filterSources(tokens)
+                      ),
                     isCancelled,
                     getEnabledSwapChains(selectionSwapChains)
                       .filter(
@@ -6021,7 +6037,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
                       .map(chain => chain.tokenListChainId)
                   )
                   .then(tokens =>
-                    type === 'out' ? filterDestinations(tokens) : filterSources(tokens)
+                    type === 'out' ? visibleDestinations(tokens) : filterSources(tokens)
                   )
               }
               balanceScope={
@@ -6602,7 +6618,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
           status={null}
           actionName={crossChainSendRequested ? 'Send' : 'Swap'}
           tokenInSymbol={swap.tokenIn.symbol}
-          tokenOutSymbol={swap.tokenOut.symbol}
+          tokenOutSymbol={formatSwapReceiveSymbol(swap.tokenOut)}
           amountIn={swap.amountIn}
           amountOut={swap.amountOut}
           originChain={swap.tokenIn.blockchain}
@@ -6689,7 +6705,7 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
           </p>
           <p className="mt-3 text-sm text-muted">
             {swap.tokenIn && swap.tokenOut
-              ? `${swap.amountIn} ${formatSymbol(swap.tokenIn.symbol)} → ${formatSymbol(swap.tokenOut.symbol)}`
+              ? `${swap.amountIn} ${formatSymbol(swap.tokenIn.symbol)} → ${formatSwapReceiveSymbol(swap.tokenOut)}`
               : crossChainSendRequested
                 ? 'Refreshing send quote'
                 : 'Refreshing swap quote'}

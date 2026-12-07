@@ -31,6 +31,7 @@ export interface PreparedNearLendingSupply {
   readonly amountRaw: string
   readonly customRecipientMsg: string
   readonly estimatedFeeYocto: string
+  readonly expectedFeeYocto?: string
   readonly maximumFeeYocto: string
   readonly storageReserveYocto: string
   readonly protocolDepositYocto: string
@@ -91,9 +92,17 @@ export function parsePreparedNearLendingSupply(value: unknown): PreparedNearLend
     'totalRequiredYocto',
     'transaction'
   ]
+  const hasExpectedFee = Object.prototype.hasOwnProperty.call(record, 'expectedFeeYocto')
+  const keys = hasExpectedFee
+    ? [
+        ...required.slice(0, required.indexOf('maximumFeeYocto')),
+        'expectedFeeYocto',
+        ...required.slice(required.indexOf('maximumFeeYocto'))
+      ]
+    : required
   if (
-    Object.keys(record).length !== required.length ||
-    !required.every(key => Object.prototype.hasOwnProperty.call(record, key)) ||
+    Object.keys(record).length !== keys.length ||
+    !keys.every(key => Object.prototype.hasOwnProperty.call(record, key)) ||
     record.kind !== 'lending-supply' ||
     (record.sourceKind !== 'native' && record.sourceKind !== 'token') ||
     typeof record.chainId !== 'string' ||
@@ -140,6 +149,9 @@ export function parsePreparedNearLendingSupply(value: unknown): PreparedNearLend
     MAXIMUM_U128,
     'NEAR maximum fee'
   ).toString()
+  const expectedFeeYocto = hasExpectedFee
+    ? parseUnsigned(record.expectedFeeYocto, MAXIMUM_U128, 'NEAR network fee').toString()
+    : undefined
   const storageReserveYocto = parseUnsigned(
     record.storageReserveYocto,
     MAXIMUM_U128,
@@ -157,6 +169,7 @@ export function parsePreparedNearLendingSupply(value: unknown): PreparedNearLend
   ).toString()
   if (
     BigInt(estimatedFeeYocto) > BigInt(maximumFeeYocto) ||
+    (expectedFeeYocto !== undefined && BigInt(expectedFeeYocto) > BigInt(maximumFeeYocto)) ||
     BigInt(totalRequiredYocto) !==
       BigInt(maximumFeeYocto) + BigInt(storageReserveYocto) + BigInt(protocolDepositYocto)
   ) {
@@ -269,6 +282,7 @@ export function parsePreparedNearLendingSupply(value: unknown): PreparedNearLend
     amountRaw,
     customRecipientMsg: binding.customRecipientMsg,
     estimatedFeeYocto,
+    ...(expectedFeeYocto === undefined ? {} : { expectedFeeYocto }),
     maximumFeeYocto,
     storageReserveYocto,
     protocolDepositYocto,

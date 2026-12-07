@@ -233,6 +233,7 @@ export function createConfidentialFundingGraph(input: {
     evmSenderAddress?: string
     feeAssetId?: string
     maximumFeeRaw?: string
+    networkFeeRaw?: string
     transactionHash?: string
     evm?: Omit<NonNullable<TransactionIntentSnapshot['evm']>, 'schemaVersion'>
   }>
@@ -337,6 +338,14 @@ export function createConfidentialFundingGraph(input: {
               feeLimit: {
                 assetId: input.source.feeAssetId,
                 amountRaw: input.source.maximumFeeRaw
+              }
+            }
+          : {}),
+        ...(input.source.feeAssetId && input.source.networkFeeRaw
+          ? {
+              networkFee: {
+                assetId: input.source.feeAssetId,
+                amountRaw: input.source.networkFeeRaw
               }
             }
           : {}),

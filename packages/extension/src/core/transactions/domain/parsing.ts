@@ -240,6 +240,7 @@ export function parseTransactionIntentSnapshot(value: unknown): TransactionInten
         'primaryAmount',
         'counterAmount',
         'feeLimit',
+        'networkFee',
         'sender',
         'recipient',
         'protocol',
@@ -265,6 +266,9 @@ export function parseTransactionIntentSnapshot(value: unknown): TransactionInten
     ...(value.feeLimit === undefined
       ? {}
       : { feeLimit: parseAssetAmount(value.feeLimit, 'feeLimit') }),
+    ...(value.networkFee === undefined
+      ? {}
+      : { networkFee: parseAssetAmount(value.networkFee, 'networkFee') }),
     ...(value.sender === undefined ? {} : { sender: parseParty(value.sender, 'sender') }),
     ...(value.recipient === undefined
       ? {}

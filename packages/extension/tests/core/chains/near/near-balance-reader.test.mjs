@@ -130,6 +130,104 @@ test.describe('NEAR balance reader', () => {
     ).rejects.toThrow(/unavailable/)
   })
 
+  test('reads NEP-141 balances for an allowed missing account from the index or ft_balance_of', async () => {
+    const indexedReads = []
+    const indexed = await readNearBalances({
+      chainId: NEAR_NETWORKS.testnet.chainId,
+      accountId: 'missing.testnet',
+      allowMissingAccount: true,
+      trustedTokens: [{ contractId: 'usdt.tether-token.near', symbol: 'USDT', decimals: 6 }],
+      now: () => 12_345,
+      tokenInventory: {
+        getFungibleTokenBalances: async () => {
+          indexedReads.push('inventory')
+          return [
+            {
+              contractId: 'usdt.tether-token.near',
+              amountRaw: '10000',
+              lastUpdateBlockHeight: 50
+            }
+          ]
+        }
+      },
+      rpc: rpc({
+        getAccount: async () => null,
+        getFinalBlock: async () => ({ hash: blockHash, height: 41 }),
+        getFungibleTokenBalance: async () => {
+          indexedReads.push('token')
+          throw new Error('unexpected')
+        }
+      })
+    })
+    expect(indexedReads).toEqual(['inventory'])
+    expect(indexed.native).toMatchObject({ amountRaw: '0', lockedRaw: '0', blockHeight: 41 })
+    expect(indexed.tokens).toEqual([
+      {
+        assetId: 'near:testnet/nep141:usdt.tether-token.near',
+        contractId: 'usdt.tether-token.near',
+        symbol: 'USDT',
+        decimals: 6,
+        amountRaw: '10000',
+        blockHash,
+        blockHeight: 50
+      }
+    ])
+
+    const rpcReads = []
+    const omitted = await readNearBalances({
+      chainId: NEAR_NETWORKS.testnet.chainId,
+      accountId: 'missing.testnet',
+      allowMissingAccount: true,
+      trustedTokens: [{ contractId: 'usdt.tether-token.near', symbol: 'USDT', decimals: 6 }],
+      tokenInventory: {
+        getFungibleTokenBalances: async () => [
+          { contractId: 'other.testnet', amountRaw: '1', lastUpdateBlockHeight: 1 }
+        ]
+      },
+      rpc: rpc({
+        getAccount: async () => null,
+        getFinalBlock: async () => ({ hash: blockHash, height: 41 }),
+        getFungibleTokenBalance: async contractId => {
+          rpcReads.push(contractId)
+          throw new Error('unexpected')
+        }
+      })
+    })
+    expect(rpcReads).toEqual([])
+    expect(omitted.tokens[0]).toMatchObject({ amountRaw: '0' })
+    expect(omitted.native.amountRaw).toBe('0')
+
+    const fallbackReads = []
+    const fromContract = await readNearBalances({
+      chainId: NEAR_NETWORKS.testnet.chainId,
+      accountId: 'missing.testnet',
+      allowMissingAccount: true,
+      trustedTokens: [{ contractId: 'usdt.tether-token.near', symbol: 'USDT', decimals: 6 }],
+      tokenInventory: {
+        getFungibleTokenBalances: async () => {
+          throw new Error('index unavailable')
+        }
+      },
+      rpc: rpc({
+        getAccount: async () => null,
+        getFinalBlock: async () => ({ hash: blockHash, height: 41 }),
+        getFungibleTokenBalance: async (contractId, accountId) => {
+          fallbackReads.push(contractId)
+          return {
+            contractId,
+            accountId,
+            amountRaw: '10000',
+            blockHash,
+            blockHeight: 42
+          }
+        }
+      })
+    })
+    expect(fallbackReads).toEqual(['usdt.tether-token.near'])
+    expect(fromContract.tokens[0]).toMatchObject({ amountRaw: '10000', blockHeight: 42 })
+    expect(fromContract.native.amountRaw).toBe('0')
+  })
+
   test('rejects account and token responses that cross the requested identity', async () => {
     await expect(
       readNearBalances({

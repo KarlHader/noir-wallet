@@ -11,6 +11,10 @@ import { hasDestinationSettlementEvidence, isRheaIntentsRoute } from '@/core/tra
 import { formatSortAddress, formatSymbol } from '@/lib/format'
 import { detectZcashAddressType } from '@/lib/zcash-memo'
 import { parseAssetId } from '@/core/chains/registry'
+import {
+  NEAR_MAINNET_NATIVE_ASSET_ID,
+  NEAR_MAINNET_WRAPPED_ASSET_ID
+} from '@/core/chains/near/near-portfolio-assets'
 import { ZCASH_CHAIN_IDS } from '@/core/chains/registry/chain-ids'
 import { resolveEvmChainIconAlias } from '@/config/icons'
 import type {
@@ -368,10 +372,11 @@ export function getActivitySwapPresentation(
       change =>
         change.direction === 'incoming' && change.assetId === item.snapshot?.counterAmount?.assetId
     )
-  const destination = resolveActivityDisplayAmount(
-    settledAmount ?? item.snapshot?.counterAmount,
-    assetMetadata
-  )
+  const quotedDestination = settledAmount ?? item.snapshot?.counterAmount
+  const destination =
+    item.kind === 'swap'
+      ? resolveSwapDestinationDisplayAmount(quotedDestination, assetMetadata)
+      : resolveActivityDisplayAmount(quotedDestination, assetMetadata)
   const originSegment = item.segments.find(
     segment => segment.role === 'origin' && segment.target.kind === 'onchain'
   )
@@ -658,6 +663,21 @@ export function getConfirmedFailedActivityAmount(
   return amounts.length === 1 ? resolveActivityDisplayAmount(amounts[0], assetMetadata) : undefined
 }
 
+/** A wrap.near swap credit is native NEAR. Chain wNEAR transfers keep their own asset. */
+function resolveSwapDestinationDisplayAmount(
+  amount: TransactionAssetAmount | undefined,
+  assetMetadata: ReadonlyMap<string, ActivityAssetMetadata>
+): ActivityDisplayAmount | undefined {
+  if (amount?.assetId !== NEAR_MAINNET_WRAPPED_ASSET_ID) {
+    return resolveActivityDisplayAmount(amount, assetMetadata)
+  }
+  const native = resolveActivityDisplayAmount(
+    { assetId: parseAssetId(NEAR_MAINNET_NATIVE_ASSET_ID).id, amountRaw: amount.amountRaw },
+    assetMetadata
+  )
+  return native ?? resolveActivityDisplayAmount(amount, assetMetadata)
+}
+
 export function resolveActivityDisplayAmount(
   amount: TransactionAssetAmount | undefined,
   assetMetadata: ReadonlyMap<string, ActivityAssetMetadata>
@@ -865,6 +885,7 @@ function hasSameIntentSnapshot(
       hasSameAssetAmount(left.primaryAmount, right.primaryAmount) &&
       hasSameAssetAmount(left.counterAmount, right.counterAmount) &&
       hasSameAssetAmount(left.feeLimit, right.feeLimit) &&
+      hasSameAssetAmount(left.networkFee, right.networkFee) &&
       hasSameParty(left.sender, right.sender) &&
       hasSameParty(left.recipient, right.recipient))
   )

@@ -732,7 +732,7 @@ function reviewFromPlan(
     ...(nearPrepared && sourceFeeAsset
       ? {
           sourceNetworkFee: Object.freeze({
-            raw: nearPrepared.maximumFeeYocto,
+            raw: nearPrepared.expectedFeeYocto,
             symbol: sourceFeeAsset.metadata.symbol,
             decimals: sourceFeeAsset.metadata.decimals
           })
@@ -1382,7 +1382,8 @@ export class ConfidentialFundingCoordinator {
           signerId: identity.address,
           refundTo: refundAddress,
           viewer,
-          slippageBps
+          slippageBps,
+          decimals: asset.metadata.decimals
         })
       : await this.quoteBound({
           referral: NOIR_RECEIVE_REFERRAL,
@@ -6855,7 +6856,8 @@ export class ConfidentialFundingCoordinator {
         ...(feeAsset && nearPrepared
           ? {
               feeAssetId: feeAsset,
-              maximumFeeRaw: nearPrepared.maximumFeeYocto
+              maximumFeeRaw: nearPrepared.maximumFeeYocto,
+              networkFeeRaw: nearPrepared.expectedFeeYocto
             }
           : {}),
         ...(feeAsset && prepared

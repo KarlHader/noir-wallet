@@ -16,6 +16,10 @@ import type {
   TransactionLifecycleStatus
 } from '@/core/transactions/domain'
 import { getEvmNetworkConfig, getKnownEvmNetworkIdentities } from '@/config/networks'
+import {
+  NEAR_MAINNET_NATIVE_ASSET_ID,
+  NEAR_MAINNET_WRAPPED_ASSET_ID
+} from '@/core/chains/near/near-portfolio-assets'
 import { resolveRheaSwapCanonicalAssetId } from '@/core/services/rhea-swap/rhea-swap-asset-identity'
 import type { Transaction, TransactionType } from '@/types'
 import Big from '@/lib/big'
@@ -169,6 +173,22 @@ function externalChainId(chain: string, transaction: Transaction): ChainId | nul
   return null
 }
 
+/**
+ * A wrap.near quote pays native NEAR. Other quoted assets, including supply, keep
+ * their chain token. On-chain wNEAR stays a separate holding.
+ */
+function resolveQuotedDestinationAssetId(
+  transaction: Transaction
+): ReturnType<typeof resolveRheaSwapCanonicalAssetId> {
+  const protocolAssetId = transaction.quoteBinding?.destinationAsset
+  if (!protocolAssetId) return null
+  const canonical = resolveRheaSwapCanonicalAssetId(protocolAssetId, transaction.network)
+  if (transaction.type === 'swap' && canonical === NEAR_MAINNET_WRAPPED_ASSET_ID) {
+    return parseAssetId(NEAR_MAINNET_NATIVE_ASSET_ID).id
+  }
+  return canonical
+}
+
 function boundDestinationChainId(
   transaction: Transaction,
   destinationAssetId: ReturnType<typeof resolveRheaSwapCanonicalAssetId>
@@ -239,12 +259,7 @@ function crossChainSegments(
   const originChainId = outboundFromZcash
     ? zcashChainId
     : (externalChainId(originChain, transaction) ?? parseChainId('near:mainnet').id)
-  const destinationAssetId = transaction.quoteBinding?.destinationAsset
-    ? resolveRheaSwapCanonicalAssetId(
-        transaction.quoteBinding.destinationAsset,
-        transaction.network
-      )
-    : null
+  const destinationAssetId = resolveQuotedDestinationAssetId(transaction)
   const settledDestinationAmount =
     transaction.status === 'success' &&
     destinationAssetId === createAssetId(zcashChainId, 'slip44', '133') &&
@@ -300,12 +315,7 @@ function crossChainSegments(
     transaction.destinationTxHash.toLowerCase() !== transaction.txHash.toLowerCase() &&
     !destinationHashes.has(transaction.destinationTxHash.toLowerCase())
   ) {
-    const destinationAssetId = transaction.quoteBinding?.destinationAsset
-      ? resolveRheaSwapCanonicalAssetId(
-          transaction.quoteBinding.destinationAsset,
-          transaction.network
-        )
-      : null
+    const destinationAssetId = resolveQuotedDestinationAssetId(transaction)
     const destinationChainId =
       transaction.type === 'withdraw' || transaction.type === 'claim'
         ? zcashChainId
@@ -348,12 +358,7 @@ function crossChainSegments(
     index += 1
   }
   if (transaction.type === 'swap' && destinationHashes.size === 0) {
-    const destinationAssetId = transaction.quoteBinding?.destinationAsset
-      ? resolveRheaSwapCanonicalAssetId(
-          transaction.quoteBinding.destinationAsset,
-          transaction.network
-        )
-      : null
+    const destinationAssetId = resolveQuotedDestinationAssetId(transaction)
     const destinationChainId = boundDestinationChainId(transaction, destinationAssetId)
     if (destinationChainId || confidentialDestination) {
       segments.push(
@@ -393,12 +398,7 @@ export function mapZcashV1TransactionToActivityItem(
         : 'unknown'
       : undefined
   const relayReference = transaction.depositAddress || transaction.quoteBinding?.depositAddress
-  const counterAssetId = transaction.quoteBinding?.destinationAsset
-    ? resolveRheaSwapCanonicalAssetId(
-        transaction.quoteBinding.destinationAsset,
-        transaction.network
-      )
-    : null
+  const counterAssetId = resolveQuotedDestinationAssetId(transaction)
   const counterAmount =
     counterAssetId &&
     transaction.quoteBinding?.expectedAmountOut &&

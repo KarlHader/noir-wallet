@@ -3,7 +3,11 @@ import { expect } from '@playwright/test'
 
 import { RheaSwapNearCoordinator } from '../../../src/background/rhea-swap-near.ts'
 import { normalizeNearConfidentialQuote } from '../../../src/background/confidential-near-quote.ts'
-import { createInitialProductChainRegistry } from '../../../src/core/chains/registry/index.ts'
+import {
+  createInitialProductChainRegistry,
+  getZcashChainId
+} from '../../../src/core/chains/registry/index.ts'
+import { assertPrivateQuoteRoute } from '../../../src/core/services/rhea-swap/rhea-swap-model.ts'
 import {
   assertNearPrivateQuoteRoute,
   NEAR_INCOGNITO_UNFUNDED_ERROR
@@ -24,6 +28,7 @@ import {
 import { selectWalletOwnedQuoteAssetExecution } from '../../../src/popup/services/quote-deposit-transfer-client.ts'
 import {
   isConfidentialSwapDestinationSupported,
+  isSamePublicPrivateSendDestination,
   isIncognitoSwapDestinationChain,
   isIncognitoSwapDestinationToken,
   isPrivateSwapDestinationSupported,
@@ -292,6 +297,23 @@ test('accepts an Incognito NEAR destination at the persisted PEA', () => {
     true
   )
   expect(isConfidentialSwapDestinationSupported(token)).toBe(false)
+  const usdt = {
+    assetId: 'nep141:usdt.tether-token.near',
+    blockchain: 'near',
+    rheaChainId: 'near',
+    rheaAddress: 'usdt.tether-token.near',
+    isNative: false
+  }
+  expect(isSamePublicPrivateSendDestination(usdt, usdt)).toBe(true)
+  expect(
+    isSamePublicPrivateSendDestination(usdt, { ...usdt, rheaAddress: 'wrap.near', isNative: true })
+  ).toBe(false)
+  expect(
+    isSamePublicPrivateSendDestination(
+      { ...usdt, rheaChainId: '1', rheaAddress: '0xabc' },
+      { ...usdt, rheaChainId: '1', rheaAddress: '0xabc' }
+    )
+  ).toBe(true)
   expect(isIncognitoSwapDestinationToken(token)).toBe(true)
   expect(isIncognitoSwapDestinationToken({ rheaChainId: '8453' })).toBe(true)
   expect(isIncognitoSwapDestinationToken({ rheaChainId: 'btc' })).toBe(false)
@@ -414,6 +436,59 @@ test('rejects a public NEAR sender instead of falling through to the public rout
       .list()
       .some(chain => chain.family === 'near')
   ).toBe(true)
+})
+
+test('keeps a NEAR Incognito swap inside the destination account', () => {
+  const evmPea = `0x${'2'.repeat(40)}`
+  const externalEvm = `0x${'9'.repeat(40)}`
+  const scope = { walletId: 'wallet:test', accountId: 'account:test' }
+  const account = {
+    ...quoteAccount(),
+    networks: [
+      ...quoteAccount().networks,
+      {
+        chainId: 'eip155:8453',
+        privateExecutionAddress: evmPea,
+        addresses: [{ value: `0x${'4'.repeat(40)}` }]
+      },
+      {
+        chainId: getZcashChainId('mainnet'),
+        addresses: [{ value: 't1own' }, { value: 'u1own' }]
+      }
+    ]
+  }
+  const request = (toChain, recipient) => ({
+    fromChain: 'near',
+    toChain,
+    tokenIn: { address: 'wrap.near' },
+    tokenOut: { address: 'native' },
+    sender: PEA,
+    recipient,
+    confidentiality: undefined
+  })
+  expect(() =>
+    assertPrivateQuoteRoute(request('8453', evmPea), account, 'private-swap', scope)
+  ).not.toThrow()
+  expect(() =>
+    assertPrivateQuoteRoute(request('zcash', 'u1own'), account, 'private-swap', scope)
+  ).not.toThrow()
+  expect(() =>
+    assertPrivateQuoteRoute(request('8453', externalEvm), account, 'private-swap', scope)
+  ).toThrow(/this Account/)
+  expect(() =>
+    assertPrivateQuoteRoute(request('zcash', 'u1external'), account, 'private-swap', scope)
+  ).toThrow(/this Account/)
+  expect(() =>
+    assertPrivateQuoteRoute(
+      request('8453', externalEvm),
+      account,
+      'private-cross-chain-send',
+      scope
+    )
+  ).not.toThrow()
+  expect(() =>
+    assertPrivateQuoteRoute(quoteRequest(PEA, OTHER_PEA), quoteAccount(), 'private-swap', scope)
+  ).toThrow(NEAR_INCOGNITO_UNFUNDED_ERROR)
 })
 
 test('builds the PEA request without an app or chain id', () => {
@@ -567,6 +642,7 @@ function createCoordinator(options) {
         return {
           chainId: 'mainnet',
           minGasPurchasePriceRaw: '100000000',
+          accountCreationChargeRaw: '0',
           storageAmountPerByteRaw: '10000000000000000000',
           actionReceiptCreation: zero,
           transfer: zero,

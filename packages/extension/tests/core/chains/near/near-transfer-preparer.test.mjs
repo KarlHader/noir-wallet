@@ -33,11 +33,14 @@ function smallImplicitCosts() {
   return {
     chainId: 'near:testnet',
     minGasPurchasePriceRaw: '1000000000',
+    accountCreationChargeRaw: '7000000000000000000000',
     storageAmountPerByteRaw: '10000000000000000000',
     actionReceiptCreation: { executionGas: '2', sendNotSirGas: '3', sendSirGas: '4' },
     transfer: { executionGas: '5', sendNotSirGas: '6', sendSirGas: '7' },
     createAccount: { executionGas: '8', sendNotSirGas: '9', sendSirGas: '10' },
-    addFullAccessKey: { executionGas: '11', sendNotSirGas: '12', sendSirGas: '13' }
+    addFullAccessKey: { executionGas: '11', sendNotSirGas: '12', sendSirGas: '13' },
+    functionCall: { executionGas: '0', sendNotSirGas: '0', sendSirGas: '0' },
+    functionCallPerByte: { executionGas: '0', sendNotSirGas: '0', sendSirGas: '0' }
   }
 }
 
@@ -70,6 +73,7 @@ function harness(overrides = {}) {
       return {
         chainId: 'near:testnet',
         minGasPurchasePriceRaw: '1000000000',
+        accountCreationChargeRaw: '0',
         storageAmountPerByteRaw: '10000000000000000000',
         actionReceiptCreation: {
           executionGas: '108059500000',
@@ -90,6 +94,16 @@ function harness(overrides = {}) {
           executionGas: '4000',
           sendNotSirGas: '5000',
           sendSirGas: '6000'
+        },
+        functionCall: {
+          executionGas: '0',
+          sendNotSirGas: '0',
+          sendSirGas: '0'
+        },
+        functionCallPerByte: {
+          executionGas: '0',
+          sendNotSirGas: '0',
+          sendSirGas: '0'
         }
       }
     },
@@ -119,6 +133,7 @@ test.describe('NEAR native transfer preparation', () => {
       receiverId,
       depositYocto: '2000000000000000000000000',
       estimatedFeeYocto: '44636512500000000000',
+      expectedFeeYocto: '44636512500000000000',
       maximumFeeYocto: '446365125000000000000',
       storageReserveYocto: '1000000000000000000000',
       totalRequiredYocto: '2001446365125000000000000',
@@ -241,6 +256,7 @@ test.describe('NEAR native transfer preparation', () => {
       receiverId: implicitReceiver,
       depositYocto: '1',
       estimatedFeeYocto: '5600000000',
+      expectedFeeYocto: '29000000000',
       maximumFeeYocto: '56000000000',
       storageReserveYocto: '1000000000000000000000',
       totalRequiredYocto: '1000000000056000000001'
@@ -265,6 +281,7 @@ test.describe('NEAR native transfer preparation', () => {
       receiverId: implicitReceiver,
       depositYocto: '1',
       estimatedFeeYocto: '5600000000',
+      expectedFeeYocto: '5600000000',
       maximumFeeYocto: '56000000000',
       transaction: {
         actions: [{ type: 'transfer', depositYocto: '1' }]
@@ -285,6 +302,7 @@ test.describe('NEAR native transfer preparation', () => {
     })
     expect(selfPrepared).toMatchObject({
       estimatedFeeYocto: '6000000000',
+      expectedFeeYocto: '6000000000',
       maximumFeeYocto: '60000000000',
       transaction: {
         actions: [{ type: 'transfer', depositYocto: '1' }]

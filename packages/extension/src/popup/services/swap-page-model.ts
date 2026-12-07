@@ -358,7 +358,11 @@ export function getPreparedSwapNetworkFee(
     })
   }
   if (prepared.family === 'solana' || prepared.family === 'near') {
-    const amountRaw = prepared.review.graph.root.intent?.feeLimit?.amountRaw
+    const intent = prepared.review.graph.root.intent
+    const amountRaw =
+      prepared.family === 'near'
+        ? (intent?.networkFee?.amountRaw ?? intent?.feeLimit?.amountRaw)
+        : intent?.feeLimit?.amountRaw
     if (amountRaw === undefined) return null
     return Object.freeze({
       amount: formatBaseUnitAmount(amountRaw, prepared.source.networkFeeAsset.metadata.decimals),
@@ -546,6 +550,28 @@ export function isConfidentialSwapDestinationSupported(
   token: Pick<RheaSwapToken, 'rheaChainId'>
 ): boolean {
   return token.rheaChainId === 'zcash' || /^[1-9]\d*$/.test(token.rheaChainId)
+}
+
+/**
+ * Public Send privately stays on one asset. NEAR uses rhea chain "near", which
+ * isConfidentialSwapDestinationSupported does not list.
+ */
+export function isSamePublicPrivateSendDestination(
+  source: Pick<
+    RheaSwapToken,
+    'assetId' | 'blockchain' | 'rheaChainId' | 'rheaAddress' | 'isNative'
+  >,
+  token: Pick<RheaSwapToken, 'assetId' | 'blockchain' | 'rheaChainId' | 'rheaAddress' | 'isNative'>
+): boolean {
+  if (token.assetId !== source.assetId || token.blockchain !== source.blockchain) return false
+  if (source.rheaChainId === 'near') {
+    return (
+      token.rheaChainId === 'near' &&
+      token.rheaAddress === source.rheaAddress &&
+      token.isNative === source.isNative
+    )
+  }
+  return isConfidentialSwapDestinationSupported(token)
 }
 
 /** Incognito Swap may receive on NEAR's PEA as well as Zcash and EVM. */

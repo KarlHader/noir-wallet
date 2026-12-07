@@ -1,9 +1,8 @@
 import { parseNearAccountId } from '@/core/chains/near'
+import { nearDirectQuoteAsset } from '@/core/chains/near/near-incognito-move'
 import { resolveNearAddressRole } from '@/core/accounts/near-address-role'
 import {
   describeNearPrivateSendRoute,
-  NEAR_PRIVATE_SEND_CHAIN_ASSET_ID,
-  NEAR_PRIVATE_SEND_QUOTE_ASSET_ID,
   type NearPrivateSendAccount,
   type NearPrivateSendDepositRoute,
   type NearPrivateSendKeySource,
@@ -12,7 +11,6 @@ import {
   type NearPrivateSendSource
 } from '@/popup/services/near-send-routing'
 
-export const NEAR_INCOGNITO_RECEIVE_NOTICE = 'This account is inactive until it receives NEAR.'
 export const NEAR_PRIVATE_SEND_TOGGLE_MESSAGE =
   'Turn on Send privately to send to this Incognito address.'
 export const NEAR_PRIVATE_SEND_SLIPPAGE_BPS = 50
@@ -22,12 +20,7 @@ export type NearReceiveMode = 'public' | 'incognito'
 
 export type NearReceiveSelection =
   | Readonly<{ status: 'address'; mode: 'public'; address: string }>
-  | Readonly<{
-      status: 'address'
-      mode: 'incognito'
-      address: string
-      notice: typeof NEAR_INCOGNITO_RECEIVE_NOTICE
-    }>
+  | Readonly<{ status: 'address'; mode: 'incognito'; address: string }>
   | Readonly<{ status: 'unavailable'; mode: NearReceiveMode }>
 
 export type NearSendPageDecision =
@@ -76,8 +69,7 @@ export function selectNearReceiveAddress(input: {
   return Object.freeze({
     status: 'address',
     mode: 'incognito',
-    address: pea,
-    notice: NEAR_INCOGNITO_RECEIVE_NOTICE
+    address: pea
   })
 }
 
@@ -90,11 +82,7 @@ export function nearIncognitoReceiveUnavailableMessage(
 }
 
 export type NearIncognitoAddressReveal =
-  | Readonly<{
-      status: 'address'
-      address: string
-      notice: typeof NEAR_INCOGNITO_RECEIVE_NOTICE
-    }>
+  | Readonly<{ status: 'address'; address: string }>
   | Readonly<{ status: 'setup' }>
   | Readonly<{ status: 'unavailable' }>
 
@@ -113,8 +101,7 @@ export function revealNearIncognitoAddress(input: {
   if (!input.setupCompleted) return Object.freeze({ status: 'setup' })
   return Object.freeze({
     status: 'address',
-    address: input.selection.address,
-    notice: input.selection.notice
+    address: input.selection.address
   })
 }
 
@@ -124,12 +111,13 @@ export function createNearPrivateSendDeadline(now: number): string | null {
   return Number.isNaN(Date.parse(deadline)) ? null : deadline
 }
 
-export function isNearPrivateSendAsset(assetId: string): boolean {
-  return (
-    assetId === NEAR_PRIVATE_SEND_QUOTE_ASSET_ID ||
-    assetId === NEAR_PRIVATE_SEND_CHAIN_ASSET_ID ||
-    assetId === 'near:mainnet/slip44:397'
-  )
+export function isNearPrivateSendAsset(asset: {
+  readonly id: string
+  readonly chainId: string
+  readonly kind: string
+  readonly reference?: string
+}): boolean {
+  return nearDirectQuoteAsset(asset) !== null
 }
 
 export function readNearSendAccount(input: {

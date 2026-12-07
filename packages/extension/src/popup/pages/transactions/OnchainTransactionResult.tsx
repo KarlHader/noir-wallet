@@ -116,7 +116,8 @@ export function OnchainTransactionResult({
   }, [client, graph, status])
 
   const amountRaw = graph.root.intent?.primaryAmount?.amountRaw ?? '0'
-  const feeRaw = graph.root.intent?.feeLimit?.amountRaw ?? '0'
+  const feeRaw =
+    graph.root.intent?.networkFee?.amountRaw ?? graph.root.intent?.feeLimit?.amountRaw ?? '0'
   const fee = formatBaseUnitAmount(feeRaw, feeDecimals)
   const total = useMemo(
     () => getOnchainResultTotal(amountRaw, feeRaw, asset.metadata.decimals, showTotal),

@@ -274,3 +274,57 @@ test('a bound ZEC private send remains a monitored route but appears as a transf
     'Swap'
   )
 })
+
+test('a ZEC swap to wrap.near projects native NEAR, and a supply keeps wNEAR', () => {
+  const nativeNear = 'near:mainnet/slip44:397'
+  const wrappedNear = 'near:mainnet/nep141:wrap.near'
+  const quote = {
+    ...transaction,
+    quoteBinding: {
+      ...transaction.quoteBinding,
+      destinationAsset: 'nep141:wrap.near',
+      destinationChain: 'NEAR',
+      expectedAmountOut: '572000000000000000000000',
+      recipient: 'example.near'
+    }
+  }
+  const item = mapZcashV1TransactionToActivityItem(quote, scope)
+  assert.equal(item.kind, 'swap')
+  assert.deepEqual(item.snapshot.counterAmount, {
+    assetId: nativeNear,
+    amountRaw: '572000000000000000000000'
+  })
+  assert.equal(item.snapshot.recipient.chainId, 'near:mainnet')
+  const destination = item.segments.find(segment => segment.role === 'destination')
+  assert.equal(destination.target.kind, 'onchain')
+  assert.equal(destination.target.chainId, 'near:mainnet')
+
+  const zecAssetId = `${getZcashChainId('mainnet')}/slip44:133`
+  const assetMetadata = new Map([
+    [zecAssetId, { metadata: { symbol: 'ZEC', decimals: 8 } }],
+    [nativeNear, { metadata: { symbol: 'NEAR', decimals: 24 } }],
+    [
+      wrappedNear,
+      {
+        metadata: {
+          symbol: 'wNEAR',
+          decimals: 24,
+          iconUrl: 'https://assets.example/wnear.png'
+        }
+      }
+    ]
+  ])
+  const chainMetadata = new Map([
+    ['zcash:mainnet', { displayName: 'Zcash', iconAlias: 'zcash' }],
+    ['near:mainnet', { displayName: 'NEAR', iconAlias: 'near' }]
+  ])
+  const presentation = getActivitySwapPresentation(item, assetMetadata, chainMetadata)
+  assert.equal(presentation.destination.assetId, nativeNear)
+  assert.equal(presentation.destination.symbol, 'NEAR')
+  assert.equal(presentation.destination.iconUrl, undefined)
+  assert.equal(presentation.destinationNetwork, 'NEAR')
+  assert.equal(presentation.source.symbol, 'ZEC')
+
+  const supply = mapZcashV1TransactionToActivityItem({ ...quote, type: 'supply' }, scope)
+  assert.equal(supply.snapshot.counterAmount.assetId, wrappedNear)
+})

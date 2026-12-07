@@ -9,7 +9,6 @@ import {
   NEAR_MAINNET_NATIVE_ASSET_ID,
   NEAR_MAINNET_WRAPPED_ASSET_ID,
   nearAccountStorageReserveYocto,
-  nearPrepaidMaximumFeeYocto,
   nearPublicKeyFromImplicitAccountId,
   parseNearAccountId,
   parseNearBase58,
@@ -35,6 +34,11 @@ import {
 } from '@/core/services/rhea-swap/rhea-swap-near-wrap'
 import { NEAR_INCOGNITO_UNFUNDED_ERROR } from '@/core/services/rhea-swap/rhea-swap-near-private-route'
 import { acceptNearDirectDeposit } from '@/core/chains/near/near-incognito-move'
+import {
+  nearExpectedNetworkFeeFromConfig,
+  nearFunctionCallArgBytes
+} from '@/infrastructure/chains/near/near-network-fee'
+import type { NearNativeTransferCostConfig } from '@/infrastructure/chains/near/near-rpc-types'
 import {
   parseRheaSwapTransactionBinding,
   parseTransactionId,
@@ -100,32 +104,38 @@ function isNearNativeHoldToken(tokenIn: string): boolean {
   return NEAR_NATIVE_HOLD_TOKENS.has(tokenIn)
 }
 
-function nearDirectPrepaidFeeYocto(
+function nearDirectExpectedFeeYocto(
   transactions: readonly NearWrapTransaction[],
   gasPriceRaw: string,
-  minimumGasPurchasePriceRaw: string
+  costs: NearNativeTransferCostConfig
 ): string {
-  if (
-    !/^(?:0|[1-9][0-9]*)$/.test(gasPriceRaw) ||
-    !/^(?:0|[1-9][0-9]*)$/.test(minimumGasPurchasePriceRaw)
-  ) {
+  if (!/^(?:0|[1-9][0-9]*)$/.test(gasPriceRaw)) {
     throw new Error('RHEA Swap NEAR gas price is unavailable')
   }
-  let gasUnits = 0n
+  const gasPriceYocto = BigInt(gasPriceRaw)
+  let total = 0n
   for (const transaction of transactions) {
-    for (const action of transaction.actions) {
-      if (action.type !== 'functionCall') continue
-      if (!/^(?:0|[1-9][0-9]*)$/.test(action.gas)) {
-        throw new Error('RHEA Swap NEAR action gas is invalid')
-      }
-      gasUnits += BigInt(action.gas)
-    }
+    if (transaction.actions.length === 0) continue
+    total += nearExpectedNetworkFeeFromConfig({
+      gasPriceYocto,
+      costs,
+      selfReceiver:
+        transaction.signerId !== undefined && transaction.signerId === transaction.receiverId,
+      actions: transaction.actions.map(action => {
+        if (action.type === 'transfer') return { kind: 'transfer' as const }
+        if (!/^(?:0|[1-9][0-9]*)$/.test(action.gas)) {
+          throw new Error('RHEA Swap NEAR action gas is invalid')
+        }
+        return {
+          kind: 'function-call' as const,
+          methodName: action.methodName,
+          argsByteLength: nearFunctionCallArgBytes(action.methodName, action.args),
+          attachedGas: BigInt(action.gas)
+        }
+      })
+    })
   }
-  return nearPrepaidMaximumFeeYocto({
-    gasUnits,
-    gasPriceYocto: BigInt(gasPriceRaw),
-    minimumGasPurchasePriceYocto: BigInt(minimumGasPurchasePriceRaw)
-  }).toString()
+  return total.toString()
 }
 
 class NearSwapCommitError extends Error {
@@ -869,7 +879,8 @@ export class RheaSwapNearCoordinator {
       return null
     }
     const quote = await this.options.service.readQuoteSecurityContext(quoteHandle)
-    if (quote.scope?.purpose !== 'public-private-move') return null
+    const purpose = quote.scope?.purpose
+    if (purpose !== 'public-private-move' && purpose !== 'public-private-send') return null
     const rawDeposit =
       build.raw.deposit && typeof build.raw.deposit === 'object'
         ? (build.raw.deposit as { memo?: unknown; depositMemo?: unknown })
@@ -1265,7 +1276,7 @@ export class RheaSwapNearCoordinator {
       this.options.rpc.getGasPrice(),
       this.options.rpc.getNativeTransferCostConfig()
     ])
-    return nearDirectPrepaidFeeYocto(transactions, gasPriceRaw, costs.minGasPurchasePriceRaw)
+    return nearDirectExpectedFeeYocto(transactions, gasPriceRaw, costs)
   }
 
   private async assertNativeNearBalance(

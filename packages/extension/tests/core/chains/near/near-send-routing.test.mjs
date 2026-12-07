@@ -70,6 +70,7 @@ function assertPrivateQuote(request) {
   assert.equal(request.originAsset, NEAR_PRIVATE_SEND_QUOTE_ASSET_ID)
   assert.equal(request.destinationAsset, NEAR_PRIVATE_SEND_QUOTE_ASSET_ID)
   assert.equal(request.referral, 'noir_send')
+  assert.equal(request.quoteWaitingTimeMs, 6000)
   assert.equal(Object.hasOwn(request, 'memo'), false)
   assert.equal(Object.hasOwn(request, 'depositMemo'), false)
   assert.equal(Object.hasOwn(request, 'appId'), false)

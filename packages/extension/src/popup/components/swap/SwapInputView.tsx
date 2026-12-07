@@ -26,6 +26,7 @@ import { RouteProviderLabel } from '../transaction/RouteProviderLabel'
 import { SendRecipientInputCard } from '../transaction/SendInputCards'
 import { safeBig } from '@/lib/big'
 import { shouldDeferSwapAmountFocus } from '@/popup/services/swap-page-model'
+import { formatSwapReceiveSymbol } from '@/lib/swap-receive-symbol'
 import { getSwapCatalogChainForAsset } from '@/popup/services/swap-catalog-loading'
 import { TransactionNotice } from '../transaction/TransactionNotice'
 import { getSwapQuoteNotice } from '@/popup/services/swap-quote-error-message'
@@ -739,7 +740,14 @@ export function SwapInputView({
             token={tokenOut}
             fallbackAssetId={tokenOutAssetId}
             fallbackSymbol={tokenOutSymbol}
-            zcashFundingSource={isZecDestination && !destinationIsConfidential ? addressType : undefined}
+            displaySymbol={
+              formatSwapReceiveSymbol(
+                tokenOut ?? { symbol: tokenOutSymbol, assetId: tokenOutAssetId }
+              ) || undefined
+            }
+            zcashFundingSource={
+              isZecDestination && !destinationIsConfidential ? addressType : undefined
+            }
             tokenNetworkLabel={destinationIsConfidential ? 'NEAR Confidential' : undefined}
             amount={estimatedOut}
             fiatValue={toFiat}
@@ -811,7 +819,7 @@ export function SwapInputView({
             providerName={providerName}
             routerName={routerName}
             outputAmount={estimatedOut}
-            outputSymbol={tokenOut.symbol}
+            outputSymbol={formatSwapReceiveSymbol(tokenOut)}
             isBestPrice={providerIsBestPrice}
             action={
               providerAlternatives.length > 0 ? (
@@ -888,10 +896,10 @@ export function SwapInputView({
               <span className="shrink-0 text-muted">Rate</span>
               <span
                 className="min-w-0 truncate text-right"
-                title={`1 ${formatSymbol(tokenIn?.symbol)} = ${rate} ${formatSymbol(tokenOut?.symbol)}`}
+                title={`1 ${formatSymbol(tokenIn?.symbol)} = ${rate} ${formatSwapReceiveSymbol(tokenOut)}`}
               >
                 1 {formatSymbol(tokenIn?.symbol) || '—'} = {isEstimatedOut ? '≈ ' : ''}
-                {formatTokenQuantity(rate)} {formatSymbol(tokenOut?.symbol) || '—'}
+                {formatTokenQuantity(rate)} {formatSwapReceiveSymbol(tokenOut) || '—'}
               </span>
             </div>
             {networkFee && isZecSource && !showProviderCard && (
@@ -1061,9 +1069,9 @@ export function SwapInputView({
                   )}
                   <span
                     className="ml-auto min-w-0 truncate text-right text-sm font-medium"
-                    title={`${estimatedOut} ${formatSymbol(tokenOut?.symbol)}`}
+                    title={`${estimatedOut} ${formatSwapReceiveSymbol(tokenOut)}`}
                   >
-                    {formatTokenQuantity(estimatedOut)} {formatSymbol(tokenOut?.symbol)}
+                    {formatTokenQuantity(estimatedOut)} {formatSwapReceiveSymbol(tokenOut)}
                   </span>
                 </div>
                 {providerFees}
@@ -1101,7 +1109,7 @@ export function SwapInputView({
                           formatBaseUnitDecimalAmount(route.estimatedOut, tokenOut.decimals)
                         )
                       : '—'}{' '}
-                    {formatSymbol(tokenOut?.symbol)}
+                    {formatSwapReceiveSymbol(tokenOut)}
                   </span>
                 </span>
               </button>

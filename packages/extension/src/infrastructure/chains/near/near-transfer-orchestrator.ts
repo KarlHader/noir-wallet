@@ -744,6 +744,9 @@ export class NearTransferOrchestrator {
         intent.primaryAmount.amountRaw === primaryAmountRaw &&
         intent.feeLimit?.assetId === `${pending.prepared.chainId}/slip44:397` &&
         intent.feeLimit.amountRaw === pending.prepared.maximumFeeYocto &&
+        (pending.prepared.expectedFeeYocto === undefined ||
+          (intent.networkFee?.assetId === `${pending.prepared.chainId}/slip44:397` &&
+            intent.networkFee.amountRaw === pending.prepared.expectedFeeYocto)) &&
         intent.sender?.chainId === pending.prepared.chainId &&
         intent.sender.address === pending.prepared.signerId &&
         intent.recipient?.chainId === pending.prepared.chainId &&

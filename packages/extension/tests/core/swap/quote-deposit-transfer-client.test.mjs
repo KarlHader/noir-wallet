@@ -17,7 +17,11 @@ import {
   nearDirectQuoteAsset
 } from '../../../src/core/chains/near/near-incognito-move.ts'
 import { mergeTokenCatalogs } from '../../../src/popup/services/swap-catalog-loading.ts'
-import { resolvePublicPrivateSendQuotePair } from '../../../src/popup/services/public-private-send-preview.ts'
+import {
+  buildPublicPrivateSendPreviewRequest,
+  createPublicPrivateSendPreviewKey,
+  resolvePublicPrivateSendQuotePair
+} from '../../../src/popup/services/public-private-send-preview.ts'
 import {
   isPreparedSwapFeeUnaffordable,
   isPrivateSwapDestinationSupported,
@@ -779,7 +783,15 @@ test.describe('quote deposit transfer client', () => {
         prepareTransfer: async intent => {
           if (BigInt(intent.amountRaw) + 720n > 1000n) throw new Error('Insufficient funds')
           return {
-            graph: { root: { id: 'near-max', intent: { feeLimit: { amountRaw: '700' } } } },
+            graph: {
+              root: {
+                id: 'near-max',
+                intent: {
+                  feeLimit: { amountRaw: '700' },
+                  networkFee: { amountRaw: '5' }
+                }
+              }
+            },
             debit: { maximumFeeRaw: '700', storageReserveRaw: '20' },
             review: {
               summary: {
@@ -801,7 +813,7 @@ test.describe('quote deposit transfer client', () => {
     }
     await expect(
       client.estimateMaximum({ source, depositAddress: 'alice.near' })
-    ).resolves.toMatchObject({ amountRaw: '280', networkFeeRaw: '700' })
+    ).resolves.toMatchObject({ amountRaw: '280', networkFeeRaw: '5' })
     expect(rejected).toEqual(['near-max'])
   })
 
@@ -1309,6 +1321,175 @@ test.describe('quote deposit transfer client', () => {
     })
     expect(withMismatchedCatalog?.sourceToken.rheaAddress).toBe(USER_TOKEN_CONTRACT)
     expect(withMismatchedCatalog?.sourceToken.contractAddress).toBe(USER_TOKEN_CONTRACT)
+  })
+
+  test('pairs a NEAR mainnet asset with its direct catalog token', () => {
+    const model = portfolioWithWrappedNear()
+    const usdtAssetId = `${NEAR_CHAIN_ID}/nep141:usdt.tether-token.near`
+    model.assets.push({
+      asset: {
+        id: usdtAssetId,
+        chainId: NEAR_CHAIN_ID,
+        namespace: 'nep141',
+        reference: 'usdt.tether-token.near',
+        kind: 'token'
+      },
+      metadata: { symbol: 'USDT', decimals: 6 }
+    })
+    for (const asset of model.assets) {
+      if (asset.asset.chainId === NEAR_CHAIN_ID) asset.balance = { mainRaw: '1000' }
+    }
+    const native = nearWrapCatalogRow(true)
+    const wrapped = nearWrapCatalogRow(false)
+    const usdt = {
+      ...token('nep141:usdt.tether-token.near', 'near', 6),
+      tokenListChainId: 900001,
+      rheaChainId: 'near',
+      rheaAddress: 'usdt.tether-token.near',
+      contractAddress: 'usdt.tether-token.near',
+      isNative: false,
+      symbol: 'USDT',
+      sources: []
+    }
+    const nearPair = (
+      assetId,
+      sourceTokens = [native, wrapped, usdt],
+      destinationTokens = sourceTokens
+    ) =>
+      resolvePublicPrivateSendQuotePair({
+        assetId,
+        chainId: NEAR_CHAIN_ID,
+        sender: 'alice.near',
+        portfolio: model,
+        receiveTargets,
+        sourceTokens,
+        destinationTokens
+      })
+    const nativePair = nearPair(NEAR_ASSET_ID)
+    expect(nativePair?.sourceToken).toBe(native)
+    expect(nativePair?.destinationToken).toBe(native)
+    expect(nearPair(WNEAR_ASSET_ID)?.sourceToken).toBe(wrapped)
+    expect(nearPair(usdtAssetId)?.sourceToken).toBe(usdt)
+    expect(nearPair(NEAR_ASSET_ID, [native], [])?.destinationToken).toBe(native)
+    expect(
+      resolvePublicPrivateSendQuotePair({
+        assetId: NEAR_ASSET_ID,
+        chainId: NEAR_CHAIN_ID,
+        sender: 'Alice.near',
+        portfolio: model,
+        receiveTargets,
+        sourceTokens: [native],
+        destinationTokens: [native]
+      })
+    ).toBeNull()
+    const bridgeAssetId = `${NEAR_CHAIN_ID}/nep141:usdc.omft.near`
+    model.assets.push({
+      asset: {
+        id: bridgeAssetId,
+        chainId: NEAR_CHAIN_ID,
+        namespace: 'nep141',
+        reference: 'usdc.omft.near',
+        kind: 'token'
+      },
+      metadata: { symbol: 'USDC', decimals: 6 },
+      balance: { mainRaw: '1' }
+    })
+    expect(
+      resolvePublicPrivateSendQuotePair({
+        assetId: bridgeAssetId,
+        chainId: NEAR_CHAIN_ID,
+        sender: 'alice.near',
+        portfolio: model,
+        receiveTargets,
+        sourceTokens: [
+          {
+            ...token('nep141:usdc.omft.near', 'near', 6),
+            rheaChainId: 'near',
+            rheaAddress: 'usdc.omft.near',
+            contractAddress: 'usdc.omft.near',
+            isNative: false,
+            symbol: 'USDC',
+            sources: []
+          }
+        ],
+        destinationTokens: []
+      })
+    ).toBeNull()
+
+    const amountRaw = `1${'0'.repeat(24)}`
+    const preview = buildPublicPrivateSendPreviewRequest({
+      network: 'mainnet',
+      walletId: 'wallet:test',
+      accountId: 'account:test',
+      endpointKey: 'rpc',
+      portfolioWalletId: 'wallet:test',
+      portfolioAccountId: 'account:test',
+      assetId: NEAR_ASSET_ID,
+      assetReference: '397',
+      assetDecimals: 24,
+      chainId: NEAR_CHAIN_ID,
+      sender: 'alice.near',
+      recipient: 'bob.near',
+      amount: '1',
+      amountRaw,
+      slippage: 1,
+      quoteMode: 'best-price',
+      feeSelectionKey: 'standard',
+      sourceToken: nativePair.sourceToken,
+      destinationToken: nativePair.destinationToken
+    })
+    expect(preview?.request).toMatchObject({
+      fromChain: 'near',
+      toChain: 'near',
+      sender: 'alice.near',
+      recipient: 'bob.near',
+      confidentiality: 'basic',
+      amountIn: amountRaw
+    })
+    expect(JSON.parse(preview.key).slice(8, 10)).toEqual(['alice.near', 'bob.near'])
+    expect(
+      createPublicPrivateSendPreviewKey({
+        network: 'mainnet',
+        walletId: 'wallet:test',
+        accountId: 'account:test',
+        endpointKey: 'rpc',
+        portfolioWalletId: 'wallet:test',
+        portfolioAccountId: 'account:test',
+        assetId: NEAR_ASSET_ID,
+        assetReference: '397',
+        assetDecimals: 24,
+        chainId: NEAR_CHAIN_ID,
+        sender: 'Alice.near',
+        recipient: 'bob.near',
+        amountRaw: '1',
+        slippage: 1,
+        quoteMode: 'best-price',
+        feeSelectionKey: 'standard'
+      })
+    ).toBeNull()
+    const evmSender = `0x${'A'.repeat(40)}`
+    const evmRecipient = `0x${'B'.repeat(40)}`
+    const evmKey = createPublicPrivateSendPreviewKey({
+      network: 'mainnet',
+      walletId: 'wallet:test',
+      accountId: 'account:test',
+      endpointKey: 'rpc',
+      portfolioWalletId: 'wallet:test',
+      portfolioAccountId: 'account:test',
+      assetId: EVM_ASSET_ID,
+      assetReference: '60',
+      assetDecimals: 18,
+      chainId: EVM_CHAIN_ID,
+      sender: evmSender,
+      recipient: evmRecipient,
+      amountRaw: '1',
+      slippage: 1,
+      quoteMode: 'fast',
+      feeSelectionKey: 'standard'
+    })
+    expect(evmKey).toContain(evmSender.toLowerCase())
+    expect(evmKey).not.toContain(evmSender)
+    expect(evmKey).toContain(evmRecipient)
   })
 
   test('maps an Asset details wallet ID back to its Intents Swap source', () => {

@@ -764,6 +764,90 @@ test('Private Swap quote remains bound to the same Account and its managed desti
       )
     ).toThrow(/this Account/)
   }
+  const nearPea = 'ab'.repeat(32)
+  const nearMain = 'alice.near'
+  const baseSource = `0x${'8'.repeat(40)}`
+  const nearAccount = {
+    ...zcashAccount,
+    networks: [
+      ...zcashAccount.networks,
+      {
+        chainId: 'near:mainnet',
+        privateExecutionAddress: nearPea,
+        addresses: [{ value: nearMain }]
+      },
+      {
+        chainId: 'eip155:8453',
+        privateExecutionAddress: baseSource,
+        addresses: [{ value: `0x${'9'.repeat(40)}` }]
+      }
+    ]
+  }
+  expect(() =>
+    assertPrivateQuoteRoute(
+      { ...route, toChain: 'near', recipient: nearPea },
+      nearAccount,
+      'private-swap',
+      account
+    )
+  ).not.toThrow()
+  expect(() =>
+    assertPrivateQuoteRoute(
+      { ...route, fromChain: '8453', sender: baseSource, toChain: 'near', recipient: nearPea },
+      nearAccount,
+      'private-swap',
+      account
+    )
+  ).not.toThrow()
+  for (const recipient of [nearMain, 'cd'.repeat(32), nearPea.toUpperCase()]) {
+    expect(() =>
+      assertPrivateQuoteRoute(
+        { ...route, toChain: 'near', recipient },
+        nearAccount,
+        'private-swap',
+        account
+      )
+    ).toThrow(/this Account/)
+  }
+  expect(() =>
+    assertPrivateQuoteRoute(
+      { ...route, toChain: 'near', recipient: nearPea },
+      {
+        ...nearAccount,
+        networks: nearAccount.networks.map(network =>
+          network.chainId === 'near:mainnet'
+            ? { ...network, addresses: [{ value: nearPea }] }
+            : network
+        )
+      },
+      'private-swap',
+      account
+    )
+  ).toThrow(/this Account/)
+  expect(() =>
+    assertPrivateQuoteRoute(
+      { ...route, toChain: 'near', recipient: nearPea },
+      zcashAccount,
+      'private-swap',
+      account
+    )
+  ).toThrow(/this Account/)
+  expect(() =>
+    assertPrivateQuoteRoute(
+      { ...route, fromChain: 'zcash', sender: 'u1own', toChain: 'near', recipient: nearPea },
+      nearAccount,
+      'private-swap',
+      { ...account, zcashFundingSource: 'shielded' }
+    )
+  ).not.toThrow()
+  expect(() =>
+    assertPrivateQuoteRoute(
+      { ...route, fromChain: 'zcash', sender: 'u1own', toChain: 'near', recipient: nearMain },
+      nearAccount,
+      'private-swap',
+      { ...account, zcashFundingSource: 'shielded' }
+    )
+  ).toThrow(/this Account/)
   expect(() =>
     assertPrivateQuoteRoute(
       {

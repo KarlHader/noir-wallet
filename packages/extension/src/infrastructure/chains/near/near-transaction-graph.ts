@@ -40,6 +40,10 @@ export function createNearTransferGraph(input: CreateNearTransferGraphInput): Tr
     'amount'
   )
   const feeRaw = parseCanonicalAmount(input.prepared.maximumFeeYocto, 'maximum fee')
+  const networkFeeRaw =
+    input.prepared.expectedFeeYocto === undefined
+      ? undefined
+      : parseCanonicalAmount(input.prepared.expectedFeeYocto, 'network fee')
   const nativeAsset = input.assets.get(`${chainId.id}/slip44:397`)
   if (
     !nativeAsset ||
@@ -86,6 +90,9 @@ export function createNearTransferGraph(input: CreateNearTransferGraphInput): Tr
         direction: input.prepared.signerId === recipient ? 'self' : 'outgoing',
         primaryAmount: { assetId: primaryAsset.asset.id, amountRaw },
         feeLimit: { assetId: nativeAsset.asset.id, amountRaw: feeRaw },
+        ...(networkFeeRaw === undefined
+          ? {}
+          : { networkFee: { assetId: nativeAsset.asset.id, amountRaw: networkFeeRaw } }),
         sender: { chainId: chainId.id, address: input.prepared.signerId },
         recipient: { chainId: chainId.id, address: recipient }
       }

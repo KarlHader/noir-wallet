@@ -397,7 +397,7 @@ export function ShieldReceiveAddress({
     refundNetwork?.privateExecutionAddress?.toLowerCase() ===
       currentRecord?.refundAddress.toLowerCase()
   const sourceChain = asset && asset.chain.id === currentRecord?.source.chainId ? asset.chain : null
-  const symbol = currentRecord?.sourceSymbol ?? 'ZEC'
+  const symbol = formatShieldSymbol(currentRecord?.sourceSymbol ?? 'ZEC')
   const displayNetwork =
     currentRecord?.source.chainName ??
     account?.networks.find(item => item.chain.family === 'zcash')?.chain.displayName ??

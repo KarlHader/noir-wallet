@@ -38,6 +38,7 @@ export {
   TRANSACTION_SEGMENT_ROLES,
   TRANSACTION_TRANSITION_CAUSES,
   type TransactionAccountScope,
+  displayedTransactionNetworkFee,
   type TransactionAssetAmount,
   type TransactionAssetChange,
   type TransactionAssetEffects,
