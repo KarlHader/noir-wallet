@@ -273,7 +273,7 @@ function TransferBalanceOption({
             className="mt-1 flex min-w-0 items-baseline gap-1 font-mono text-xs font-medium leading-4 text-muted"
             title={address || undefined}
           >
-            {address && addressFamily ? <span className="shrink-0">{addressFamily}</span> : null}
+            {address && addressFamily ? <span className="shrink-0">{addressFamily}:</span> : null}
             <span className="truncate">{address ? formatSortAddress(address) : '—'}</span>
           </span>
         )}
