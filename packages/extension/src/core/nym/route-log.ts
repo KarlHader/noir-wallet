@@ -23,35 +23,35 @@ import type { NymRequestKind, NymRouteDecision } from './route-policy'
  * a swap service how an order is going.
  */
 export const NYM_KIND_LOG_NAMES: Readonly<Record<NymRequestKind, string>> = Object.freeze({
-  feeQuote: '交易前试算',
-  evmEstimate: '交易前试算',
-  solanaEstimate: '交易前试算',
-  nearEstimate: '交易前试算',
-  swapQuote: '交易前试算',
-  broadcast: '广播',
-  evmBroadcast: '广播',
-  solanaBroadcast: '广播',
-  nearBroadcast: '广播',
-  bitcoinBroadcast: '广播',
-  swapOrder: '广播',
-  transactionLookup: '广播交易状态查询',
-  evmTransactionLookup: '广播交易状态查询',
-  solanaTransactionLookup: '广播交易状态查询',
-  nearTransactionLookup: '广播交易状态查询',
-  bitcoinTransactionLookup: '广播交易状态查询',
-  swapStatus: 'Swap订单状态查询',
-  transparentHistory: 'Zcash历史',
-  evmHistory: 'EVM历史',
-  bitcoinHistory: 'Bitcoin历史',
-  solanaHistory: 'Solana历史',
-  nearHistory: 'NEAR历史'
+  feeQuote: 'estimate',
+  evmEstimate: 'estimate',
+  solanaEstimate: 'estimate',
+  nearEstimate: 'estimate',
+  swapQuote: 'estimate',
+  broadcast: 'broadcast',
+  evmBroadcast: 'broadcast',
+  solanaBroadcast: 'broadcast',
+  nearBroadcast: 'broadcast',
+  bitcoinBroadcast: 'broadcast',
+  swapOrder: 'broadcast',
+  transactionLookup: 'transaction status',
+  evmTransactionLookup: 'transaction status',
+  solanaTransactionLookup: 'transaction status',
+  nearTransactionLookup: 'transaction status',
+  bitcoinTransactionLookup: 'transaction status',
+  swapStatus: 'swap order status',
+  transparentHistory: 'Zcash history',
+  evmHistory: 'EVM history',
+  bitcoinHistory: 'Bitcoin history',
+  solanaHistory: 'Solana history',
+  nearHistory: 'NEAR history'
 })
 
 /** What each switch is called in the log, in the words of the setting the user sees. */
 export const NYM_GROUP_LOG_NAMES: Readonly<Record<NymRouteGroup, string>> = Object.freeze({
-  estimate: '交易前试算',
-  broadcast: '广播与状态',
-  history: '活动历史'
+  estimate: 'Estimates and quotes',
+  broadcast: 'Broadcast and status',
+  history: 'Activity history'
 })
 
 /** The decision of a request worth logging: one the policy routes through Nym. */
@@ -148,7 +148,7 @@ export function createNymRouteLog(options: NymRouteLogOptions): NymRouteLog {
     const described = describeNymRequest(request, decision)
     // The tunnel's log marks its requests `nym-`; one its switch released keeps the bare name.
     const label = (step: NymRouteStep) =>
-      `${tag} 【${step.step === 'direct' ? '' : 'nym-'}${name}】 ${described}`
+      `${tag} [${step.step === 'direct' ? '' : 'nym-'}${name}] ${described}`
 
     function line(step: NymRouteStep): [NymRouteLogLevel, string] {
       switch (step.step) {

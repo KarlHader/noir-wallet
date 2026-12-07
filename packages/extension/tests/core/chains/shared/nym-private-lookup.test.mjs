@@ -443,8 +443,8 @@ test('a node call is logged, and named to the tunnel, by the kind it was asked a
     { tag: 'bg#1', kind: 'transparentHistory' }
   )
   assert.deepEqual(lines, [
-    `info bg#1 【nym-Zcash历史】 transparentHistory ${lookup}: handed to the tunnel`,
-    `info bg#1 【nym-Zcash历史】 transparentHistory ${lookup}: answered HTTP 200 after 25 ms`
+    `info bg#1 [nym-Zcash history] transparentHistory ${lookup}: handed to the tunnel`,
+    `info bg#1 [nym-Zcash history] transparentHistory ${lookup}: answered HTTP 200 after 25 ms`
   ])
 
   // The status of a sent transaction reads apart from its broadcast, though one switch covers both.
@@ -454,8 +454,8 @@ test('a node call is logged, and named to the tunnel, by the kind it was asked a
     { tag: 'bg#2', kind: 'transactionLookup' }
   )
   assert.deepEqual(lines.slice(2), [
-    `info bg#2 【nym-广播交易状态查询】 transactionLookup ${lookup}: handed to the tunnel`,
-    `info bg#2 【nym-广播交易状态查询】 transactionLookup ${lookup}: answered HTTP 200 after 25 ms`
+    `info bg#2 [nym-transaction status] transactionLookup ${lookup}: handed to the tunnel`,
+    `info bg#2 [nym-transaction status] transactionLookup ${lookup}: answered HTTP 200 after 25 ms`
   ])
 })
 
@@ -476,7 +476,7 @@ test('a node call the user sends directly is logged once, naming the switch that
   await getAddressTxids(NODE, `t1${'R'.repeat(33)}`)
   assert.equal(directCalls.length, 1)
   assert.deepEqual(lines, [
-    'info bg#1 【Zcash历史】 transparentHistory POST node.example rpc getaddresstxids: direct (the 活动历史 group is off)'
+    'info bg#1 [Zcash history] transparentHistory POST node.example rpc getaddresstxids: direct (the Activity history group is off)'
   ])
 
   // A call that was never about a transaction leaves the log alone.
@@ -484,8 +484,8 @@ test('a node call the user sends directly is logged once, naming the switch that
   await zcashNodeRpc(NODE, 'getblockchaininfo')
   assert.equal(directCalls.length, 3)
   assert.equal(lines.length, 2)
-  assert.ok(lines[1].includes('bg#2 【广播交易状态查询】 transactionLookup'))
-  assert.ok(lines[1].endsWith('direct (the 广播与状态 group is off)'))
+  assert.ok(lines[1].includes('bg#2 [transaction status] transactionLookup'))
+  assert.ok(lines[1].endsWith('direct (the Broadcast and status group is off)'))
 })
 
 test('relay messages accept only bounded HTTPS requests and well-formed replies', () => {

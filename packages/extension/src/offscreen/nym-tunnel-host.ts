@@ -72,7 +72,7 @@ export function nymTunnelRequestLabel(request: NymFetchRequest, caller?: NymCall
   const kind = caller?.kind ?? (classified.route === 'nym' ? classified.kind : null)
   if (kind === null) return `${tag}${nymRequestLabel(request)}`
   const decision = { route: 'nym', kind, group: NYM_KIND_GROUPS[kind] } as const
-  return `${tag}【nym-${NYM_KIND_LOG_NAMES[kind]}】 ${describeNymRequest(described, decision)}`
+  return `${tag}[nym-${NYM_KIND_LOG_NAMES[kind]}] ${describeNymRequest(described, decision)}`
 }
 
 /**
