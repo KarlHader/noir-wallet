@@ -141,6 +141,7 @@ import type {
 import { initializeExtensionUpdates, refreshExtensionUpdateNotice } from './extension-update'
 import type { Network, QuoteBinding, SendTransactionParams, TransactionType } from '@/types'
 import { isIntentsSettledTransaction } from '@/lib/cross-chain-transaction'
+import { formatSwapReceiveSymbol } from '@/lib/swap-receive-symbol'
 import {
   buildAccountKey,
   isAccountScopeForNetwork,
@@ -8687,7 +8688,13 @@ async function handleBackgroundZcashTx(params: {
           ? {
               depositAddress: nativeIntentsQuote.depositAddress,
               tokenInSymbol: 'ZEC',
-              tokenOutSymbol: nativeIntentsQuote.destinationSymbol,
+              tokenOutSymbol: formatSwapReceiveSymbol({
+                symbol: nativeIntentsQuote.destinationSymbol,
+                blockchain: nativeIntentsQuote.destinationBlockchain,
+                assetId:
+                  nativeIntentsQuote.destination.protocolAssetId ||
+                  nativeIntentsQuote.destination.assetId
+              }),
               amountIn: nativeIntentsQuote.amountZec,
               amountOut: safeBig(nativeIntentsQuote.expectedOutputRaw)
                 .div(safeBig(10).pow(nativeIntentsQuote.destinationDecimals))

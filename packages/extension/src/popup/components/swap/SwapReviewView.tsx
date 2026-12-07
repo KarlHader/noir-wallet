@@ -8,6 +8,7 @@ import {
   formatSortAddress,
   formatSymbol
 } from '@/lib/format'
+import { formatSwapReceiveSymbol } from '@/lib/swap-receive-symbol'
 import { cn } from '@/lib/utils'
 import {
   formatAmount,
@@ -214,7 +215,7 @@ export function SwapReviewView({
               <AmountDisplay value={amountIn} symbol={formatSymbol(tokenIn.symbol)} prefix="−" />
             </DetailItem>
             <DetailItem label="Expected receive">
-              <AmountDisplay value={amountOut} symbol={formatSymbol(tokenOut.symbol)} />
+              <AmountDisplay value={amountOut} symbol={formatSwapReceiveSymbol(tokenOut)} />
             </DetailItem>
           </div>
         ) : (
@@ -281,7 +282,7 @@ export function SwapReviewView({
                 <span className="inline-flex max-w-full flex-col items-end gap-0.5 tabular-nums">
                   <span>
                     1 {formatSymbol(tokenIn.symbol)} = {formatTokenQuantity(rate)}{' '}
-                    {formatSymbol(tokenOut.symbol)}
+                    {formatSwapReceiveSymbol(tokenOut)}
                   </span>
                 </span>
               ) : (
@@ -295,7 +296,7 @@ export function SwapReviewView({
             ) : (
               <AmountDisplay
                 value={formatAmount(minAmountOut, tokenOut.decimals)}
-                symbol={formatSymbol(tokenOut.symbol)}
+                symbol={formatSwapReceiveSymbol(tokenOut)}
                 className="font-sans tabular-nums"
               />
             )}
@@ -580,7 +581,11 @@ function QuoteAssetRow({
             >
               <AmountDisplay
                 value={amount}
-                symbol={formatSymbol(token.symbol)}
+                symbol={
+                  direction === 'receive'
+                    ? formatSwapReceiveSymbol(token)
+                    : formatSymbol(token.symbol)
+                }
                 prefix={direction === 'pay' ? '-' : '+'}
                 className="max-w-full justify-start gap-1 font-sans tabular-nums"
               />

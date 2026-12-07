@@ -6,6 +6,7 @@ import {
   formatSortAddress,
   formatSymbol
 } from '@/lib/format'
+import { formatSwapReceiveSymbol } from '@/lib/swap-receive-symbol'
 import { formatBaseUnitDecimalAmount } from '@/lib/number-format'
 import { AmountDisplay } from '@/popup/components/common/AmountDisplay'
 import { TransactionNotice } from '@/popup/components/transaction/TransactionNotice'
@@ -134,7 +135,7 @@ export function CrossChainSendReviewView({
           ) : reviewedQuoteReady ? (
             <AmountDisplay
               value={formatBaseUnitDecimalAmount(review.estimatedOut, destination.decimals)}
-              symbol={formatSymbol(destination.symbol)}
+              symbol={formatSwapReceiveSymbol(destination)}
             />
           ) : (
             'Unavailable'
