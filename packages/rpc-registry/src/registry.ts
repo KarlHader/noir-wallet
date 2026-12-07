@@ -73,6 +73,11 @@ export const RPC_REGISTRY: RpcRegistryDocument = {
       probe: 'zcash-lightwalletd-grpc-web',
       endpoints: [
         {
+          id: 'deltarpc-web-2',
+          label: 'DeltaRPC Singapore Proxy 2',
+          url: 'https://zcashwebrpc2.deltarpc.com'
+        },
+        {
           id: 'zec-rocks',
           label: 'zec.rocks',
           url: 'https://zjs.zec.rocks'
@@ -86,11 +91,6 @@ export const RPC_REGISTRY: RpcRegistryDocument = {
           id: 'deltarpc-web-1',
           label: 'DeltaRPC Singapore Proxy 1',
           url: 'https://zcashwebrpc1.deltarpc.com'
-        },
-        {
-          id: 'deltarpc-web-2',
-          label: 'DeltaRPC Singapore Proxy 2',
-          url: 'https://zcashwebrpc2.deltarpc.com'
         },
         {
           id: 'deltarpc-web-sg',

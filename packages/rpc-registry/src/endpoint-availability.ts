@@ -1,4 +1,4 @@
-import { getProbeIssue, type MonitorSnapshot } from './alert-state'
+import { getProbeIssue, isCheckUnavailable, type MonitorSnapshot } from './alert-state'
 import type { RpcRegistryDocument } from './registry'
 import { resultKey, type ProbeResult } from './types'
 
@@ -13,11 +13,65 @@ interface QuarantinedEndpoint {
 
 export type EndpointQuarantine = Record<string, QuarantinedEndpoint>
 
+export interface MonitorStatus {
+  snapshot: MonitorSnapshot
+  quarantine: EndpointQuarantine
+}
+
 export interface EndpointAvailabilityChange {
   chainId: string
   targetId: string
   action: 'delisted' | 'relisted'
   checks: string[]
+}
+
+function isProtectedEndpoint(chainId: string, endpointId: string, index: number): boolean {
+  if (chainId === 'zcash-mainnet') {
+    return endpointId === 'zec-rocks' || endpointId === 'deltarpc-web-2'
+  }
+  return index === 0
+}
+
+export function reconcileStoredAvailability({
+  snapshot,
+  quarantine
+}: MonitorStatus): MonitorStatus {
+  const checks = { ...snapshot.checks }
+  const ignoredChecks = new Set<string>()
+  for (const [key, state] of Object.entries(checks)) {
+    if (
+      state.check !== 'GetLatestBlock' ||
+      !/^Chain tip \d+ is \d+ blocks behind peer RPCs$/.test(state.lastError ?? '')
+    )
+      continue
+
+    ignoredChecks.add(key)
+    checks[key] = {
+      ...state,
+      consecutiveFailures: 0,
+      consecutiveOutages: 0,
+      incidentOpen: false,
+      pendingRecovery: false,
+      severity: undefined,
+      incidentStartedAt: undefined,
+      recoveredAt: undefined,
+      lastAlertAt: undefined,
+      lastSuccessAt: Math.max(state.lastFailureAt ?? 0, state.lastSuccessAt ?? 0),
+      lastFailureAt: undefined,
+      lastIssueReason: undefined,
+      lastError: undefined
+    }
+  }
+  if (ignoredChecks.size === 0) return { snapshot, quarantine }
+
+  const retainedQuarantine: EndpointQuarantine = {}
+  for (const [key, entry] of Object.entries(quarantine)) {
+    const blockedChecks = entry.blockedChecks.filter(check => !ignoredChecks.has(check))
+    if (blockedChecks.length || entry.blockedChecks.length === 0) {
+      retainedQuarantine[key] = { ...entry, blockedChecks }
+    }
+  }
+  return { snapshot: { ...snapshot, checks }, quarantine: retainedQuarantine }
 }
 
 export function updateEndpointQuarantine(
@@ -38,7 +92,8 @@ export function updateEndpointQuarantine(
 
   for (const chain of registry.chains) {
     if (chain.probe !== 'zcash-lightwalletd-grpc-web') continue
-    for (const endpoint of chain.endpoints.slice(1)) {
+    for (const [index, endpoint] of chain.endpoints.entries()) {
+      if (isProtectedEndpoint(chain.id, endpoint.id, index)) continue
       const key = `${chain.id}:${endpoint.id}`
       const current = previous[key]?.url === endpoint.url ? previous[key] : undefined
       const observations = resultsByEndpoint.get(key)
@@ -91,20 +146,30 @@ export function updateEndpointQuarantine(
 
 export function publishRpcRegistry(
   registry: RpcRegistryDocument,
-  quarantine: EndpointQuarantine
+  { snapshot, quarantine }: MonitorStatus
 ): RpcRegistryDocument {
+  const unavailable = new Set(
+    Object.values(snapshot.checks)
+      .filter(isCheckUnavailable)
+      .map(state => `${state.chainId}:${state.targetId}`)
+  )
   return {
     ...registry,
-    chains: registry.chains.map(chain =>
-      chain.probe === 'zcash-lightwalletd-grpc-web'
-        ? {
-            ...chain,
-            endpoints: chain.endpoints.filter(
-              (endpoint, index) =>
-                index === 0 || quarantine[`${chain.id}:${endpoint.id}`]?.url !== endpoint.url
-            )
-          }
-        : chain
-    )
+    chains: registry.chains.map(chain => {
+      if (chain.probe !== 'zcash-lightwalletd-grpc-web') return chain
+      const endpoints = chain.endpoints.filter(
+        (endpoint, index) =>
+          isProtectedEndpoint(chain.id, endpoint.id, index) ||
+          quarantine[`${chain.id}:${endpoint.id}`]?.url !== endpoint.url
+      )
+      if (chain.id === 'zcash-mainnet') {
+        endpoints.sort(
+          (left, right) =>
+            Number(unavailable.has(`${chain.id}:${left.id}`)) -
+            Number(unavailable.has(`${chain.id}:${right.id}`))
+        )
+      }
+      return { ...chain, endpoints }
+    })
   }
 }
