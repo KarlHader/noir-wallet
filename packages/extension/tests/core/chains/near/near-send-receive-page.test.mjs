@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url'
 
 import { describeNearPrivateSendRoute } from '../../../../src/popup/services/near-send-routing.ts'
 import {
-  NEAR_INCOGNITO_RECEIVE_NOTICE,
   NEAR_PRIVATE_SEND_TOGGLE_MESSAGE,
   buildNearPrivateSendRouteInput,
   decideNearSendPage,
@@ -113,10 +112,8 @@ describe('NEAR send and receive page decisions', () => {
     assert.deepEqual(incognito, {
       status: 'address',
       mode: 'incognito',
-      address: pea,
-      notice: NEAR_INCOGNITO_RECEIVE_NOTICE
+      address: pea
     })
-    assert.match(incognito.notice, /inactive until it receives NEAR/)
     for (const persistedPeaAccountId of [undefined, null, pea.toUpperCase(), 'not-a-pea', main]) {
       assert.deepEqual(
         selectNearReceiveAddress({
@@ -153,8 +150,7 @@ describe('NEAR send and receive page decisions', () => {
     assert.equal(JSON.stringify(hidden).includes(pea), false)
     assert.deepEqual(revealNearIncognitoAddress({ selection, setupCompleted: true }), {
       status: 'address',
-      address: pea,
-      notice: NEAR_INCOGNITO_RECEIVE_NOTICE
+      address: pea
     })
     assert.equal(revealNearIncognitoAddress({ selection: null, setupCompleted: true }), null)
     assert.deepEqual(
