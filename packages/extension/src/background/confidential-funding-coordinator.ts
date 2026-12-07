@@ -2726,7 +2726,8 @@ export class ConfidentialFundingCoordinator {
           near: () => this.nearExecutionIdentity(sourceIdentity),
           protocolAssetId: input.source.protocolAssetId,
           amountRaw: input.source.amountRaw,
-          plans
+          plans,
+          allowSoftwareAuthorization: nearShieldPrincipal !== null
         })
       : null
     const sessionIdentity = selected?.identity ?? confidentialIdentity
@@ -3610,6 +3611,7 @@ export class ConfidentialFundingCoordinator {
     readonly amountRaw: string
     readonly plans: readonly ConfidentialFundingPlan[]
     readonly excludingPlanId?: string
+    readonly allowSoftwareAuthorization?: boolean
   }): Promise<
     Readonly<{
       identity: ConfidentialSigningIdentity
@@ -3617,7 +3619,11 @@ export class ConfidentialFundingCoordinator {
       session: ConfidentialSession
     }>
   > {
-    const preferredSession = await this.readUsableSession(input.preferred)
+    const preferredSession = await this.ensureSession(
+      input.preferred,
+      input.allowSoftwareAuthorization === true &&
+        input.preferred.context.keyDomainSource.kind !== 'hardware'
+    )
     if (!preferredSession) throw new Error(CONFIDENTIAL_SESSION_REQUIRED_ERROR)
     const preferredBalances = await this.readAndCacheBalances(
       input.preferred,

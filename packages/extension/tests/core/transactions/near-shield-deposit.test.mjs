@@ -1196,7 +1196,10 @@ test('a direct NEAR Unshield spends the EVM confidential principal', async () =>
             address: evm ? lowercaseRecipient : nearAccount,
             peaAddress: evm ? lowercaseRecipient : 'b'.repeat(64),
             addressIndex: 0,
-            context: { chainAccount: { scope: { ...scope, chainId } } }
+            context: {
+              chainAccount: { scope: { ...scope, chainId } },
+              keyDomainSource: walletSource
+            }
           }
         },
         async signMessage(input) {

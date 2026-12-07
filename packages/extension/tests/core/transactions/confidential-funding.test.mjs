@@ -1637,18 +1637,14 @@ test.describe('confidential funding safety rules', () => {
         }
       ]) {
         const quote = await api.quote(input)
-        const walletFees =
-          input.referral === 'noir_send' && input.recipientType === 'DESTINATION_CHAIN'
-            ? []
-            : [transferFee]
         expect(quote.quoteRequest).toMatchObject({
           referral: input.referral,
           dry: input.dry,
-          appFees: [...walletFees, providerFee]
+          appFees: [transferFee, providerFee]
         })
         expect(quoteRequests.splice(0).map(request => request.appFees)).toEqual([
           undefined,
-          walletFees.length ? walletFees : undefined
+          [transferFee]
         ])
       }
       const swap = {
@@ -1708,9 +1704,9 @@ test.describe('confidential funding safety rules', () => {
     }
   })
 
-  test('requests the observed withdraw fee when a noir_send quote omits it', async () => {
+  test('requests the production transfer fee for a native NEAR Unshield', async () => {
     const originalFetch = globalThis.fetch
-    const observedFee = { recipient: 'cross_confidential.near', fee: 50 }
+    const obsoleteProviderFee = { recipient: 'cross_confidential.near', fee: 50 }
     const transferFee = { recipient: 'noir_swap.near', fee: 2 }
     let providerFee
     const requests = []
@@ -1742,11 +1738,11 @@ test.describe('confidential funding safety rules', () => {
       const api = new ConfidentialFundingApi(apiConfig, 'https://near.example.test', '')
       const withdrawal = {
         referral: 'noir_send',
-        originAsset: 'nep141:eth.omft.near',
-        destinationAsset: 'nep141:eth.omft.near',
+        originAsset: 'nep141:wrap.near',
+        destinationAsset: 'nep141:wrap.near',
         amountRaw: '1000000',
         signerId: '0x1111111111111111111111111111111111111111',
-        recipient: '0x2222222222222222222222222222222222222222',
+        recipient: 'recipient.near',
         depositType: 'CONFIDENTIAL_INTENTS',
         refundType: 'CONFIDENTIAL_INTENTS',
         recipientType: 'DESTINATION_CHAIN',
@@ -1758,19 +1754,19 @@ test.describe('confidential funding safety rules', () => {
         const quote = await api.quote({ ...withdrawal, dry })
         expect(requests.map(request => [request.dry, request.appFees])).toEqual([
           [true, undefined],
-          [dry, [observedFee]]
+          [dry, [transferFee]]
         ])
-        expect(quote.quoteRequest.appFees).toEqual([observedFee])
+        expect(quote.quoteRequest).toMatchObject({ appFees: [transferFee], depositMode: 'SIMPLE' })
         expect(BigInt(quote.quote.amountOut) < BigInt(quote.quote.amountIn)).toBe(true)
       }
 
-      providerFee = observedFee
+      providerFee = obsoleteProviderFee
       for (const dry of [true, false]) {
         requests.length = 0
-        const quote = await api.quote({ ...withdrawal, dry })
-        expect(requests.every(request => request.appFees === undefined)).toBe(true)
-        expect(quote.quoteRequest.appFees).toEqual([observedFee])
-        expect(requests).toHaveLength(dry ? 1 : 2)
+        await expect(api.quote({ ...withdrawal, dry })).rejects.toThrow(
+          'Confidential provider fee quote is invalid'
+        )
+        expect(requests.map(request => [request.dry, request.appFees])).toEqual([[true, undefined]])
       }
 
       providerFee = undefined

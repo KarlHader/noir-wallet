@@ -113,7 +113,10 @@ import type {
   ConfidentialFundingPlan,
   ConfidentialFundingReview
 } from '@/core/services/confidential-funding'
-import { getConfidentialAvailableForAsset } from '@/core/services/confidential-funding'
+import {
+  CONFIDENTIAL_SESSION_REQUIRED_ERROR,
+  getConfidentialAvailableForAsset
+} from '@/core/services/confidential-funding'
 import { swapTokenCatalogClient } from '@/popup/services/swap-token-catalog-client'
 import { resolveManagedIntentsCatalog } from '@/popup/services/intents-asset-manager-client'
 import type { IntentsManagedAsset } from '@/core/services/intents-managed-assets'
@@ -540,12 +543,7 @@ function DepositWithdrawForm({
   const endpointRuntimeKey = useSettingsStore(state =>
     getChainEndpointRuntimeKey(state.chainEndpointSettings)
   )
-  const {
-    activeAccount,
-    catalog,
-    loading: accountLoading,
-    refresh: refreshAccountNetworks
-  } = useActiveAccountNetworks()
+  const { activeAccount, catalog, loading: accountLoading } = useActiveAccountNetworks()
   const effective = resolveEffectiveActiveAccountIdentity({
     currentWalletId,
     currentAccountId,
@@ -694,13 +692,22 @@ function DepositWithdrawForm({
     hardware: hardwareShield,
     active: usesConfidentialBalances || shieldPickerOpen,
     enabled: canLoadShield,
+    retryInBackground: true,
     scope: effective
       ? { network: currentNetwork, keyDomainId: effective.walletId, accountId: effective.accountId }
       : null
   })
-  const [shieldConnection, setShieldConnection] = useState<
-    'checking' | 'connected' | 'required' | 'busy'
-  >('checking')
+  const [hardwareReviewNeedsAuthorization, setHardwareReviewNeedsAuthorization] = useState(false)
+  const shieldNeedsAuthorization =
+    hardwareShield &&
+    (shieldBalanceErrorCode === 'authorization_required' || hardwareReviewNeedsAuthorization)
+  const shieldConnection = shieldNeedsAuthorization
+    ? 'required'
+    : shieldBalances
+      ? 'connected'
+      : accountLoading || loadingShieldBalances
+        ? 'checking'
+        : 'required'
   const [shieldError, setShieldError] = useState<string | null>(null)
   const [preparingShield, setPreparingShield] = useState(false)
   const [confirmingShield, setConfirmingShield] = useState(false)
@@ -776,33 +783,14 @@ function DepositWithdrawForm({
   }, [preferenceKey])
 
   useEffect(() => {
-    setShieldConnection('checking')
+    setHardwareReviewNeedsAuthorization(false)
     setShieldError(null)
   }, [shieldBalanceKey, usesConfidentialBalances])
 
   useEffect(() => {
-    if (!usesConfidentialBalances || canLoadShield || accountLoading || !effective) return
-    setShieldConnection('required')
-    setShieldError('Confidential account is unavailable. Try again.')
-  }, [
-    usesConfidentialBalances,
-    canLoadShield,
-    accountLoading,
-    effective?.walletId,
-    effective?.accountId
-  ])
-
-  useEffect(() => {
     if (!shieldBalances) return
-    setShieldConnection('connected')
-    setShieldError(null)
+    setHardwareReviewNeedsAuthorization(false)
   }, [shieldBalances])
-
-  useEffect(() => {
-    if (!shieldBalanceError) return
-    setShieldConnection('required')
-    setShieldError(shieldBalanceError)
-  }, [shieldBalanceError])
 
   useEffect(() => {
     userEditedMove.current = false
@@ -2218,7 +2206,7 @@ function DepositWithdrawForm({
       wallet.currentNetwork === currentNetwork
     )
   }
-  const shieldNeedsAuthorization = shieldBalanceErrorCode === 'authorization_required'
+  const connectShieldRequired = from === 'shield' && shieldNeedsAuthorization
   useEffect(() => {
     if (!maximumShield || !activeShieldReview || confirmingShield || confirmUncertain) return
     const timer = window.setTimeout(
@@ -2236,21 +2224,12 @@ function DepositWithdrawForm({
     )
     return () => window.clearTimeout(timer)
   }, [maximumShield, activeShieldReview, confirmingShield, confirmUncertain])
-  const refreshShield = async (authorize = false) => {
-    if (!effective || !scopeStillCurrent()) return
-    setShieldConnection('busy')
-    setShieldError(null)
-    if (!canLoadShield) {
-      await refreshAccountNetworks()
-      if (scopeStillCurrent()) {
-        setShieldConnection('required')
-        setShieldError('Confidential account is unavailable. Try again.')
-      }
-      return
-    }
-    const updated = await loadShieldBalances(authorize)
+  const connectShield = async () => {
     if (!scopeStillCurrent()) return
-    setShieldConnection(updated ? 'connected' : 'required')
+    setHardwareReviewNeedsAuthorization(true)
+    if ((await loadShieldBalances(true)) && scopeStillCurrent()) {
+      setHardwareReviewNeedsAuthorization(false)
+    }
   }
   const prepareShield = async (
     feeSelection: EvmFeeSelection = evmMoveFee,
@@ -2351,6 +2330,10 @@ function DepositWithdrawForm({
     } catch (error) {
       if (scopeStillCurrent() && latestShieldReviewKey.current === expectedKey) {
         const message = error instanceof Error ? error.message : ''
+        if (hardwareShield && message === CONFIDENTIAL_SESSION_REQUIRED_ERROR) {
+          setHardwareReviewNeedsAuthorization(true)
+          return false
+        }
         const classifiedMessage = classifyError(error, {
           source: selected.asset.metadata.symbol,
           fee: nativeFeeAsset?.metadata.symbol
@@ -3227,19 +3210,9 @@ function DepositWithdrawForm({
                 message="Assets could not be loaded."
                 onRetry={() => void refreshPortfolio(true, { forceDiscovery: true })}
               />
-            ) : (shieldPair || (hardwareShield && canLoadShield && shieldNeedsAuthorization)) &&
-              from === 'shield' &&
-              shieldConnection === 'required' &&
-              !shieldConnecting ? (
-              <TransactionNotice
-                className="mt-2"
-                message={shieldError ?? 'Shield balance unavailable.'}
-                onRetry={() => void refreshShield(shieldNeedsAuthorization)}
-                retryLabel={shieldNeedsAuthorization ? 'Connect' : 'Refresh balances'}
-              />
             ) : transferError ? (
               <TransactionNotice className="mt-2" message={transferError} tone="warning" />
-            ) : shieldError && !activeShieldReview && shieldConnection !== 'required' ? (
+            ) : shieldError && !activeShieldReview ? (
               <TransactionNotice className="mt-2" message={shieldError} />
             ) : showGenericEstimateError ? (
               <TransactionNotice
@@ -3253,23 +3226,33 @@ function DepositWithdrawForm({
             <Button
               size="wallet"
               className="w-full"
-              disabled={fundingRoute ? !canReviewShield || preparingShield : !canReview}
+              disabled={
+                connectShieldRequired
+                  ? shieldConnecting
+                  : fundingRoute
+                    ? !canReviewShield || preparingShield
+                    : !canReview
+              }
               isLoading={
                 preparingShield ||
-                (shieldPair &&
+                ((shieldPair || connectShieldRequired) &&
                   from === 'shield' &&
-                  (shieldConnecting ||
-                    shieldConnection === 'checking' ||
-                    shieldConnection === 'busy')) ||
+                  (shieldConnecting || shieldConnection === 'checking')) ||
                 (!transferError &&
                   clusterPair &&
                   (clusterSelected || method === 'directly') &&
                   selectedEstimate.loading) ||
                 (crossChainPrivateTransfer && directEstimate.loading)
               }
-              onClick={fundingRoute ? openShieldReview : review}
+              onClick={
+                connectShieldRequired ? connectShield : fundingRoute ? openShieldReview : review
+              }
             >
-              {clusterSelected ? `Review ${actionLabel}` : actionLabel}
+              {connectShieldRequired
+                ? 'Connect'
+                : clusterSelected
+                  ? `Review ${actionLabel}`
+                  : actionLabel}
             </Button>
           </div>
         </>
@@ -3283,13 +3266,13 @@ function DepositWithdrawForm({
         }}
         title="Select asset"
       >
-        {hardwareShield && from === 'shield' && shieldNeedsAuthorization && (
+        {connectShieldRequired && (
           <TransactionNotice
             className="mx-4 mb-2"
             message={shieldBalanceError}
             retryLabel="Connect"
             retrying={shieldConnecting}
-            onRetry={() => void refreshShield(true)}
+            onRetry={() => void connectShield()}
           />
         )}
         <TokenPicker<TransferPickerRow>

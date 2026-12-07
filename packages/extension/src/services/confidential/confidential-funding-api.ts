@@ -1,5 +1,4 @@
 import {
-  CONFIDENTIAL_WITHDRAW_PROVIDER_APP_FEE,
   NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES,
   NOIR_RECEIVE_REFERRAL,
   NOIR_SEND_REFERRAL,
@@ -230,13 +229,6 @@ export function confidentialQuoteAppFeeUnrepresentable(quote: ConfidentialQuote)
   }
   if ((BigInt(amountIn) * BigInt(feeBps)) / 10_000n === 0n) return true
   return BigInt(amountOut) === BigInt(amountIn)
-}
-
-function isConfidentialWithdrawProviderAppFee(fee: IntentsAppFee): boolean {
-  return (
-    fee.recipient === CONFIDENTIAL_WITHDRAW_PROVIDER_APP_FEE.recipient &&
-    fee.fee === CONFIDENTIAL_WITHDRAW_PROVIDER_APP_FEE.fee
-  )
 }
 
 function assertQuoteAppFees(
@@ -949,34 +941,16 @@ export class ConfidentialFundingApi {
         ? []
         : isInternalSwap
           ? NOIR_SWAP_APP_FEES
-          : isWithdrawal && input.referral === NOIR_SEND_REFERRAL
-            ? []
-            : NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES
-    // Successful confidential withdrawals settle this provider fee. Request it only
-    // when the dry quote omitted every app fee, so it is never stacked to 100 bps.
-    const acceptObservedWithdrawFee =
-      !isClusterWithdrawal &&
-      isWithdrawal &&
-      input.referral === NOIR_SEND_REFERRAL &&
-      appFees.length === 0
+          : NOIR_PUBLIC_CONFIDENTIAL_TRANSFER_APP_FEES
     let providerFees: readonly IntentsAppFee[] = []
-    let quotedAppFees = appFees
     if (!isClusterWithdrawal) {
-      const { quote: baseline, fees } = await this.quoteProviderFees(
-        request,
-        signal,
-        acceptObservedWithdrawFee
-      )
+      const { quote: baseline, fees } = await this.quoteProviderFees(request, signal)
       assertConfidentialQuoteBinding(baseline, normalized)
       if (nearSource && baseline.quote.depositMemo) {
         throw new Error('NEAR Shield quote must not include a memo')
       }
       providerFees = fees
-      quotedAppFees =
-        acceptObservedWithdrawFee && providerFees.length === 0
-          ? [CONFIDENTIAL_WITHDRAW_PROVIDER_APP_FEE]
-          : appFees
-      if (input.dry && quotedAppFees.length === 0) return baseline
+      if (input.dry && appFees.length === 0) return baseline
     }
     const explicitViewer = input.dry ? undefined : input.viewer
     const viewer =
@@ -990,14 +964,14 @@ export class ConfidentialFundingApi {
                 signingMode: 'public'
               } as const)
             : null))
-    const quote = await this.requestQuoteWithFees(request, quotedAppFees, providerFees, {
+    const quote = await this.requestQuoteWithFees(request, appFees, providerFees, {
       viewer,
       signal
     })
     if (Object.entries(request).some(([key, value]) => quote.quoteRequest[key] !== value)) {
       throw new Error('Confidential quote does not match the requested funding route')
     }
-    assertQuoteAppFees(quote, quotedAppFees, providerFees)
+    assertQuoteAppFees(quote, appFees, providerFees)
     if (nearSource && quote.quote.depositMemo) {
       throw new Error('NEAR Shield quote must not include a memo')
     }
@@ -1176,11 +1150,7 @@ export class ConfidentialFundingApi {
     return quote
   }
 
-  private async quoteProviderFees(
-    request: OneClickQuoteRequest,
-    signal?: AbortSignal,
-    acceptObservedWithdrawFee = false
-  ) {
+  private async quoteProviderFees(request: OneClickQuoteRequest, signal?: AbortSignal) {
     const baseline = { ...request, dry: true }
     const quote = parseQuote(
       await requestOneClickQuote(this.config.oneClickApiUrl, baseline, requestJson, {
@@ -1192,11 +1162,7 @@ export class ConfidentialFundingApi {
     if (
       Object.entries(baseline).some(([key, expected]) => quote.quoteRequest[key] !== expected) ||
       fees.length > 1 ||
-      fees.some(
-        fee =>
-          fee.fee > MAX_CONFIDENTIAL_PROVIDER_FEE_BPS &&
-          !(acceptObservedWithdrawFee && isConfidentialWithdrawProviderAppFee(fee))
-      )
+      fees.some(fee => fee.fee > MAX_CONFIDENTIAL_PROVIDER_FEE_BPS)
     ) {
       throw new Error('Confidential provider fee quote is invalid')
     }
