@@ -166,6 +166,7 @@ import {
   resolveCrossChainPrivateWithdrawRoute
 } from '@/popup/services/private-balance-transfer'
 import { canAuthorizeNearConfidentialShield } from '@/popup/services/shield-login'
+import { accountHidesNearShieldActions } from '@/popup/services/near-shield-visibility'
 import { supportsEvmPrivateExecution } from '@/core/chains/evm'
 import { NEAR_INCOGNITO_UNFUNDED_ERROR } from '@/core/services/rhea-swap/rhea-swap-near-private-route'
 import { nearPrivateSwapExecutionAvailable } from '@/popup/services/near-quote-asset-execution'
@@ -681,13 +682,14 @@ function SwapWorkflow({ crossChainSend }: { crossChainSend?: CrossChainSendOptio
     mainAddresses: nearAccountNetwork?.addresses.map(address => address.value)
   })
   const privateExecutionSupported =
-    nearPrivateExecutionSupported ||
-    Boolean(
-      supportsEvmPrivateExecution(storageV2Account?.walletSource) &&
-      storageV2Account?.networks.some(
-        network => network.chain.family === 'evm' && network.privateExecutionAddress
-      )
-    )
+    !accountHidesNearShieldActions(storageV2Account) &&
+    (nearPrivateExecutionSupported ||
+      Boolean(
+        supportsEvmPrivateExecution(storageV2Account?.walletSource) &&
+        storageV2Account?.networks.some(
+          network => network.chain.family === 'evm' && network.privateExecutionAddress
+        )
+      ))
   const confidentialShieldAvailable = canAuthorizeNearConfidentialShield(
     storageV2Account,
     currentNetwork === 'mainnet'

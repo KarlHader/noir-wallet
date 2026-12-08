@@ -80,6 +80,6 @@ export function resolveHomeActionAvailability(input: {
     canDepositWithdraw: !hideSharedNearShield && (canMoveEvm || canMoveNear),
     canDepositWithdrawNear: !hideSharedNearShield && canMoveNear,
     canSwapPublic,
-    canSwapPrivate: canMoveEvm || nearPrivateSwap
+    canSwapPrivate: !hideSharedNearShield && (canMoveEvm || nearPrivateSwap)
   }
 }

@@ -12,7 +12,10 @@ import {
   softwareNearWallet1Lookup,
   type NearMultiAccountSelection
 } from '../../../../src/core/chains/near/near-multi-account'
-import { hidesNearShieldActions } from '../../../../src/core/chains/near/near-shared-shield'
+import {
+  hidesNearShieldActions,
+  type NearShieldAccountRef
+} from '../../../../src/core/chains/near/near-shared-shield'
 import { importedPrivateKeyIdentityMaterial } from '../../../../src/infrastructure/keyring/private-key-provisioning-coordinator'
 import type { AccountData } from '../../../../src/types'
 
@@ -413,28 +416,66 @@ test('plans wallet 1 separately from a deferred implicit NEAR account', () => {
   )
 })
 
-test('hides shield actions only on a later NEAR-only wallet in a shared key domain', () => {
-  const first = {
-    key: 'wallet-1:account-1',
+function shieldAccount(
+  overrides: Partial<NearShieldAccountRef> & Pick<NearShieldAccountRef, 'key'>
+): NearShieldAccountRef {
+  return {
     keyDomainKey: implicit,
     nearOnly: false,
-    createdAt: 1
+    createdAt: 1,
+    sharesMnemonicPea: true,
+    implicitIdentity: false,
+    ...overrides
   }
-  const extra = {
+}
+
+test('hides shield actions only on a later named NEAR-only mnemonic wallet', () => {
+  const primary = shieldAccount({
+    key: 'wallet-1:account-1',
+    nearOnly: false,
+    createdAt: 1
+  })
+  const namedExtra = shieldAccount({
     key: 'wallet-2:account-2',
-    keyDomainKey: implicit,
     nearOnly: true,
     createdAt: 2
-  }
-  const sole = {
+  })
+  const implicitExtra = shieldAccount({
     key: 'wallet-3:account-3',
+    nearOnly: true,
+    createdAt: 3,
+    implicitIdentity: true
+  })
+  const sole = shieldAccount({
+    key: 'wallet-4:account-4',
     keyDomainKey: 'cd'.repeat(32),
     nearOnly: true,
-    createdAt: 3
-  }
-  assert.equal(hidesNearShieldActions(first.key, [first, extra, sole]), false)
-  assert.equal(hidesNearShieldActions(extra.key, [first, extra, sole]), true)
-  assert.equal(hidesNearShieldActions(sole.key, [first, extra, sole]), false)
+    createdAt: 4
+  })
+  const privateKeyExtra = shieldAccount({
+    key: 'wallet-5:account-5',
+    nearOnly: true,
+    createdAt: 5,
+    sharesMnemonicPea: false
+  })
+  const ledgerExtra = shieldAccount({
+    key: 'wallet-6:account-6',
+    nearOnly: true,
+    createdAt: 6,
+    sharesMnemonicPea: false
+  })
+  const catalog = [primary, namedExtra, implicitExtra, sole, privateKeyExtra, ledgerExtra]
+  assert.equal(hidesNearShieldActions(primary, catalog), false)
+  assert.equal(hidesNearShieldActions(namedExtra, catalog), true)
+  assert.equal(hidesNearShieldActions(implicitExtra, catalog), false)
+  assert.equal(hidesNearShieldActions(sole, catalog), false)
+  assert.equal(hidesNearShieldActions(privateKeyExtra, catalog), false)
+  assert.equal(hidesNearShieldActions(ledgerExtra, catalog), false)
+  assert.equal(hidesNearShieldActions(namedExtra, null), true)
+  assert.equal(hidesNearShieldActions(primary, null), false)
+  assert.equal(hidesNearShieldActions(implicitExtra, null), false)
+  assert.equal(hidesNearShieldActions(privateKeyExtra, null), false)
+  assert.equal(hidesNearShieldActions(ledgerExtra, null), false)
 })
 
 test('a NEAR-only network selection does not enable Zcash or Bitcoin', () => {
