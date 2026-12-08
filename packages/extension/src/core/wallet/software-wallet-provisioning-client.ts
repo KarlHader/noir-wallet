@@ -30,6 +30,10 @@ export async function provisionAdditionalSoftwareWallet(input: {
   readonly accountName: string
   readonly birthdayHeight?: number
   readonly selectedNetworkFamilies?: readonly AccountNetworkFamily[]
+  readonly nearSelection?: {
+    readonly accountIds: readonly string[]
+    readonly createNamed: boolean
+  }
 }): Promise<string> {
   const record = responseRecord(
     await chrome.runtime.sendMessage({
@@ -40,7 +44,8 @@ export async function provisionAdditionalSoftwareWallet(input: {
       ...(input.birthdayHeight === undefined ? {} : { birthdayHeight: input.birthdayHeight }),
       ...(input.selectedNetworkFamilies === undefined
         ? {}
-        : { selectedNetworkFamilies: input.selectedNetworkFamilies })
+        : { selectedNetworkFamilies: input.selectedNetworkFamilies }),
+      ...(input.nearSelection === undefined ? {} : { nearSelection: input.nearSelection })
     })
   )
   if (record?.success !== true || typeof record.walletId !== 'string') {

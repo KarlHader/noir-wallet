@@ -58,6 +58,11 @@ export interface AccountData {
   networkSelections?: Partial<Record<Network, readonly AccountNetworkFamily[]>>
   /** Explicit chain choices; absent values retain family-level compatibility. */
   networkChainSelections?: Partial<Record<Network, readonly string[]>>
+  /**
+   * NEAR account id bound into the software reimport key.
+   * Absent keeps matching on the recovery phrase alone.
+   */
+  nearAccountId?: string
   /** A prior Zcash enablement keeps its scan history when the network is selected again. */
   networkZcashHistoryConfigured?: Partial<Record<Network, true>>
   /** Network-scoped receive addresses, including earlier rotated addresses. */

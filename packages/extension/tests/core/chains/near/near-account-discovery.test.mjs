@@ -94,7 +94,12 @@ test.describe('NEAR named Account discovery', () => {
     expect(result).toEqual({
       implicitAccountId,
       primaryAccountId: 'funded.testnet',
-      accountIds: ['funded.testnet', 'empty.testnet', implicitAccountId]
+      accountIds: ['funded.testnet', 'empty.testnet', implicitAccountId],
+      candidates: [
+        { accountId: 'funded.testnet', kind: 'named', balanceRaw: '20' },
+        { accountId: 'empty.testnet', kind: 'named', balanceRaw: '1' },
+        { accountId: implicitAccountId, kind: 'implicit', balanceRaw: '1' }
+      ]
     })
   })
 
@@ -111,7 +116,8 @@ test.describe('NEAR named Account discovery', () => {
     expect(result).toEqual({
       implicitAccountId,
       primaryAccountId: implicitAccountId,
-      accountIds: [implicitAccountId]
+      accountIds: [implicitAccountId],
+      candidates: [{ accountId: implicitAccountId, kind: 'implicit', balanceRaw: '0' }]
     })
   })
 

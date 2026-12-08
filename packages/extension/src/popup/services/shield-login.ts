@@ -2,6 +2,7 @@ import { resolveShieldLoginKind, type ShieldLoginKind } from '@/core/accounts/co
 import { NEAR_MAINNET_CHAIN_ID } from '@/core/chains/near/near-portfolio-assets'
 import type { AccountNetworksView } from './account-networks-client'
 import { getShieldTransferChainIds } from './shield-transfer'
+import { accountHidesNearShieldActions } from './near-shield-visibility'
 
 export function accountShieldLoginKind(
   account: AccountNetworksView | null | undefined
@@ -31,7 +32,7 @@ export function canAuthorizeNearConfidentialShield(
   account: AccountNetworksView | null | undefined,
   mainnet: boolean
 ): boolean {
-  if (!mainnet || !account) return false
+  if (!mainnet || !account || accountHidesNearShieldActions(account)) return false
   const kind = accountShieldLoginKind(account)
   if (kind === 'near' || kind === 'near-ledger') return hasPreferredNearMainnetAddress(account)
   if (kind === 'evm') return getShieldTransferChainIds(account, true).length > 0

@@ -50,10 +50,15 @@ export interface DerivedEd25519NetworkAccount {
   readonly implicitAddress?: string
   readonly accountIds?: readonly string[]
   /**
-   * `unavailable` means named-account lookup failed. An existing named identity
-   * stays in place so the next unlock can retry. A resolved lookup may replace it.
+   * `unavailable` means named-account lookup failed.
+   * An existing NEAR ChainAccount stays unchanged unless `rebindNearIdentity` is true.
    */
   readonly namedAccountDiscovery?: 'resolved' | 'unavailable'
+  /**
+   * Set only for an explicit NEAR identity replacement.
+   * Absent and false leave an existing NEAR ChainAccount unchanged.
+   */
+  readonly rebindNearIdentity?: boolean
 }
 
 export interface NetworkAccountMetadataCoordinatorOptions {
@@ -187,7 +192,18 @@ function normalizeEd25519Account(
   ) {
     throw new Error('Network Account metadata NEAR discovery status is invalid')
   }
-  if (value.namedAccountDiscovery === 'unavailable' && address !== implicitAddress) {
+  if (
+    value.rebindNearIdentity !== undefined &&
+    value.rebindNearIdentity !== true &&
+    value.rebindNearIdentity !== false
+  ) {
+    throw new Error('Network Account metadata NEAR rebind flag is invalid')
+  }
+  if (
+    value.namedAccountDiscovery === 'unavailable' &&
+    address !== implicitAddress &&
+    value.rebindNearIdentity !== true
+  ) {
     throw new Error('Network Account metadata NEAR identity mismatch')
   }
   if (
@@ -207,7 +223,8 @@ function normalizeEd25519Account(
     accountIds,
     ...(value.namedAccountDiscovery === undefined
       ? {}
-      : { namedAccountDiscovery: value.namedAccountDiscovery })
+      : { namedAccountDiscovery: value.namedAccountDiscovery }),
+    ...(value.rebindNearIdentity === true ? { rebindNearIdentity: true } : {})
   })
 }
 
@@ -393,7 +410,9 @@ export class NetworkAccountMetadataCoordinator {
                   ]
                 }
               ]),
-          ...(input.near === undefined
+          ...(input.near === undefined ||
+          (existingScopes.has(`${scope}:${input.near.chainId}`) &&
+            input.near.rebindNearIdentity !== true)
             ? []
             : [
                 {
@@ -421,7 +440,8 @@ export class NetworkAccountMetadataCoordinator {
                   })),
                   reconcileExisting: true,
                   preserveExistingOnDiscoveryFailure:
-                    input.near.namedAccountDiscovery === 'unavailable'
+                    input.near.namedAccountDiscovery === 'unavailable' &&
+                    input.near.rebindNearIdentity !== true
                 }
               ])
         ]

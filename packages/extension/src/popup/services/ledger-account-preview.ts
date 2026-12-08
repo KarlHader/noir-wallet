@@ -1,22 +1,19 @@
 import { formatBaseUnitDecimalAmount, formatDecimalAmount } from '@/lib/number-format'
+import type { NearAccountCandidate } from '@/core/chains/near/near-account-selection'
 import type { LedgerPublicAccount } from '@/core/wallet/hardware-wallet-data'
 import {
   setActiveChainEndpointSettings,
   findChainEndpointOverride
 } from '@/core/chains/chain-endpoint-settings'
 import { resolveActiveEvmNetworkConfig } from '@/core/chains/evm-runtime-config'
-import {
-  resolveSolanaRuntimeNetworkConfig,
-  resolveNearRuntimeNetworkConfig
-} from '@/core/chains/solana-near-runtime-config'
+import { resolveSolanaRuntimeNetworkConfig } from '@/core/chains/solana-near-runtime-config'
 import { getBitcoinChainId } from '@/core/chains/registry'
 import { createConfiguredEvmRpcClient } from '@/infrastructure/chains/evm'
 import { createConfiguredSolanaRpcClient } from '@/infrastructure/chains/solana'
-import { createConfiguredNearRpcClient } from '@/infrastructure/chains/near'
-import { discoverNearAccounts } from '@/infrastructure/chains/near/near-account-discovery'
 import { createConfiguredBitcoinEsploraClient } from '@/infrastructure/chains/bitcoin'
 import type { Network } from '@/types'
 import { chainEndpointSettingsClient } from './chain-endpoint-settings-client'
+import { loadNearHardwareAccountCandidates } from './near-hardware-account-candidates'
 
 export type LedgerAccountPreview =
   | {
@@ -27,6 +24,7 @@ export type LedgerAccountPreview =
       readonly networkName: string
       readonly used: boolean
       readonly accountName?: string
+      readonly nearAccounts?: readonly NearAccountCandidate[]
     }
   | { readonly status: 'unavailable' }
 
@@ -90,25 +88,20 @@ export async function readLedgerAccountPreview(
       }
     }
     if (account.family === 'near') {
-      const config = resolveNearRuntimeNetworkConfig(network, settings)
-      const rpc = createConfiguredNearRpcClient(config)
-      await rpc.assertExpectedChain(signal)
-      const discovered = await discoverNearAccounts({
-        network,
-        publicKey: account.publicKey,
-        rpc,
-        signal
-      })
-      const snapshot = await rpc.getAccount(discovered.primaryAccountId, signal)
+      const discovered = await loadNearHardwareAccountCandidates(network, account.publicKey, signal)
+      const primary = discovered.accounts.find(
+        candidate => candidate.accountId === discovered.primaryAccountId
+      )
       return {
         status: 'available',
-        balanceRaw: snapshot?.amountRaw ?? '0',
+        balanceRaw: primary?.balanceRaw ?? '0',
         decimals: 24,
         symbol: 'NEAR',
-        networkName: config.displayName,
-        used: snapshot !== null,
+        networkName: discovered.networkName,
+        used: discovered.primaryExists,
         accountName:
-          discovered.primaryAccountId !== account.address ? discovered.primaryAccountId : undefined
+          discovered.primaryAccountId !== account.address ? discovered.primaryAccountId : undefined,
+        nearAccounts: discovered.accounts
       }
     }
     if (account.family === 'bitcoin') {

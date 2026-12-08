@@ -40,6 +40,7 @@ import {
   type LedgerAccountPreview
 } from '../../services/ledger-account-preview'
 import { LedgerAccountPicker } from './LedgerAccountPicker'
+import { LedgerNearAccountStep } from '../../components/near/LedgerNearAccountStep'
 import {
   ledgerAppName,
   ledgerDeviceStatus,
@@ -91,9 +92,10 @@ export function LedgerConnect() {
   const [credentialLoadAttempt, setCredentialLoadAttempt] = useState(0)
   const loading = catalogLoading || credentialLoading
   const [catalogAvailable, setCatalogAvailable] = useState(false)
-  const [step, setStep] = useState<'connect' | 'waiting' | 'accounts' | 'configure' | 'success'>(
-    'connect'
-  )
+  const [step, setStep] = useState<
+    'connect' | 'waiting' | 'accounts' | 'near-accounts' | 'configure' | 'success'
+  >('connect')
+  const [nearAccountIds, setNearAccountIds] = useState<readonly string[]>([])
   const [selectedWalletId, setTargetWalletId] = useState('')
   const [selectedAccount, setTargetAccount] = useState('0')
   const [existingCredential, setExistingCredential] = useState<
@@ -161,6 +163,15 @@ export function LedgerConnect() {
   const parsedDeviceIndex = parseLedgerAccountIndex(deviceIndex)
   const firstWallet = !loading && !catalog?.accounts.length && retainedWalletCount === 0
   const familyChoices = ledgerFamilyChoices(availableFamilies)
+  const nearHardwareAccount = selectedAccounts.current.find(
+    (account): account is Extract<LedgerPublicAccount, { readonly family: 'near' }> =>
+      account.family === 'near'
+  )
+  const nearHardwarePreview = nearHardwareAccount
+    ? previews[nearHardwareAccount.derivationPath]
+    : undefined
+  const nearInitialCandidates =
+    nearHardwarePreview?.status === 'available' ? nearHardwarePreview.nearAccounts : undefined
   useEffect(() => {
     if (catalog && !targetWalletId && !walletNameEdited.current) {
       const suggested = nextHardwareWalletName('ledger', catalog.accounts)
@@ -235,6 +246,7 @@ export function LedgerConnect() {
     setExported(null)
     connection.current = null
     selectedAccounts.current = []
+    setNearAccountIds([])
     setStep('connect')
   }
   useEffect(() => {
@@ -365,7 +377,9 @@ export function LedgerConnect() {
       })
       controller.signal.throwIfAborted()
       setExported(result)
-      setStep('configure')
+      const nearAccount = selectedAccounts.current.find(account => account.family === 'near')
+      setNearAccountIds([])
+      setStep(current.families.includes('near') && nearAccount ? 'near-accounts' : 'configure')
     } catch (cause) {
       if (!controller.signal.aborted) {
         const message = formatHardwareSigningError(cause)
@@ -408,6 +422,7 @@ export function LedgerConnect() {
     const controller = new AbortController()
     abort.current = controller
     selectedAccounts.current = []
+    setNearAccountIds([])
     setExported(null)
     setError('')
     setDeviceStatus({
@@ -463,6 +478,9 @@ export function LedgerConnect() {
   }
   const create = async () => {
     if (!exported || accountIndex === null || provisioning.current) return
+    // The named id stays out of this credential. Wallet 1 binds the first account, and
+    // each later account becomes its own NEAR Ledger wallet.
+    if (selectedFamilies.includes('near') && nearAccountIds.length === 0) return
     provisioning.current = true
     setCreating(true)
     setError('')
@@ -478,7 +496,8 @@ export function LedgerConnect() {
         ...(targetWalletId
           ? { existingKeyDomainId: targetWalletId, anchorProof: exported.anchorProof }
           : {}),
-        ...(firstWallet ? { password } : {})
+        ...(firstWallet ? { password } : {}),
+        ...(nearAccountIds.length > 0 ? { nearAccountIds } : {})
       })
       sendAnalyticsEvent(ANALYTICS_EVENTS.HW_CONNECTED, {
         chain: selectedFamilies[0] ?? 'zcash',
@@ -509,10 +528,15 @@ export function LedgerConnect() {
         title={
           scoped ? 'Add Ledger Networks' : targetWalletId ? 'Add Ledger Accounts' : 'Connect Ledger'
         }
-        showBack={step === 'connect' || step === 'configure' || step === 'accounts'}
+        showBack={
+          step === 'connect' ||
+          step === 'configure' ||
+          step === 'accounts' ||
+          step === 'near-accounts'
+        }
         backDisabled={creating}
         onBack={
-          step === 'configure' || step === 'accounts'
+          step === 'configure' || step === 'accounts' || step === 'near-accounts'
             ? cancelConnection
             : () => replace('/hardware/connect')
         }
@@ -736,6 +760,18 @@ export function LedgerConnect() {
           </div>
         </>
       )}
+      {step === 'near-accounts' && nearHardwareAccount && (
+        <LedgerNearAccountStep
+          publicKey={nearHardwareAccount.publicKey}
+          implicitAccountId={nearHardwareAccount.address}
+          network={network}
+          initialCandidates={nearInitialCandidates}
+          onContinue={accountIds => {
+            setNearAccountIds(accountIds)
+            setStep('configure')
+          }}
+        />
+      )}
       {step === 'waiting' && (
         <>
           <div
@@ -819,6 +855,7 @@ export function LedgerConnect() {
               disabled={
                 creating ||
                 !walletName.trim() ||
+                (selectedFamilies.includes('near') && nearAccountIds.length === 0) ||
                 (firstWallet && (!isNewPasswordValid(password) || password !== confirmPassword))
               }
               onClick={() => void create()}

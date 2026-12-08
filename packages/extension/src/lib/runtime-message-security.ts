@@ -30,6 +30,10 @@ import type { ZcashTransactionContext } from '@/core/worker/types'
 import { parseSelectedNetworkFamilies } from '@/core/wallet/account-network-selection'
 import { parseEvmFeeSelection } from '@/infrastructure/chains/evm/evm-fee-tier'
 import { isBalanceChannel } from '@/store/balance/updates'
+import {
+  NEAR_NAMED_ACCOUNT_MESSAGE_CONTEXTS,
+  NEAR_NAMED_ACCOUNT_MESSAGE_SCHEMAS
+} from './near-account-message-schema'
 
 export interface RuntimeMessageSenderLike {
   readonly id?: string
@@ -318,6 +322,24 @@ const isNearRuntimeAccountId: RuntimeFieldValidator = value => {
     return false
   }
 }
+const isNearAccountIdList: RuntimeFieldValidator = value =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.length <= 32 &&
+  value.every(accountId => isNearRuntimeAccountId(accountId)) &&
+  new Set(value).size === value.length
+const isNearImportSelection: RuntimeFieldValidator = value => {
+  if (!isRuntimeRecord(value) || !hasExactRuntimeKeys(value, ['accountIds', 'createNamed'])) {
+    return false
+  }
+  if (value.createNamed !== true && value.createNamed !== false) return false
+  if (!Array.isArray(value.accountIds) || value.accountIds.length > 32) return false
+  if (value.createNamed !== true && value.accountIds.length === 0) return false
+  return (
+    value.accountIds.every(accountId => isNearRuntimeAccountId(accountId)) &&
+    new Set(value.accountIds).size === value.accountIds.length
+  )
+}
 const isRheaSwapRouteIndex: RuntimeFieldValidator = value =>
   Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 12
 const isRheaSwapSourceHash: RuntimeFieldValidator = value =>
@@ -436,6 +458,7 @@ const isDiagnosticLogDraft: RuntimeFieldValidator = value =>
   (value.sequence as number) >= 0
 
 const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = Object.freeze({
+  ...NEAR_NAMED_ACCOUNT_MESSAGE_SCHEMAS,
   PORTFOLIO_UPDATED: {
     required: {
       walletId: isShortString,
@@ -547,7 +570,8 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
     },
     optional: {
       birthdayHeight: isBirthdayHeight,
-      selectedNetworkFamilies: isSelectedNetworkFamilies
+      selectedNetworkFamilies: isSelectedNetworkFamilies,
+      nearSelection: isNearImportSelection
     }
   },
   GENERATE_ADD_WALLET_MNEMONIC: { required: { wordCount: isMnemonicWordCount } },
@@ -559,7 +583,8 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
     },
     optional: {
       birthdayHeight: isBirthdayHeight,
-      selectedNetworkFamilies: isSelectedNetworkFamilies
+      selectedNetworkFamilies: isSelectedNetworkFamilies,
+      nearSelection: isNearImportSelection
     }
   },
   PREVIEW_SOFTWARE_WALLET_ADDRESSES: {
@@ -576,7 +601,8 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
       privateKey: isPrivateKey,
       chainFamily: isPrivateKeyChainFamily,
       displayName: isShortString
-    }
+    },
+    optional: { nearSelection: isNearImportSelection }
   },
   EXPORT_PRIVATE_KEY: {
     required: {
@@ -641,7 +667,11 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
   },
   PROVISION_KEYSTONE_HARDWARE: {
     required: { credential: isRecord, displayName: isShortString },
-    optional: { password: isLegacyPasswordString, birthdayHeight: isBirthdayHeight }
+    optional: {
+      password: isLegacyPasswordString,
+      birthdayHeight: isBirthdayHeight,
+      nearAccountIds: isNearAccountIdList
+    }
   },
   PROVISION_LEDGER_HARDWARE: {
     required: { credential: isRecord, displayName: isShortString },
@@ -649,7 +679,8 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
       password: isLegacyPasswordString,
       birthdayHeight: isBirthdayHeight,
       existingKeyDomainId: isShortString,
-      anchorProof: isRecord
+      anchorProof: isRecord,
+      nearAccountIds: isNearAccountIdList
     }
   },
   GET_LEDGER_PROVISIONING_CREDENTIAL: { required: { walletId: isShortString } },
@@ -1158,6 +1189,7 @@ const TRUSTED_RUNTIME_SCHEMAS: Readonly<Record<string, RuntimeMessageSchema>> = 
 
 const TRUSTED_RUNTIME_CONTEXTS: Readonly<Record<string, readonly OwnExtensionSenderContext[]>> =
   Object.freeze({
+    ...NEAR_NAMED_ACCOUNT_MESSAGE_CONTEXTS,
     PORTFOLIO_UPDATED: ['service-worker'],
     SYNC_PROGRESS: ['extension-page'],
     WORKER_LOG: ['offscreen-document'],

@@ -140,6 +140,10 @@ import {
   type AccountNetworkFamily
 } from '@/core/wallet/account-network-selection'
 import {
+  nearImportDedupMatches,
+  softwareNearAccountId
+} from '@/core/chains/near/near-multi-account'
+import {
   mergeShieldedReceiveAddressHistory,
   selectShieldedReceiveAddress,
   shieldedReceiveAddress
@@ -1443,7 +1447,8 @@ export class BackgroundZcashWalletRuntime {
     shouldReset = false,
     skipInit = false,
     birthdayHeight?: number,
-    selectedNetworkFamilies?: readonly AccountNetworkFamily[]
+    selectedNetworkFamilies?: readonly AccountNetworkFamily[],
+    nearAccountId?: string
   ): Promise<WalletItem> {
     const walletId = crypto.randomUUID()
     const previousWalletId = this.currentWalletId
@@ -1505,6 +1510,7 @@ export class BackgroundZcashWalletRuntime {
                 testnet: selectedNetworkFamilies
               }
             }),
+        ...(nearAccountId === undefined ? {} : { nearAccountId }),
         isPinned: false,
         isHidden: false
       }
@@ -1586,7 +1592,8 @@ export class BackgroundZcashWalletRuntime {
 
   private async selectReimportedAccount(
     seedPhrase: string,
-    password: string
+    password: string,
+    nearAccountId?: string
   ): Promise<{ walletId: string; accountId: string } | undefined> {
     const passwordGeneration = this.passwordGeneration
     const network = this.store.currentNetwork
@@ -1598,7 +1605,22 @@ export class BackgroundZcashWalletRuntime {
       if (wallet.keySource !== undefined && wallet.keySource !== 'software') continue
       const existingSeedPhrase = await SecureStorage.loadWalletSeedPhrase(wallet.id, password)
       if (!isSessionCurrent()) throw new Error('Wallet changed or locked. Please try again.')
-      if (existingSeedPhrase !== seedPhrase) continue
+      if (
+        !nearImportDedupMatches({
+          secretsMatch: existingSeedPhrase === seedPhrase,
+          existingNearAccountId: softwareNearAccountId(wallet.accounts),
+          requestedNearAccountId: nearAccountId
+        })
+      ) {
+        continue
+      }
+      // The same phrase and NEAR account reuse this wallet without switching the active account.
+      if (nearAccountId !== undefined) {
+        const account =
+          wallet.accounts.find(item => item.derivationIndex === 0) ?? wallet.accounts[0]
+        if (!account) continue
+        return { walletId: wallet.id, accountId: account.id }
+      }
 
       const isCurrent = () => isSessionCurrent() && !this.purgingWalletIds.has(wallet.id)
       await this.ensureSingleWalletSyncTarget(wallet.id)
@@ -3761,7 +3783,8 @@ export class BackgroundZcashWalletRuntime {
     seedPhrase: string,
     walletName?: string,
     accountName: string = 'Account 1',
-    selectedNetworkFamilies?: readonly AccountNetworkFamily[]
+    selectedNetworkFamilies?: readonly AccountNetworkFamily[],
+    nearAccountId?: string
   ): Promise<{ walletId: string; seedPhrase: string }> {
     if (!this.password) {
       throw new Error('Password not set')
@@ -3782,10 +3805,17 @@ export class BackgroundZcashWalletRuntime {
         existingWallet.id,
         this.password
       )
-      if (existingSeedPhrase === seedString) {
-        await this.switchWallet(existingWallet.id)
-        return { walletId: existingWallet.id, seedPhrase: seedString }
+      if (
+        !nearImportDedupMatches({
+          secretsMatch: existingSeedPhrase === seedString,
+          existingNearAccountId: softwareNearAccountId(existingWallet.accounts),
+          requestedNearAccountId: nearAccountId
+        })
+      ) {
+        continue
       }
+      if (nearAccountId === undefined) await this.switchWallet(existingWallet.id)
+      return { walletId: existingWallet.id, seedPhrase: seedString }
     }
 
     let birthdayHeight: number | undefined
@@ -3829,7 +3859,8 @@ export class BackgroundZcashWalletRuntime {
       false, // shouldReset (ignored if skipInit)
       true, // skipInit
       birthdayHeight,
-      selectedNetworkFamilies
+      selectedNetworkFamilies,
+      nearAccountId
     )
 
     await this.addWalletToList(wallet)
@@ -3842,7 +3873,8 @@ export class BackgroundZcashWalletRuntime {
     walletName?: string,
     birthdayHeight?: number,
     accountName: string = 'Account 1',
-    selectedNetworkFamilies?: readonly AccountNetworkFamily[]
+    selectedNetworkFamilies?: readonly AccountNetworkFamily[],
+    nearAccountId?: string
   ): Promise<{ walletId: string; reimportedAccountId?: string }> {
     const password = this.password
     const passwordGeneration = this.passwordGeneration
@@ -3862,7 +3894,11 @@ export class BackgroundZcashWalletRuntime {
     if (passwordGeneration !== this.passwordGeneration) {
       throw new Error('Wallet changed or locked. Please try again.')
     }
-    const reimported = await this.selectReimportedAccount(normalizedSeedPhrase, password)
+    const reimported = await this.selectReimportedAccount(
+      normalizedSeedPhrase,
+      password,
+      nearAccountId
+    )
     if (reimported)
       return { walletId: reimported.walletId, reimportedAccountId: reimported.accountId }
 
@@ -3882,7 +3918,8 @@ export class BackgroundZcashWalletRuntime {
       false, // shouldReset (ignored if skipInit)
       true, // skipInit
       birthdayHeight,
-      selectedNetworkFamilies
+      selectedNetworkFamilies,
+      nearAccountId
     )
 
     await this.addWalletToList(wallet)

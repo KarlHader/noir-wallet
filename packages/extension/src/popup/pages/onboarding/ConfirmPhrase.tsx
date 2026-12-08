@@ -4,6 +4,8 @@ import { PageHeader } from '../../components/common/PageHeader'
 import { WordTag } from '../../components/seed-phrase/WordTag'
 import { useNavigate } from '../../provider/Router'
 import { useOnboardingStore } from '@/store/onboarding-store'
+import { useNearAccountOnboardingStore } from '@/store/near-account-onboarding-store'
+import { useWalletStore } from '@/store/wallet-store'
 import { shuffleVerificationWordOptions } from '@/core/wallet/recovery-phrase-confirmation'
 import { useOnboardingTranslation } from '@/popup/components/onboarding/useOnboardingTranslation'
 
@@ -35,19 +37,25 @@ export function ConfirmPhrase() {
     locale === 'en' ? `${number}${ordinalSuffix[englishOrdinal.select(number)]}` : number
 
   const handleNext = async () => {
-    if (verifySeedPhrase()) {
-      if (flowMode === 'addWallet') {
-        const success = await addWallet()
-        if (success) {
-          navigate('/onboarding/congratulations')
-        }
-      } else {
-        const success = await createWallet()
-        if (success) {
-          navigate('/onboarding/congratulations')
-        }
-      }
+    if (!verifySeedPhrase()) return
+    const claimNamedAccount =
+      useNearAccountOnboardingStore.getState().nearAccountKind === 'named' &&
+      useOnboardingStore.getState().selectedNetworkFamilies?.includes('near') === true
+    const success = flowMode === 'addWallet' ? await addWallet() : await createWallet()
+    if (!success) return
+    if (!claimNamedAccount) {
+      navigate('/onboarding/congratulations')
+      return
     }
+    const wallet = useWalletStore.getState()
+    navigate('/onboarding/near-named-account', {
+      state: {
+        done: flowMode === 'addWallet' ? 'home' : 'congratulations',
+        ...(wallet.currentWalletId && wallet.currentAccountId
+          ? { walletId: wallet.currentWalletId, accountId: wallet.currentAccountId }
+          : {})
+      }
+    })
   }
 
   return (

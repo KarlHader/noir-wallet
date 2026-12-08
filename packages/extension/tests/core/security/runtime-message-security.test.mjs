@@ -1283,6 +1283,54 @@ test.describe('Runtime message security', () => {
         displayName: 'Imported NEAR Wallet'
       })
     ).toMatchObject({ type: 'IMPORT_PRIVATE_KEY_WALLET', chainFamily: 'near' })
+    const nearSelection = { accountIds: ['alice.near'], createNamed: true }
+    expect(
+      parseTrustedExtensionRuntimeMessage({
+        type: 'PROVISION_PRIMARY_SOFTWARE_WALLET',
+        mode: 'import',
+        mnemonic: `${'abandon '.repeat(11)}about`,
+        password: 'legacy-compatible-password',
+        accountName: 'Primary Account',
+        nearSelection
+      })
+    ).toMatchObject({ nearSelection })
+    expect(
+      parseTrustedExtensionRuntimeMessage({
+        type: 'ADD_SOFTWARE_WALLET',
+        mode: 'import',
+        mnemonic: `${'abandon '.repeat(11)}about`,
+        accountName: 'Imported Account',
+        nearSelection: { accountIds: [], createNamed: true }
+      })
+    ).toMatchObject({ nearSelection: { accountIds: [], createNamed: true } })
+    expect(
+      parseTrustedExtensionRuntimeMessage({
+        type: 'IMPORT_PRIVATE_KEY_WALLET',
+        privateKey: `ed25519:${'1'.repeat(44)}`,
+        chainFamily: 'near',
+        displayName: 'Imported NEAR Wallet',
+        nearSelection
+      })
+    ).toMatchObject({ nearSelection })
+    expect(() =>
+      parseTrustedExtensionRuntimeMessage({
+        type: 'IMPORT_PRIVATE_KEY_WALLET',
+        privateKey: `ed25519:${'1'.repeat(44)}`,
+        chainFamily: 'near',
+        displayName: 'Imported NEAR Wallet',
+        nearSelection: { accountIds: [], createNamed: false }
+      })
+    ).toThrow(/schema/i)
+    expect(() =>
+      parseTrustedExtensionRuntimeMessage({
+        type: 'PROVISION_PRIMARY_SOFTWARE_WALLET',
+        mode: 'import',
+        mnemonic: `${'abandon '.repeat(11)}about`,
+        password: 'legacy-compatible-password',
+        accountName: 'Primary Account',
+        nearSelection: { accountIds: ['alice.near'], createNamed: true, mnemonic: 'secret' }
+      })
+    ).toThrow(/schema/i)
     expect(() =>
       parseTrustedExtensionRuntimeMessage({
         type: 'PREVIEW_PRIVATE_KEY_WALLET',
@@ -1422,6 +1470,38 @@ test.describe('Runtime message security', () => {
         birthdayHeight: 2_000_000
       })
     ).toMatchObject({ type: 'PROVISION_KEYSTONE_HARDWARE', displayName: 'Keystone' })
+    expect(
+      parseTrustedExtensionRuntimeMessage({
+        type: 'PROVISION_KEYSTONE_HARDWARE',
+        credential: { schemaVersion: 2 },
+        displayName: 'Keystone',
+        nearAccountIds: ['alice.near', 'bob.near']
+      })
+    ).toMatchObject({ nearAccountIds: ['alice.near', 'bob.near'] })
+    expect(
+      parseTrustedExtensionRuntimeMessage({
+        type: 'PROVISION_LEDGER_HARDWARE',
+        credential: { schemaVersion: 3 },
+        displayName: 'Ledger',
+        nearAccountIds: ['alice.near']
+      })
+    ).toMatchObject({ nearAccountIds: ['alice.near'] })
+    expect(() =>
+      parseTrustedExtensionRuntimeMessage({
+        type: 'PROVISION_LEDGER_HARDWARE',
+        credential: { schemaVersion: 3 },
+        displayName: 'Ledger',
+        nearAccountIds: []
+      })
+    ).toThrow(/schema/i)
+    expect(() =>
+      parseTrustedExtensionRuntimeMessage({
+        type: 'PROVISION_KEYSTONE_HARDWARE',
+        credential: { schemaVersion: 2 },
+        displayName: 'Keystone',
+        nearAccountIds: ['alice.near', 'alice.near']
+      })
+    ).toThrow(/schema/i)
     expect(() =>
       parseTrustedExtensionRuntimeMessage({
         type: 'PROVISION_KEYSTONE_HARDWARE',

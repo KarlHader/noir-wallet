@@ -75,6 +75,10 @@ export function ImportAccounts() {
   const handleContinue = async () => {
     if (selected.length === 0) return
     setSelectedNetworkFamilies(selected)
+    if (selected.includes('near')) {
+      navigate('/onboarding/import-near-accounts')
+      return
+    }
     if (selected.includes('zcash')) {
       setHistoryOpen(true)
       return

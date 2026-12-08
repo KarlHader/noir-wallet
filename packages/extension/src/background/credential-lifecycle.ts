@@ -42,7 +42,8 @@ import {
   type PrivateKeyPreviewInput,
   type PrivateKeyPreviewResult,
   type PrivateKeyProvisioningInput,
-  type PrivateKeyProvisioningResult
+  type PrivateKeyProvisioningResult,
+  type RebindImportedNearIdentityInput
 } from '@/infrastructure/keyring/private-key-provisioning-coordinator'
 import type { RetainedV1MigrationChainProfile } from '@/infrastructure/keyring/migration'
 import { assertPasswordChangeCredentialInventorySupported } from '@/infrastructure/keyring/migration/credential-password-change-support'
@@ -338,6 +339,30 @@ export class CredentialLifecycleCoordinator {
     const operation = this.synchronizationQueue
       .catch(() => {})
       .then(() => this.networkAccountMetadata.synchronize(values))
+    this.synchronizationQueue = operation.then(
+      () => undefined,
+      () => undefined
+    )
+    return operation
+  }
+
+  rebindNearIdentity(
+    input:
+      | { readonly kind: 'software'; readonly metadata: NetworkAccountMetadataInput }
+      | { readonly kind: 'private-key'; readonly near: RebindImportedNearIdentityInput }
+  ): Promise<void> {
+    const operation = this.synchronizationQueue
+      .catch(() => {})
+      .then(async () => {
+        if (input.kind === 'private-key') {
+          await this.privateKeyProvisioning.rebindNearIdentity(input.near)
+          return
+        }
+        const result = await this.networkAccountMetadata.synchronize([input.metadata])
+        if (result.status === 'storage-v2-inactive') {
+          throw new Error('Active Wallet storage is unavailable')
+        }
+      })
     this.synchronizationQueue = operation.then(
       () => undefined,
       () => undefined

@@ -37,6 +37,8 @@ import { CreateWordCount } from './pages/onboarding/CreateWordCount'
 import { ImportWallet } from './pages/onboarding/ImportWallet'
 import { ImportAccounts } from './pages/onboarding/ImportAccounts'
 import { ImportPassword } from './pages/onboarding/ImportPassword'
+import { ImportNearAccounts } from './pages/onboarding/ImportNearAccounts'
+import { NearNamedAccount } from './pages/onboarding/NearNamedAccount'
 import { Unlock } from './pages/onboarding/Unlock'
 
 // Account Pages
@@ -200,6 +202,8 @@ function AppRoutes() {
         <Route path="import" element={<ImportWallet />} />
         <Route path="import-accounts" element={<ImportAccounts />} />
         <Route path="import-password" element={<ImportPassword />} />
+        <Route path="import-near-accounts" element={<ImportNearAccounts />} />
+        <Route path="near-named-account" element={<NearNamedAccount />} />
       </Route>
 
       <Route path="/unlock" element={<Unlock />} />

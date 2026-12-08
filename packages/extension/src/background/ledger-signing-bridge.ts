@@ -1,3 +1,4 @@
+import { nearImplicitAccountIdFromPublicKey, parseNearAccountId } from '@/core/chains/near'
 import { parseChainId } from '@/core/chains/registry'
 import { findLedgerPublicAccount } from '@/core/wallet/hardware-wallet-data'
 import {
@@ -64,17 +65,24 @@ export async function resolveLedgerSigningAccount(
     accountIndex,
     derivationPath: chainAccounts[0].derivation.path
   })
-  if (
-    !exported ||
-    chainAccounts[0].identity.kind !== 'account-identifier' ||
-    chainAccounts[0].identity.value !== exported.address
-  )
+  if (!exported || chainAccounts[0].identity.kind !== 'account-identifier') {
     throw new Error('Ledger public account does not match authenticated credential')
+  }
+  if (family === 'near') {
+    if (nearImplicitAccountIdFromPublicKey(exported.publicKey) !== exported.address) {
+      throw new Error('Ledger public account does not match authenticated credential')
+    }
+  } else if (chainAccounts[0].identity.value !== exported.address) {
+    throw new Error('Ledger public account does not match authenticated credential')
+  }
   return Object.freeze({
     accountId: accounts[0].id,
     path: exported.derivationPath,
     publicKey: exported.publicKey,
-    address: exported.address
+    address:
+      family === 'near'
+        ? parseNearAccountId(chainAccounts[0].identity.value, 'Ledger NEAR account')
+        : exported.address
   })
 }
 export async function readLedgerProvisioningCredential(walletId: unknown) {

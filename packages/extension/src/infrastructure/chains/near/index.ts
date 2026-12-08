@@ -24,6 +24,7 @@ export {
   type DiscoverNearAccountsInput,
   type NearAccountDiscoveryResult
 } from './near-account-discovery'
+export { pinNearIdentity, type NearIdentityPin } from './near-identity-pin'
 export { attestNearRpcEndpoint } from './near-network-attestation'
 export type { AttestNearRpcEndpointInput } from './near-network-attestation'
 export { createNearRpcClient, formatNearBalanceShortage, NearRpcError } from './near-rpc-client'

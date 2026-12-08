@@ -1,0 +1,155 @@
+import { parseNearAccountId } from './identifiers'
+
+export interface NearMultiAccountSelection {
+  readonly accountIds: readonly string[]
+  readonly createNamed: boolean
+}
+
+export interface NearMultiAccountPlan {
+  /** Null means wallet 1 stays the implicit account until a name claim binds it. */
+  readonly primaryAccountId: string | null
+  readonly immediateAdditionalAccountIds: readonly string[]
+  readonly deferredImplicitAccountId: string | null
+}
+
+export function assertNearMultiAccountSelection(
+  selection: NearMultiAccountSelection
+): readonly string[] {
+  if (
+    selection == null ||
+    (selection.createNamed !== true && selection.createNamed !== false) ||
+    !Array.isArray(selection.accountIds)
+  ) {
+    throw new Error('Invalid NEAR account selection')
+  }
+  const accountIds = selection.accountIds.map(accountId =>
+    parseNearAccountId(accountId, 'NEAR account ID')
+  )
+  if (new Set(accountIds).size !== accountIds.length) {
+    throw new Error('NEAR account selection contains a duplicate account')
+  }
+  if (!selection.createNamed && accountIds.length === 0) {
+    throw new Error('Select a NEAR account')
+  }
+  return Object.freeze(accountIds)
+}
+
+/**
+ * Wallet 1 is the implicit account when a name will be claimed.
+ * Otherwise it is the first selected account.
+ * The implicit NEAR-only wallet is deferred only when both that account and a new name are selected.
+ */
+export function planNearMultiAccountImport(
+  selection: NearMultiAccountSelection,
+  implicitAccountId: string
+): NearMultiAccountPlan {
+  const accountIds = assertNearMultiAccountSelection(selection)
+  const implicit = parseNearAccountId(implicitAccountId, 'NEAR implicit account')
+  if (selection.createNamed) {
+    return Object.freeze({
+      primaryAccountId: null,
+      immediateAdditionalAccountIds: Object.freeze(accountIds.filter(id => id !== implicit)),
+      deferredImplicitAccountId: accountIds.includes(implicit) ? implicit : null
+    })
+  }
+  const primaryAccountId = accountIds[0]
+  if (primaryAccountId === undefined) throw new Error('Select a NEAR account')
+  return Object.freeze({
+    primaryAccountId,
+    immediateAdditionalAccountIds: Object.freeze(accountIds.slice(1)),
+    deferredImplicitAccountId: null
+  })
+}
+
+/**
+ * Import uses a stored NEAR selection only when NEAR is one of the chosen families
+ * and the choice is not the empty implicit fallback.
+ */
+export function nearImportSelectionForFamilies(
+  families: readonly string[] | null | undefined,
+  selection: NearMultiAccountSelection
+): NearMultiAccountSelection | null {
+  if (!families?.includes('near')) return null
+  if (selection.createNamed !== true && selection.accountIds.length === 0) return null
+  if (selection.createNamed !== true && selection.createNamed !== false) return null
+  return Object.freeze({
+    accountIds: Object.freeze([...selection.accountIds]),
+    createNamed: selection.createNamed === true
+  })
+}
+
+/**
+ * Hardware wallet 1 keeps the historical public-root hash.
+ * Every later selected account is a separate NEAR wallet.
+ */
+export function planHardwareNearWallets(accountIds: readonly string[]): {
+  readonly primaryAccountId: string
+  readonly additionalAccountIds: readonly string[]
+} {
+  if (!Array.isArray(accountIds) || accountIds.length === 0) {
+    throw new Error('Select a NEAR account')
+  }
+  const ids = accountIds.map(accountId => parseNearAccountId(accountId, 'NEAR account ID'))
+  if (new Set(ids).size !== ids.length) {
+    throw new Error('NEAR account selection contains a duplicate account')
+  }
+  const primaryAccountId = ids[0]
+  if (primaryAccountId === undefined) throw new Error('Select a NEAR account')
+  return Object.freeze({
+    primaryAccountId,
+    additionalAccountIds: Object.freeze(ids.slice(1))
+  })
+}
+
+/** Same claim-page state ConfirmPhrase writes after a wallet is stored. */
+export function nearNamedAccountRouteState(input: {
+  readonly flowMode: 'onboarding' | 'addWallet'
+  readonly walletId?: string | null
+  readonly accountId?: string | null
+}): {
+  readonly done: 'home' | 'congratulations'
+  readonly walletId?: string
+  readonly accountId?: string
+} {
+  return Object.freeze({
+    done: input.flowMode === 'addWallet' ? 'home' : 'congratulations',
+    ...(input.walletId && input.accountId
+      ? { walletId: input.walletId, accountId: input.accountId }
+      : {})
+  })
+}
+
+export function softwareNearAccountId(
+  accounts: readonly { readonly derivationIndex: number; readonly nearAccountId?: string }[]
+): string | undefined {
+  const account = accounts.find(item => item.derivationIndex === 0) ?? accounts[0]
+  return account?.nearAccountId
+}
+
+/**
+ * Same secret reuses a wallet. A requested NEAR account id also has to match.
+ * Omitting the id keeps the previous seed-only match.
+ */
+export function nearImportDedupMatches(input: {
+  readonly secretsMatch: boolean
+  readonly existingNearAccountId?: string
+  readonly requestedNearAccountId?: string
+}): boolean {
+  if (!input.secretsMatch) return false
+  if (input.requestedNearAccountId === undefined) return true
+  return input.existingNearAccountId === input.requestedNearAccountId
+}
+
+/**
+ * Implicit wallets omit the id so the private-key hash stays the legacy preimage.
+ * A second implicit wallet, opened after the name claim, must include the id
+ * so it does not collide with that legacy wallet.
+ */
+export function privateKeyIdentityAccountId(input: {
+  readonly accountId: string
+  readonly implicitAccountId: string
+  readonly separateImplicitWallet: boolean
+}): string | undefined {
+  if (input.accountId !== input.implicitAccountId) return input.accountId
+  return input.separateImplicitWallet ? input.implicitAccountId : undefined
+}

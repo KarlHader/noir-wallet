@@ -8,11 +8,18 @@ import { getAccountNameValidationError } from '@/core/wallet/account-name'
 import { getDefaultImportNetworkFamilies } from '@/core/wallet/account-network-selection'
 import { availableSoftwareAccountFamilies } from '@/popup/services/account-network-selection-client'
 import { AccountNetworkFamilyChoices } from '@/popup/components/account/AccountNetworkFamilyChoices'
+import { NearAccountKindSelector } from '@/popup/components/near/NearAccountKindSelector'
 import { useOnboardingTranslation } from '@/popup/components/onboarding/useOnboardingTranslation'
+import { useTranslation } from '@/popup/i18n'
+import { nearAccountMessages } from '@/popup/i18n/near-account-messages'
+import { useNearAccountOnboardingStore } from '@/store/near-account-onboarding-store'
 
 export function CreateWordCount() {
   const { t } = useOnboardingTranslation()
+  const { t: nearText } = useTranslation(nearAccountMessages)
   const { navigate } = useNavigate()
+  const nearAccountKind = useNearAccountOnboardingStore(state => state.nearAccountKind)
+  const setNearAccountKind = useNearAccountOnboardingStore(state => state.setNearAccountKind)
   const {
     mnemonicWordCount,
     setMnemonicWordCount,
@@ -53,6 +60,12 @@ export function CreateWordCount() {
             onChange={setSelectedNetworkFamilies}
           />
         </div>
+        {selected.includes('near') ? (
+          <div className="pb-5">
+            <p className="mb-3 text-sm text-muted">{nearText('accountKind')}</p>
+            <NearAccountKindSelector value={nearAccountKind} onChange={setNearAccountKind} />
+          </div>
+        ) : null}
       </div>
 
       <div className="page-footer">

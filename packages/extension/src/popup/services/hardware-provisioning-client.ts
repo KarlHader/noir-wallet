@@ -55,6 +55,7 @@ export function createKeystoneHardwareProvisioningClient(sendMessage: RuntimeMes
       readonly displayName: string
       readonly password?: string
       readonly birthdayHeight?: number
+      readonly nearAccountIds?: readonly string[]
     }): Promise<HardwareProvisioningView> => {
       const credential = parseKeystoneHardwareCredential(input.credential)
       const response = await sendMessage({
@@ -62,7 +63,8 @@ export function createKeystoneHardwareProvisioningClient(sendMessage: RuntimeMes
         credential,
         displayName: input.displayName,
         ...(input.password === undefined ? {} : { password: input.password }),
-        ...(input.birthdayHeight === undefined ? {} : { birthdayHeight: input.birthdayHeight })
+        ...(input.birthdayHeight === undefined ? {} : { birthdayHeight: input.birthdayHeight }),
+        ...(input.nearAccountIds === undefined ? {} : { nearAccountIds: input.nearAccountIds })
       })
       return parseResponse(response)
     }
@@ -77,6 +79,7 @@ export const keystoneHardwareProvisioningClient = Object.freeze({
     readonly displayName: string
     readonly password?: string
     readonly birthdayHeight?: number
+    readonly nearAccountIds?: readonly string[]
   }) => {
     productionClient ??= createKeystoneHardwareProvisioningClient(message =>
       chrome.runtime.sendMessage(message)
@@ -101,6 +104,7 @@ export const ledgerHardwareProvisioningClient = Object.freeze({
     readonly birthdayHeight?: number
     readonly existingKeyDomainId?: string
     readonly anchorProof?: LedgerPublicAccount
+    readonly nearAccountIds?: readonly string[]
   }): Promise<HardwareProvisioningView> => {
     const credential = parseLedgerHardwareCredential(input.credential)
     const response = await chrome.runtime.sendMessage({
@@ -112,7 +116,8 @@ export const ledgerHardwareProvisioningClient = Object.freeze({
         : { existingKeyDomainId: input.existingKeyDomainId }),
       ...(input.anchorProof === undefined ? {} : { anchorProof: input.anchorProof }),
       ...(input.password === undefined ? {} : { password: input.password }),
-      ...(input.birthdayHeight === undefined ? {} : { birthdayHeight: input.birthdayHeight })
+      ...(input.birthdayHeight === undefined ? {} : { birthdayHeight: input.birthdayHeight }),
+      ...(input.nearAccountIds === undefined ? {} : { nearAccountIds: input.nearAccountIds })
     })
     return parseResponse(response)
   }

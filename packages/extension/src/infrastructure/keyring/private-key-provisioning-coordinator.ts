@@ -7,7 +7,6 @@ import {
   type KeyringCommandPayload
 } from '@/core/keyring/ports'
 import { bytesToHex } from '@/lib/bytes'
-import { formatWalletLogPrefix } from '@/lib/logger'
 import { parseAccountId, parseAddressId, parseChainAccountId } from '@/core/accounts/domain'
 import {
   parseSupportedBitcoinAddress,
@@ -15,13 +14,13 @@ import {
 } from '@/core/chains/bitcoin'
 import {
   nearImplicitAccountIdFromPublicKey,
-  nearPublicKeyFromImplicitAccountId,
   parseNearAccountId,
   parseNearPublicKey
 } from '@/core/chains/near'
 import {
   createConfiguredNearRpcClient,
   discoverNearAccounts,
+  pinNearIdentity,
   type NearAccountDiscoveryResult
 } from '@/infrastructure/chains/near'
 import { getBitcoinChainId, parseChainId } from '@/core/chains/registry'
@@ -80,6 +79,11 @@ export interface PrivateKeyProvisioningInput {
   readonly password: string
   readonly network: Network
   readonly evmChainIds?: readonly string[]
+  /**
+   * When set, this becomes the imported NEAR identity and the implicit account is retained.
+   * When omitted, the derived implicit account stays the identity.
+   */
+  readonly selectedNearAccountId?: string
 }
 
 export type PrivateKeyPreviewInput = Omit<PrivateKeyProvisioningInput, 'displayName'>
@@ -122,6 +126,15 @@ export interface ReconcileImportedNearAccountsResult {
   readonly upgradedAccounts: number
 }
 
+export interface RebindImportedNearIdentityInput {
+  readonly network: Network
+  readonly walletId: string
+  readonly accountId: string
+  readonly namedAccountId: string
+  readonly implicitAddress: string
+  readonly publicKey: string
+}
+
 interface DerivedPublicAccount {
   readonly chainId: string
   readonly address: string
@@ -148,13 +161,31 @@ interface ProvisioningIdentity {
 }
 
 const PRIVATE_KEY_VAULT_FORMAT_VERSION = 2
-const MAX_NEAR_RECONCILE_ATTEMPTS = 3
 const TEXT_ENCODER = new TextEncoder()
 const BITCOIN_ADDRESS_TYPES = Object.freeze(['p2pkh', 'p2sh-p2wpkh', 'p2wpkh', 'p2tr'] as const)
 
 async function sha256(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(value))
   return bytesToHex(new Uint8Array(digest))
+}
+
+/**
+ * Identity preimage for an imported private key.
+ * The account id is appended only when the caller passes one, so an omitted id
+ * stays the three-element array used by existing wallets.
+ */
+export function importedPrivateKeyIdentityMaterial(
+  scope: PrivateKeyCredentialScope,
+  derived: readonly Pick<DerivedPublicAccount, 'chainId' | 'address' | 'publicKey'>[],
+  nearAccountId?: string
+): string {
+  const preimage: unknown[] = [
+    'noir-imported-private-key-public-v1',
+    scope,
+    derived.map(item => [item.chainId, item.address, item.publicKey])
+  ]
+  if (nearAccountId !== undefined) preimage.push(nearAccountId)
+  return JSON.stringify(preimage)
 }
 
 function encodeVault(value: RawEncryptedVault): Uint8Array {
@@ -171,6 +202,12 @@ function validateSecretInput(input: PrivateKeyPreviewInput): void {
     TEXT_ENCODER.encode(input.password).byteLength > 1024 * 1024
   ) {
     throw new Error('Invalid private-key Wallet input')
+  }
+  if (input.selectedNearAccountId !== undefined) {
+    parseNearAccountId(input.selectedNearAccountId, 'Selected NEAR account ID')
+    if (input.chainFamily !== 'near') {
+      throw new Error('Imported NEAR private-key account is invalid')
+    }
   }
 }
 
@@ -226,18 +263,6 @@ function entityIdFromSuffix(suffix: string, kind: string, scope: string): string
   return `${kind}:private-key-v2:${suffix}:${scope}`
 }
 
-function privateKeyIdentitySuffix(keyDomainId: string): string {
-  const prefix = 'wallet:private-key-v2:'
-  if (!keyDomainId.startsWith(prefix)) {
-    throw new Error('Imported NEAR account is not a private-key Wallet')
-  }
-  const hash = keyDomainId.slice(prefix.length)
-  if (!/^[0-9a-f]{64}$/.test(hash)) {
-    throw new Error('Imported NEAR account is not a private-key Wallet')
-  }
-  return hash.slice(0, 32)
-}
-
 async function discoverConfiguredNearAccounts(
   input: ImportedNearAccountDiscoveryInput
 ): Promise<NearAccountDiscoveryResult> {
@@ -251,34 +276,52 @@ async function discoverConfiguredNearAccounts(
 
 function withDiscoveredNearAccounts(
   derived: readonly DerivedPublicAccount[],
-  discovered: NearAccountDiscoveryResult | null
+  discovered: NearAccountDiscoveryResult | null,
+  selectedAccountId?: string
 ): readonly DerivedPublicAccount[] {
-  if (discovered === null || discovered.primaryAccountId === discovered.implicitAccountId) {
-    return derived
-  }
+  if (selectedAccountId === undefined) return derived
   const nearAccounts = derived.filter(item => item.addressScheme === 'near')
   const source = nearAccounts[0]
+  if (nearAccounts.length !== 1 || source === undefined) {
+    throw new Error('Imported NEAR private-key account is invalid')
+  }
+  const pinned = pinNearIdentity(source, selectedAccountId)
+  if (pinned.address === source.address) return derived
   if (
-    nearAccounts.length !== 1 ||
-    source === undefined ||
-    source.address !== discovered.implicitAccountId ||
-    !discovered.accountIds.includes(discovered.primaryAccountId) ||
-    !discovered.accountIds.includes(discovered.implicitAccountId)
+    discovered === null ||
+    discovered.implicitAccountId !== source.address ||
+    !discovered.accountIds.includes(pinned.address) ||
+    !discovered.accountIds.includes(pinned.implicitAddress) ||
+    new Set(discovered.accountIds).size !== discovered.accountIds.length
   ) {
     throw new Error('Imported NEAR private-key account is invalid')
   }
-  const replacement = discovered.accountIds.map(accountId =>
+  const replacement = pinned.accountIds.map(accountId =>
     Object.freeze({ ...source, address: accountId })
   )
   return Object.freeze(derived.flatMap(item => (item === source ? replacement : [item])))
 }
 
-interface NearIdentityUpgrade {
-  readonly chainAccountId: StorageV2Snapshot['chainAccounts'][number]['id']
-  readonly primaryAccountId: string
-  readonly accountIds: readonly string[]
-  readonly suffix: string
-  readonly chainId: string
+function withNearPreviewCandidates(
+  derived: readonly DerivedPublicAccount[],
+  discovered: NearAccountDiscoveryResult | null,
+  selectedAccountId?: string
+): readonly DerivedPublicAccount[] {
+  const identityAccounts = withDiscoveredNearAccounts(derived, discovered, selectedAccountId)
+  if (discovered === null) return identityAccounts
+  const nearRows = identityAccounts.filter(item => item.addressScheme === 'near')
+  const implicitRow = nearRows.find(item => item.address === discovered.implicitAccountId)
+  if (implicitRow === undefined || !discovered.accountIds.includes(discovered.implicitAccountId)) {
+    throw new Error('Imported NEAR private-key account is invalid')
+  }
+  const present = new Set(nearRows.map(item => item.address))
+  const candidates = discovered.accountIds
+    .filter(accountId => !present.has(accountId))
+    .map(accountId => Object.freeze({ ...implicitRow, address: accountId }))
+  if (candidates.length === 0) return identityAccounts
+  return Object.freeze(
+    identityAccounts.flatMap(item => (item === implicitRow ? [item, ...candidates] : [item]))
+  )
 }
 
 function rawBitcoinAddressType(addressType: BitcoinSupportedAddressType) {
@@ -535,8 +578,12 @@ export class PrivateKeyProvisioningCoordinator {
       .then(async () => {
         const { derived, scope } = await this.derive(input)
         const discovered = await this.lookupNearBinding(input.network, scope, derived)
-        const presented = withDiscoveredNearAccounts(derived, discovered)
-        const primaryNear = presented.find(item => item.addressScheme === 'near')
+        const presented = withNearPreviewCandidates(
+          derived,
+          discovered,
+          input.selectedNearAccountId
+        )
+        const identityNear = presented.find(item => item.addressScheme === 'near')
         return Object.freeze({
           chainFamily: input.chainFamily,
           addresses: Object.freeze(
@@ -549,7 +596,7 @@ export class PrivateKeyProvisioningCoordinator {
                   item.addressScheme === 'evm' ||
                   item.addressScheme === 'solana' ||
                   item.addressScheme === 'bitcoin-p2wpkh' ||
-                  item === primaryNear
+                  item === identityNear
               })
             )
           )
@@ -732,11 +779,7 @@ export class PrivateKeyProvisioningCoordinator {
     validateInput(input)
     const { vault, derived, scope } = await this.derive(input)
     const identityHash = await sha256(
-      JSON.stringify([
-        'noir-imported-private-key-public-v1',
-        scope,
-        derived.map(item => [item.chainId, item.address, item.publicKey])
-      ])
+      importedPrivateKeyIdentityMaterial(scope, derived, input.selectedNearAccountId)
     )
     const keyDomainId = parseKeyDomainId(`wallet:private-key-v2:${identityHash}`)
     const activePointer = await this.options.storageRepository.getActivePointer()
@@ -809,7 +852,7 @@ export class PrivateKeyProvisioningCoordinator {
     )
     const createdAt = this.now()
     const nearAccounts = await this.lookupNearBinding(input.network, scope, derived)
-    const presented = withDiscoveredNearAccounts(derived, nearAccounts)
+    const presented = withDiscoveredNearAccounts(derived, nearAccounts, input.selectedNearAccountId)
     const accountId = parseAccountId(entityId(identity, 'account', '0'))
     const firstDerivedAccount = derived[0]
     if (!firstDerivedAccount) throw new Error('Imported private-key Wallet has no public account')
@@ -946,6 +989,15 @@ export class PrivateKeyProvisioningCoordinator {
     return result
   }
 
+  rebindNearIdentity(input: RebindImportedNearIdentityInput): Promise<void> {
+    const result = this.queue.catch(() => {}).then(() => this.rebindNearIdentityNow(input))
+    this.queue = result.then(
+      () => undefined,
+      () => undefined
+    )
+    return result
+  }
+
   private async lookupNearBinding(
     network: Network,
     scope: PrivateKeyCredentialScope,
@@ -978,201 +1030,184 @@ export class PrivateKeyProvisioningCoordinator {
         throw error
       }
       console.warn(
-        'NEAR named account discovery failed; the implicit account remains available for retry',
-        error
+        'NEAR named account discovery failed; the implicit account remains available for retry'
       )
       return null
     }
   }
 
-  private async reconcileImplicitNearAccountsNow(
-    network: Network
+  private reconcileImplicitNearAccountsNow(
+    _network: Network
   ): Promise<ReconcileImportedNearAccountsResult> {
-    for (let attempt = 0; attempt < MAX_NEAR_RECONCILE_ATTEMPTS; attempt += 1) {
-      const pointer = await this.options.storageRepository.getActivePointer()
-      if (!pointer) {
-        return Object.freeze({ status: 'unchanged', upgradedAccounts: 0 })
-      }
-      const source = await this.options.storageRepository.getSnapshot(pointer.generationId)
-      if (!source) throw new Error('Active Storage V2 generation is missing')
-      const upgrades = await this.collectImplicitNearUpgrades(source, network)
-      if (upgrades.length === 0) {
-        return Object.freeze({ status: 'unchanged', upgradedAccounts: 0 })
-      }
-      const committed = await this.commitNearUpgrades(source, pointer.generationId, upgrades)
-      if (committed === 'committed') {
-        return Object.freeze({ status: 'synchronized', upgradedAccounts: upgrades.length })
-      }
-      if (committed === 'retry') continue
-      throw new Error(`Imported NEAR account update failed: ${committed}`)
-    }
-    throw new Error('Imported NEAR account update changed concurrently too many times')
+    // Import fixes the NEAR identity. Unlock must not replace an implicit or named account.
+    return Promise.resolve(Object.freeze({ status: 'unchanged', upgradedAccounts: 0 }))
   }
 
-  private async collectImplicitNearUpgrades(
-    source: StorageV2Snapshot,
-    network: Network
-  ): Promise<readonly NearIdentityUpgrade[]> {
-    const nearChainId = parseChainId(getNearNetworkConfig(network).chainId).id
-    const upgrades: NearIdentityUpgrade[] = []
-    for (const keyDomain of source.keyDomains) {
-      if (keyDomain.source.kind !== 'private-key' || keyDomain.source.chainFamily !== 'near') {
-        continue
+  private async rebindNearIdentityNow(input: RebindImportedNearIdentityInput): Promise<void> {
+    const walletId = parseKeyDomainId(input.walletId)
+    const accountId = parseAccountId(input.accountId)
+    const namedAccountId = parseNearAccountId(input.namedAccountId, 'NEAR account ID')
+    const implicitAddress = parseNearAccountId(input.implicitAddress, 'NEAR implicit account')
+    const publicKey = parseNearPublicKey(input.publicKey)
+    if (
+      namedAccountId === implicitAddress ||
+      nearImplicitAccountIdFromPublicKey(publicKey) !== implicitAddress
+    ) {
+      throw new Error('Imported NEAR private-key account is invalid')
+    }
+    const chainId = parseChainId(getNearNetworkConfig(input.network).chainId).id
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const pointer = await this.options.storageRepository.getActivePointer()
+      if (!pointer) throw new Error('Active Wallet storage is unavailable')
+      const source = await this.options.storageRepository.getSnapshot(pointer.generationId)
+      if (
+        !source ||
+        source.manifest.status !== 'verified' ||
+        source.manifest.generationId !== pointer.generationId ||
+        source.manifest.sourceFingerprint !== pointer.sourceFingerprint ||
+        source.manifest.verifiedAt === undefined
+      ) {
+        throw new Error('Active Storage V2 generation does not match its pointer')
+      }
+      const keyDomain = source.keyDomains.find(item => item.id === walletId)
+      const account = source.accounts.find(
+        item => item.keyDomainId === walletId && item.id === accountId
+      )
+      if (
+        !keyDomain ||
+        keyDomain.source.kind !== 'private-key' ||
+        keyDomain.source.chainFamily !== 'near' ||
+        !account
+      ) {
+        throw new Error('Imported NEAR private-key account is invalid')
       }
       const chainAccount = source.chainAccounts.find(
-        item => item.scope.keyDomainId === keyDomain.id && item.scope.chainId === nearChainId
+        item =>
+          item.scope.keyDomainId === walletId &&
+          item.scope.accountId === accountId &&
+          item.scope.chainId === chainId
       )
-      if (!chainAccount || chainAccount.identity.kind !== 'account-identifier') continue
-      if (!/^[0-9a-f]{64}$/.test(chainAccount.identity.value)) continue
-      let publicKey: string
-      try {
-        publicKey = nearPublicKeyFromImplicitAccountId(chainAccount.identity.value)
-      } catch (error) {
-        console.warn(
-          `${formatWalletLogPrefix('Wallet', keyDomain.id)} NEAR implicit account could not be reconciled`,
-          error
-        )
-        continue
+      if (!chainAccount || chainAccount.identity.kind !== 'account-identifier') {
+        throw new Error('Imported NEAR private-key account is invalid')
       }
-      let discovered: NearAccountDiscoveryResult
-      try {
-        discovered = await this.discoverNearAccounts({ network, publicKey })
-      } catch (error) {
-        console.warn(
-          `${formatWalletLogPrefix('Wallet', keyDomain.id)} NEAR named account discovery failed; using the implicit account`,
-          error
-        )
-        continue
-      }
+      const owned = source.addresses.filter(address => address.chainAccountId === chainAccount.id)
+      const implicit = owned.find(
+        address => address.scheme === 'near' && address.value === implicitAddress
+      )
+      if (!implicit) throw new Error('Imported NEAR private-key account is invalid')
       if (
-        discovered.implicitAccountId !== chainAccount.identity.value ||
-        discovered.primaryAccountId === discovered.implicitAccountId ||
-        !discovered.accountIds.includes(discovered.primaryAccountId) ||
-        !discovered.accountIds.includes(discovered.implicitAccountId) ||
-        new Set(discovered.accountIds).size !== discovered.accountIds.length
+        chainAccount.identity.value !== implicitAddress &&
+        chainAccount.identity.value !== namedAccountId
       ) {
-        continue
+        throw new Error('Imported NEAR private-key account is invalid')
       }
-      upgrades.push({
-        chainAccountId: chainAccount.id,
-        primaryAccountId: parseNearAccountId(discovered.primaryAccountId),
-        accountIds: discovered.accountIds.map(accountId => parseNearAccountId(accountId)),
-        suffix: privateKeyIdentitySuffix(keyDomain.id),
-        chainId: nearChainId
-      })
-    }
-    return upgrades
-  }
-
-  private async commitNearUpgrades(
-    source: StorageV2Snapshot,
-    expectedGenerationId: StorageV2Snapshot['manifest']['generationId'],
-    upgrades: readonly NearIdentityUpgrade[]
-  ): Promise<'committed' | 'retry' | string> {
-    const byChainAccount = new Map(upgrades.map(item => [item.chainAccountId, item]))
-    const nextChainAccounts = source.chainAccounts.map(account => {
-      const upgrade = byChainAccount.get(account.id)
-      if (!upgrade) return account
-      return {
-        ...account,
-        identity: { kind: 'account-identifier' as const, value: upgrade.primaryAccountId }
+      const currentNamed = owned.find(
+        address => address.scheme === 'near' && address.value === namedAccountId
+      )
+      if (
+        chainAccount.identity.value === namedAccountId &&
+        currentNamed?.preferredForReceive === true &&
+        implicit.preferredForReceive === false
+      ) {
+        return
       }
-    })
-    const replaced = new Set(byChainAccount.keys())
-    const nextAddresses = [
-      ...source.addresses.filter(address => !replaced.has(address.chainAccountId)),
-      ...upgrades.flatMap(upgrade =>
-        upgrade.accountIds.map(accountId => ({
-          id: parseAddressId(
-            entityIdFromSuffix(
-              upgrade.suffix,
-              'address',
-              upgrade.accountIds.length > 1
-                ? `${upgrade.chainId}:near:${accountId}`
-                : `${upgrade.chainId}:near`
-            )
-          ),
-          chainAccountId: upgrade.chainAccountId,
-          value: accountId,
+      const named = Object.freeze({
+        ...(currentNamed ?? {
+          id: parseAddressId(`${chainAccount.id}:account:${namedAccountId}`),
+          chainAccountId: chainAccount.id,
+          value: namedAccountId,
           scheme: 'near' as const,
-          purpose:
-            accountId === upgrade.primaryAccountId ? ('identity' as const) : ('receive' as const),
-          derivation: { scheme: 'imported' as const, path: 'm' },
+          ...(implicit.derivation === undefined ? {} : { derivation: implicit.derivation }),
           rotatable: false,
-          preferredForReceive: accountId === upgrade.primaryAccountId,
           privacy: 'transparent' as const,
           walletCompatibility: 'broad' as const
-        }))
-      )
-    ]
-    const sourceFingerprint = parseStorageV2SourceFingerprint(
-      await sha256(
-        JSON.stringify({
-          schema: 'imported-near-account-v1',
-          sourceGenerationId: source.manifest.generationId,
-          accounts: upgrades.map(item => [
-            item.chainAccountId,
-            item.primaryAccountId,
-            item.accountIds
-          ])
+        }),
+        purpose: 'identity' as const,
+        preferredForReceive: true
+      })
+      const nextImplicit = Object.freeze({
+        ...implicit,
+        purpose: 'receive' as const,
+        preferredForReceive: false
+      })
+      const nextChainAccount = Object.freeze({
+        ...chainAccount,
+        identity: Object.freeze({
+          kind: 'account-identifier' as const,
+          value: namedAccountId
         })
+      })
+      const nextAddresses = Object.freeze([
+        ...source.addresses.filter(address => address.chainAccountId !== chainAccount.id),
+        named,
+        nextImplicit,
+        ...owned.filter(address => address !== implicit && address.value !== namedAccountId)
+      ])
+      const sourceFingerprint = parseStorageV2SourceFingerprint(
+        await sha256(
+          JSON.stringify({
+            schema: 'near-named-account-rebind-v1',
+            sourceGenerationId: pointer.generationId,
+            chainAccountId: chainAccount.id,
+            namedAccountId
+          })
+        )
       )
-    )
-    const generationId = parseStorageV2GenerationId(
-      `storage-v2:imported-near-accounts:${sourceFingerprint}`
-    )
-    const timestamp = Math.max(source.manifest.verifiedAt ?? 0, this.now())
-    const target = parseStorageV2Snapshot({
-      manifest: {
-        ...source.manifest,
-        generationId,
-        sourceFingerprint,
-        counts: {
-          keyDomains: source.keyDomains.length,
-          accounts: source.accounts.length,
-          chainAccounts: nextChainAccounts.length,
-          addresses: nextAddresses.length
-        },
-        createdAt: timestamp,
-        verifiedAt: timestamp
-      },
-      keyDomains: source.keyDomains,
-      accounts: source.accounts,
-      chainAccounts: nextChainAccounts,
-      addresses: nextAddresses
-    })
-    await this.options.storageRepository.stage(target)
-    let status: string
-    try {
-      status = await commitCredentialBoundStorageV2Pointer(
-        this.options.storageRepository,
-        this.options.credentialRepository,
-        {
-          schemaVersion: STORAGE_V2_SCHEMA_VERSION,
+      const generationId = parseStorageV2GenerationId(
+        `storage-v2:near-named-account:${sourceFingerprint}`
+      )
+      const timestamp = Math.max(source.manifest.verifiedAt, pointer.committedAt, this.now())
+      const target = parseStorageV2Snapshot({
+        manifest: {
+          ...source.manifest,
           generationId,
           sourceFingerprint,
-          committedAt: timestamp
+          counts: {
+            keyDomains: source.keyDomains.length,
+            accounts: source.accounts.length,
+            chainAccounts: source.chainAccounts.length,
+            addresses: nextAddresses.length
+          },
+          createdAt: timestamp,
+          verifiedAt: timestamp
         },
-        expectedGenerationId
-      )
-    } catch (error) {
-      if (
-        (await this.options.storageRepository.getActivePointer())?.generationId === generationId
-      ) {
-        return 'committed'
+        keyDomains: source.keyDomains,
+        accounts: source.accounts,
+        chainAccounts: source.chainAccounts.map(item =>
+          item.id === chainAccount.id ? nextChainAccount : item
+        ),
+        addresses: nextAddresses
+      })
+      await this.options.storageRepository.stage(target)
+      let status: string
+      try {
+        status = await commitCredentialBoundStorageV2Pointer(
+          this.options.storageRepository,
+          this.options.credentialRepository,
+          {
+            schemaVersion: STORAGE_V2_SCHEMA_VERSION,
+            generationId,
+            sourceFingerprint,
+            committedAt: timestamp
+          },
+          pointer.generationId
+        )
+      } catch (error) {
+        if (
+          (await this.options.storageRepository.getActivePointer())?.generationId === generationId
+        ) {
+          return
+        }
+        await this.options.storageRepository.discardUncommittedGeneration(generationId)
+        throw error
       }
+      if (status === 'committed') return
       await this.options.storageRepository.discardUncommittedGeneration(generationId)
-      throw error
+      if (status !== 'active-generation-changed') {
+        throw new Error('Imported NEAR private-key account is invalid')
+      }
     }
-    if (status === 'committed') return 'committed'
-    if (status === 'active-generation-changed') {
-      const active = await this.options.storageRepository.getActivePointer()
-      if (active?.generationId === generationId) return 'committed'
-      await this.options.storageRepository.discardUncommittedGeneration(generationId)
-      return 'retry'
-    }
-    await this.options.storageRepository.discardUncommittedGeneration(generationId)
-    return status
+    throw new Error('Imported NEAR private-key account is invalid')
   }
 
   private result(

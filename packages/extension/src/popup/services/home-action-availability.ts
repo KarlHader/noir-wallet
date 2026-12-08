@@ -4,6 +4,7 @@ import { getNearMoveChainIds } from '@/core/chains/near/near-incognito-move'
 import type { AccountNetworksView } from '@/popup/services/account-networks-client'
 import { nearPrivateSwapExecutionAvailable } from '@/popup/services/near-quote-asset-execution'
 import { getPrivateTransferChainIds } from '@/popup/services/private-balance-transfer'
+import { accountHidesNearShieldActions } from '@/popup/services/near-shield-visibility'
 
 const PUBLIC_SWAP_FAMILIES = new Set(['zcash', 'evm', 'bitcoin'])
 
@@ -74,9 +75,10 @@ export function resolveHomeActionAvailability(input: {
   const canSwapPublic =
     account.networks.some(network => PUBLIC_SWAP_FAMILIES.has(network.chain.family)) ||
     canEnterNearPublicSwap(account)
+  const hideSharedNearShield = accountHidesNearShieldActions(account)
   return {
-    canDepositWithdraw: canMoveEvm || canMoveNear,
-    canDepositWithdrawNear: canMoveNear,
+    canDepositWithdraw: !hideSharedNearShield && (canMoveEvm || canMoveNear),
+    canDepositWithdrawNear: !hideSharedNearShield && canMoveNear,
     canSwapPublic,
     canSwapPrivate: canMoveEvm || nearPrivateSwap
   }

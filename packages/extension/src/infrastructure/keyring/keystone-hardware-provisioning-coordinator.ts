@@ -1,4 +1,5 @@
 import { parseAccountId, parseAddressId, parseChainAccountId } from '@/core/accounts/domain'
+import { parseNearAccountId } from '@/core/chains/near'
 import { bytesToHex } from '@/lib/bytes'
 import { getBitcoinChainId, parseChainId } from '@/core/chains/registry'
 import {
@@ -19,7 +20,8 @@ import {
   type KeystoneHardwareCredential
 } from '@/core/wallet/hardware-wallet-data'
 import { SecureStorage } from '@/core/wallet/secure-storage'
-import { getEvmNetworkConfig } from '@/config/networks'
+import { getEvmNetworkConfig, getNearNetworkConfig } from '@/config/networks'
+import { pinNearIdentity } from '@/infrastructure/chains/near/near-identity-pin'
 import type { Network } from '@/types'
 import {
   projectKeystoneBitcoinAccounts,
@@ -62,6 +64,18 @@ export interface KeystoneHardwareProvisioningInput {
   readonly password: string
   readonly network: Network
   readonly evmChainIds?: readonly string[]
+  /**
+   * Included in the public-root hash only for an additional NEAR wallet.
+   * The main wallet omits it, so its hash stays the same.
+   */
+  readonly nearAccountId?: string
+  /**
+   * Binds the NEAR chain identity. Omitted from the public-root hash and from
+   * the credential export.
+   */
+  readonly boundNearAccountId?: string
+  /** Snapshot projects only the NEAR chain. The stored credential stays complete. */
+  readonly nearOnly?: boolean
 }
 
 export interface KeystoneHardwareProvisioningResult {
@@ -81,6 +95,10 @@ export interface KeystoneHardwareProvisioningCoordinatorOptions {
 type SupportedPublicAccount = Extract<
   KeystoneMultiCoinPublicAccount,
   { readonly family: 'evm' | 'bitcoin' }
+>
+type KeystoneNearPublicAccount = Extract<
+  KeystoneMultiCoinPublicAccount,
+  { readonly family: 'near' }
 >
 
 interface ProvisioningIdentity {
@@ -109,14 +127,15 @@ function hardwareMetadata(credential: KeystoneHardwareCredential): HardwareCrede
 
 function credentialIdentityPayload(
   credential: KeystoneHardwareCredential,
-  projected: readonly SupportedPublicAccount[]
+  projected: readonly SupportedPublicAccount[],
+  accountId?: string
 ): string {
   const anchor =
     projected.find(account => account.accountIndex === 0 && account.family === 'evm') ??
     projected.find(account => account.accountIndex === 0 && account.family === 'bitcoin')
   if (!anchor) throw new Error('Keystone Account 0 identity anchor is missing')
   const accountExport = credential.accountExport
-  return JSON.stringify([
+  const material = [
     'noir-keystone-public-root-v1',
     credential.firmwareProfile,
     accountExport.protocol,
@@ -126,7 +145,21 @@ function credentialIdentityPayload(
     anchor.family,
     anchor.derivationPath,
     anchor.identity
-  ])
+  ]
+  if (accountId !== undefined) {
+    material.push(parseNearAccountId(accountId, 'Keystone NEAR account ID'))
+  }
+  return JSON.stringify(material)
+}
+
+/** Public-root hash material. `accountId` is appended only when the caller passes it. */
+export function keystoneCredentialIdentityMaterial(
+  credential: KeystoneHardwareCredential,
+  network: Network,
+  accountId?: string
+): string {
+  const parsed = parseKeystoneHardwareCredential(credential)
+  return credentialIdentityPayload(parsed, projectPublicAccounts(parsed, network), accountId)
 }
 
 function credentialVerificationPayload(credential: KeystoneHardwareCredential): string {
@@ -232,6 +265,34 @@ function projectPublicAccounts(
   )
 }
 
+function keystoneNearAccount(
+  credential: KeystoneHardwareCredential,
+  network: Network
+): KeystoneNearPublicAccount | undefined {
+  if (credential.accountExport.protocol !== 'crypto-multi-accounts-v1') return undefined
+  const projected = projectKeystoneMultiCoinAccounts(
+    {
+      type: 'multi-accounts',
+      masterFingerprintHex: credential.accountExport.masterFingerprintHex,
+      keys: credential.accountExport.keys,
+      ...(credential.accountExport.device === undefined
+        ? {}
+        : { device: credential.accountExport.device }),
+      ...(credential.accountExport.deviceId === undefined
+        ? {}
+        : { deviceId: credential.accountExport.deviceId }),
+      ...(credential.accountExport.version === undefined
+        ? {}
+        : { version: credential.accountExport.version })
+    },
+    network
+  )
+  return projected.find(
+    (account): account is KeystoneNearPublicAccount =>
+      account.family === 'near' && account.accountIndex === 0
+  )
+}
+
 function entityId(identity: ProvisioningIdentity, kind: string, scope: string): string {
   return `${kind}:keystone-v2:${identity.suffix}:${scope}`
 }
@@ -247,7 +308,10 @@ function buildSnapshot(
   generationId: ReturnType<typeof parseStorageV2GenerationId>,
   sourceFingerprint: ReturnType<typeof parseStorageV2SourceFingerprint>,
   timestamp: number,
-  metadata: HardwareCredentialMetadata
+  metadata: HardwareCredentialMetadata,
+  nearAccount?: KeystoneNearPublicAccount,
+  boundNearAccountId?: string,
+  nearOnly = false
 ): StorageV2Snapshot {
   const accountIndexes = [...new Set(projected.map(account => account.accountIndex))].sort(
     (left, right) => left - right
@@ -309,7 +373,58 @@ function buildSnapshot(
     }
   }
 
-  const initialAccountId = accountIdByIndex.get(0)
+  if (nearAccount && (nearOnly || boundNearAccountId !== undefined)) {
+    let ownerId = accountIdByIndex.get(nearAccount.accountIndex)
+    if (!ownerId) {
+      const owner = {
+        id: parseAccountId(entityId(identity, 'account', String(nearAccount.accountIndex))),
+        keyDomainId: identity.keyDomainId,
+        accountIndex: nearAccount.accountIndex,
+        displayName: `Account ${nearAccount.accountIndex + 1}`,
+        createdAt: timestamp
+      }
+      accounts.push(owner)
+      ownerId = owner.id
+      accountIdByIndex.set(nearAccount.accountIndex, ownerId)
+    }
+    const pinned = pinNearIdentity({ address: nearAccount.identity }, boundNearAccountId)
+    const nearChainId = parseChainId(getNearNetworkConfig(network).chainId).id
+    const entityScope = `${nearAccount.accountIndex}:near`
+    const chainAccountId = parseChainAccountId(entityId(identity, 'chain-account', entityScope))
+    chainAccounts.push({
+      id: chainAccountId,
+      scope: {
+        keyDomainId: identity.keyDomainId,
+        accountId: ownerId,
+        chainId: nearChainId
+      },
+      derivation: { scheme: 'slip10', path: nearAccount.derivationPath },
+      identity: { kind: 'account-identifier', value: pinned.address },
+      createdAt: timestamp
+    })
+    for (const [index, accountId] of pinned.accountIds.entries()) {
+      addresses.push({
+        id: parseAddressId(
+          accountId === nearAccount.identity
+            ? entityId(identity, 'address', entityScope)
+            : entityId(identity, 'address', `${entityScope}:${index}`)
+        ),
+        chainAccountId,
+        value: accountId,
+        scheme: 'near',
+        purpose: 'receive',
+        ...(accountId === nearAccount.identity
+          ? { derivation: { scheme: 'slip10' as const, path: nearAccount.derivationPath } }
+          : {}),
+        rotatable: false,
+        preferredForReceive: accountId === pinned.address,
+        privacy: 'transparent',
+        walletCompatibility: 'broad'
+      })
+    }
+  }
+
+  const initialAccountId = accountIdByIndex.get(nearOnly ? (nearAccount?.accountIndex ?? 0) : 0)
   if (!initialAccountId) throw new Error('Keystone Account 0 is missing')
   const keyDomain = {
     id: identity.keyDomainId,
@@ -371,6 +486,13 @@ export class KeystoneHardwareProvisioningCoordinator {
   ): Promise<KeystoneHardwareProvisioningResult> {
     validatePassword(input.password)
     const credential = parseKeystoneHardwareCredential(input.credential)
+    const nearAccount = keystoneNearAccount(credential, input.network)
+    if ((input.nearOnly === true || input.boundNearAccountId !== undefined) && !nearAccount) {
+      throw new Error('Keystone NEAR account is missing')
+    }
+    if (input.nearOnly === true && input.nearAccountId === undefined) {
+      throw new Error('Keystone NEAR wallet requires an account id')
+    }
     const projected = projectPublicAccounts(credential, input.network)
     const defaultEvmChainId = parseChainId(getEvmNetworkConfig(input.network).chainId).id
     const normalizedEvmChainIds = [
@@ -384,7 +506,9 @@ export class KeystoneHardwareProvisioningCoordinator {
       throw new Error('Keystone provisioning requires the build EVM network catalog')
     }
     const evmChainIds = normalizedEvmChainIds
-    const credentialHash = await sha256(credentialIdentityPayload(credential, projected))
+    const credentialHash = await sha256(
+      credentialIdentityPayload(credential, projected, input.nearAccountId)
+    )
     const suffix = credentialHash.slice(0, 32)
     const identity: ProvisioningIdentity = Object.freeze({
       suffix,
@@ -479,7 +603,10 @@ export class KeystoneHardwareProvisioningCoordinator {
     const metadata = hardwareMetadata(credential)
     const anchor = projected.find(account => account.accountIndex === 0)
     if (!anchor) throw new Error('Keystone verification anchor is missing')
-    const anchorId = parseChainAccountId(entityId(identity, 'chain-account', `0:${anchor.family}`))
+    const anchorScope = input.nearOnly
+      ? `${nearAccount?.accountIndex ?? 0}:near`
+      : `0:${anchor.family}`
+    const anchorId = parseChainAccountId(entityId(identity, 'chain-account', anchorScope))
 
     if (!journal) {
       const legacyEnvelope = await SecureStorage.encrypt(JSON.stringify(credential), input.password)
@@ -557,13 +684,16 @@ export class KeystoneHardwareProvisioningCoordinator {
         identity,
         identity.credentialSetRef,
         input.displayName,
-        projected,
+        input.nearOnly ? [] : projected,
         input.network,
         evmChainIds,
         generationId,
         sourceFingerprint,
         createdAt,
-        metadata
+        metadata,
+        nearAccount,
+        input.boundNearAccountId,
+        input.nearOnly === true
       )
       await this.options.storageRepository.stage(target)
     }

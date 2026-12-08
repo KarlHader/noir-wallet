@@ -7,6 +7,8 @@ import {
   parseAddressId,
   parseChainAccountId
 } from '@/core/accounts/domain'
+import { parseNearAccountId } from '@/core/chains/near'
+import { pinNearIdentity } from '@/infrastructure/chains/near/near-identity-pin'
 import { getBitcoinChainId, getZcashChainId, parseChainId } from '@/core/chains/registry'
 import {
   buildChainAccountVerificationAnchorRef,
@@ -72,6 +74,16 @@ export interface LedgerHardwareProvisioningInput {
   readonly evmChainIds?: readonly string[]
   readonly existingKeyDomainId?: string
   readonly anchorProof?: LedgerPublicAccount
+  /**
+   * Included in the public-root hash only for an additional NEAR wallet.
+   * The main wallet omits it, so its hash stays the same.
+   */
+  readonly nearAccountId?: string
+  /**
+   * Binds the NEAR chain identity. Omitted from the public-root hash and from
+   * the credential export.
+   */
+  readonly boundNearAccountId?: string
   readonly zcashProjection?: Readonly<{
     accountId: string
     accountIndex: number
@@ -106,6 +118,23 @@ const HARDWARE_FORMAT_VERSION = 3
 
 async function hash(value: string): Promise<string> {
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value))))
+}
+
+/** Public-root hash material. `accountId` is appended only when the caller passes it. */
+export function ledgerPublicRootIdentityMaterial(
+  anchor: LedgerPublicAccount,
+  accountId?: string
+): string {
+  const material = [
+    'noir-ledger-public-root-v3',
+    anchor.family,
+    anchor.derivationPath,
+    'ufvk' in anchor ? anchor.ufvk : anchor.publicKey
+  ]
+  if (accountId !== undefined) {
+    material.push(parseNearAccountId(accountId, 'Ledger NEAR account ID'))
+  }
+  return JSON.stringify(material)
 }
 
 function metadata(credential: LedgerMultichainHardwareCredential): HardwareCredentialMetadata {
@@ -231,7 +260,8 @@ function buildSnapshot(
   zcashProjection: LedgerHardwareProvisioningInput['zcashProjection'],
   generationId: ReturnType<typeof parseStorageV2GenerationId>,
   sourceFingerprint: ReturnType<typeof parseStorageV2SourceFingerprint>,
-  timestamp: number
+  timestamp: number,
+  boundNearAccountId?: string
 ): StorageV2Snapshot {
   const selected = selectedAccounts(credential, network)
   const sourceDomain = source?.keyDomains.find(item => item.id === identity.keyDomainId)
@@ -332,6 +362,11 @@ function buildSnapshot(
       continue
     }
     const address = account.family === 'bitcoin' ? bitcoinIdentity(account) : account.address
+    const nearBinding =
+      account.family === 'near' && boundNearAccountId !== undefined
+        ? pinNearIdentity({ address: account.address }, boundNearAccountId)
+        : null
+    const identityValue = nearBinding?.address ?? address
     const projectedPath =
       account.family === 'bitcoin' ? `${account.derivationPath}/0/0` : account.derivationPath
     for (const rawChainId of chainIdsFor(account, network, evmChainIds)) {
@@ -342,7 +377,7 @@ function buildSnapshot(
       if (prior) {
         if (
           prior.scope.keyDomainId !== identity.keyDomainId ||
-          prior.identity.value !== address ||
+          prior.identity.value !== identityValue ||
           prior.derivation.path !== projectedPath
         ) {
           throw new Error('Existing Ledger chain account projection changed')
@@ -361,21 +396,30 @@ function buildSnapshot(
         id: chainAccountId,
         scope: { keyDomainId: identity.keyDomainId, accountId: owner.id, chainId },
         derivation: { scheme, path: projectedPath },
-        identity: { kind: 'account-identifier', value: address },
+        identity: { kind: 'account-identifier', value: identityValue },
         createdAt: timestamp
       })
-      addresses.push({
-        id: parseAddressId(`address:ledger-v3:${suffix}:${tag}`),
-        chainAccountId,
-        value: address,
-        scheme: account.family === 'bitcoin' ? 'bitcoin-p2wpkh' : account.family,
-        purpose: account.family === 'evm' ? 'identity' : 'receive',
-        derivation: { scheme, path: projectedPath },
-        rotatable: account.family === 'bitcoin',
-        preferredForReceive: true,
-        privacy: 'transparent',
-        walletCompatibility: 'broad'
-      })
+      const nearAccountIds = nearBinding?.accountIds ?? [address]
+      for (const [index, nearAccountId] of nearAccountIds.entries()) {
+        addresses.push({
+          id: parseAddressId(
+            nearAccountId === account.address || account.family !== 'near'
+              ? `address:ledger-v3:${suffix}:${tag}`
+              : `address:ledger-v3:${suffix}:${tag}:${index}`
+          ),
+          chainAccountId,
+          value: account.family === 'near' ? nearAccountId : address,
+          scheme: account.family === 'bitcoin' ? 'bitcoin-p2wpkh' : account.family,
+          purpose: account.family === 'evm' ? 'identity' : 'receive',
+          ...(account.family === 'near' && nearAccountId !== account.address
+            ? {}
+            : { derivation: { scheme, path: projectedPath } }),
+          rotatable: account.family === 'bitcoin',
+          preferredForReceive: account.family === 'near' ? nearAccountId === identityValue : true,
+          privacy: 'transparent',
+          walletCompatibility: 'broad'
+        })
+      }
     }
   }
   const keyDomain = sourceDomain
@@ -479,14 +523,7 @@ export class LedgerHardwareProvisioningCoordinator {
     }
     const anchor = credential.accountExport.accounts[0]
     if (!anchor) throw new Error('Ledger public account export is empty')
-    const rootHash = await hash(
-      JSON.stringify([
-        'noir-ledger-public-root-v3',
-        anchor.family,
-        anchor.derivationPath,
-        'ufvk' in anchor ? anchor.ufvk : anchor.publicKey
-      ])
-    )
+    const rootHash = await hash(ledgerPublicRootIdentityMaterial(anchor, input.nearAccountId))
     const keyDomainId = input.existingKeyDomainId
       ? parseKeyDomainId(input.existingKeyDomainId)
       : parseKeyDomainId(`wallet:ledger-v3:${rootHash}`)
@@ -570,7 +607,8 @@ export class LedgerHardwareProvisioningCoordinator {
         input.zcashProjection,
         generationId,
         sourceFingerprint,
-        createdAt
+        createdAt,
+        input.boundNearAccountId
       )
     }
     const anchorChain = target.chainAccounts.find(item => item.scope.keyDomainId === keyDomainId)

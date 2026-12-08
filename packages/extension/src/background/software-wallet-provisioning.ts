@@ -32,7 +32,8 @@ import { nearImplicitAccountIdFromPublicKey, parseNearPublicKey } from '@/core/c
 import {
   createConfiguredNearRpcClient,
   discoverNearAccounts,
-  nearImportPreviewAddress
+  nearImportPreviewAddress,
+  type NearAccountDiscoveryResult
 } from '@/infrastructure/chains/near'
 import { DEFAULT_NETWORK } from '@/lib/runtime-network'
 import {
@@ -77,6 +78,7 @@ export interface SoftwareWalletAddressPreview {
   readonly family: AccountNetworkFamily
   readonly chainId: string
   readonly address: string
+  readonly candidates?: NearAccountDiscoveryResult['candidates']
 }
 
 function parsePreviewAddress(
@@ -195,6 +197,7 @@ export async function previewSoftwareWalletAddresses(input: {
         value => parsePreviewAddress(value, chainId)
       )
       let address = derived.address
+      let candidates: NearAccountDiscoveryResult['candidates'] | undefined
       if (family === 'near') {
         if (derived.publicKey === null) throw new Error('Invalid preview account')
         const publicKey = parseNearPublicKey(derived.publicKey)
@@ -211,6 +214,7 @@ export async function previewSoftwareWalletAddresses(input: {
             })
           })
           address = nearImportPreviewAddress(derived.address, discovered)
+          candidates = discovered.candidates
         } catch (error) {
           if (
             error instanceof Error &&
@@ -225,7 +229,12 @@ export async function previewSoftwareWalletAddresses(input: {
           )
         }
       }
-      result.push({ family, chainId, address })
+      result.push({
+        family,
+        chainId,
+        address,
+        ...(candidates === undefined ? {} : { candidates })
+      })
     }
     return result
   } catch (error) {

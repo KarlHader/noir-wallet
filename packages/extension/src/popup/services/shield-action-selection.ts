@@ -9,6 +9,7 @@ import type { KeySource, Network } from '@/types/wallet'
 import type { AccountNetworksView } from './account-networks-client'
 import { getShieldTransferChainIds } from './shield-transfer'
 import { canAuthorizeNearConfidentialShield } from './shield-login'
+import { accountHidesNearShieldActions } from './near-shield-visibility'
 import type { ShieldProvider } from './asset-domains'
 import { shieldSwapZecSourceParam, type ShieldSwapZecSourceKind } from './shield-swap-zec-sources'
 
@@ -77,9 +78,11 @@ export function selectNativeZcashActions(
 
 export function selectHomeActions(account: AccountNetworksView | null, network: Network) {
   const mainnet = network === 'mainnet'
+  const hideSharedNearShield = accountHidesNearShieldActions(account)
   const canManageNear =
-    getShieldTransferChainIds(account, mainnet).length > 0 ||
-    canAuthorizeNearConfidentialShield(account, mainnet)
+    !hideSharedNearShield &&
+    (getShieldTransferChainIds(account, mainnet).length > 0 ||
+      canAuthorizeNearConfidentialShield(account, mainnet))
   const chains = account?.networks.map(({ chain }) => chain) ?? []
   const zcash = chains.find(chain => chain.id === getZcashChainId(network))
   const otherPublicChains = chains.filter(

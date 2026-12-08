@@ -15,6 +15,9 @@ import {
   type ZcashRestoreMethod
 } from '../zcash/ZcashHistoryFields'
 import { useNavigate } from '../../provider/Router'
+import { nearImportSelectionForFamilies } from '@/core/chains/near/near-multi-account'
+import { currentNearNamedAccountRouteState } from '@/popup/services/near-account-route'
+import { useNearAccountOnboardingStore } from '@/store/near-account-onboarding-store'
 import { useOnboardingStore } from '@/store/onboarding-store'
 import { zcashWalletRuntimeClient } from '@/popup/services/zcash-wallet-runtime-client'
 import { getFullZcashRecoveryBirthdayHeight } from '@/core/wallet/birthday-height'
@@ -50,7 +53,8 @@ export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => v
     importZcashHistorySelection,
     setBirthdayHeight,
     setImportZcashHistorySelection,
-    addImportedWallet
+    addImportedWallet,
+    addImportedNearAccounts
   } = useOnboardingStore()
   const fullRecoveryHeight = getFullZcashRecoveryBirthdayHeight(DEFAULT_NETWORK)
   const [initialSelection] = useState(() =>
@@ -138,10 +142,26 @@ export function ImportZcashHistorySheet({ onClose }: { readonly onClose: () => v
       )
 
       if (flowMode === 'addWallet') {
-        const success = await addImportedWallet()
+        const onboarding = useOnboardingStore.getState()
+        const selection = nearImportSelectionForFamilies(
+          onboarding.selectedNetworkFamilies,
+          useNearAccountOnboardingStore.getState().selection
+        )
+        const success = selection
+          ? await addImportedNearAccounts(selection)
+          : await addImportedWallet()
         if (!continueAttempts.current.isCurrent(attempt)) return
-        if (success) replace('/onboarding/congratulations')
-        else {
+        if (success) {
+          if (selection) useNearAccountOnboardingStore.getState().reset()
+          if (selection?.createNamed) {
+            navigate('/onboarding/near-named-account', {
+              replace: true,
+              state: currentNearNamedAccountRouteState('addWallet')
+            })
+          } else {
+            replace('/onboarding/congratulations')
+          }
+        } else {
           const message = useOnboardingStore.getState().error
           if (message) setError({ message, fallback: 'importFailed' })
         }

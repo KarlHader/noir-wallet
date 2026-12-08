@@ -11,6 +11,7 @@ import type { Network } from '@/types'
 import { getAssetDomainRaw, type ShieldProvider } from './asset-domains'
 import { resolveManagedIntentsCatalog } from './intents-asset-manager-client'
 import { accountShieldLoginKind, canAuthorizeNearConfidentialShield } from './shield-login'
+import { accountHidesNearShieldActions } from './near-shield-visibility'
 import { getShieldTransferChainIds, listShieldFundingAssets } from './shield-transfer'
 import { calculateTokenFiatValue } from './token-balance-format'
 import { getConfidentialZcashTransferRecipients } from './zcash-self-transfer'
@@ -49,6 +50,7 @@ export function getQuickShieldAssets({
   readonly prices: AssetPriceReadModel | null
   readonly enabledFlags: readonly ChainFeatureFlagValue[]
 }): QuickShieldAsset[] {
+  if (accountHidesNearShieldActions(account)) return []
   const shieldLoginKind = accountShieldLoginKind(account)
   const nearAddressShield = shieldLoginKind === 'near' || shieldLoginKind === 'near-ledger'
   const nearConfidentialChain =

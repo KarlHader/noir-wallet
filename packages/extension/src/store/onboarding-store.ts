@@ -17,6 +17,7 @@ import {
 import { DEFAULT_ACCOUNT_NAME, normalizeAccountName } from '@/core/wallet/account-name'
 import type { ImportZcashHistorySelection } from '@/popup/services/import-zcash-history-selection'
 import type { AccountNetworkFamily } from '@/core/wallet/account-network-selection'
+import type { NearMultiAccountSelection } from '@/core/chains/near/near-multi-account'
 
 export type FlowMode = 'onboarding' | 'addWallet'
 
@@ -62,14 +63,56 @@ export interface OnboardingState {
   verifySeedPhrase: () => boolean
   createWallet: () => Promise<boolean>
   importWallet: () => Promise<boolean>
+  importNearSoftwareAccounts: (selection: NearMultiAccountSelection) => Promise<boolean>
   reset: () => void
   validatePassword: () => boolean
   addWallet: () => Promise<boolean>
   addImportedWallet: () => Promise<boolean>
+  addImportedNearAccounts: (selection: NearMultiAccountSelection) => Promise<boolean>
 }
 
 const importAttempts = new LatestAttempt()
 const generationAttempts = new LatestAttempt()
+
+async function importExistingMnemonic(
+  set: (partial: Partial<OnboardingState>) => void,
+  get: () => OnboardingState,
+  flow: 'primary' | 'add',
+  nearSelection: NearMultiAccountSelection | null
+): Promise<boolean> {
+  const importAttemptId = importAttempts.begin()
+  set({ isLoading: true, error: null })
+  try {
+    const { importedSeedPhrase, password, birthdayHeight, accountName, selectedNetworkFamilies } =
+      get()
+    const request = {
+      mode: 'import' as const,
+      mnemonic: importedSeedPhrase,
+      accountName: normalizeAccountName(accountName),
+      ...(birthdayHeight === undefined ? {} : { birthdayHeight }),
+      ...(selectedNetworkFamilies === null ? {} : { selectedNetworkFamilies }),
+      ...(nearSelection === null ? {} : { nearSelection })
+    }
+    if (flow === 'primary') {
+      await zcashWalletRuntimeClient.provisionPrimarySoftwareWallet({ ...request, password })
+    } else {
+      await provisionAdditionalSoftwareWallet(request)
+    }
+    await rehydrateWalletStore()
+    if (!importAttempts.isCurrent(importAttemptId)) return false
+    sendAnalyticsEvent(ANALYTICS_EVENTS.WALLET_CREATED, {
+      params: { method: 'import' },
+      extra: { has_birthday_height: birthdayHeight !== undefined }
+    })
+    set(clearedSensitiveOnboardingState())
+    return true
+  } catch (err) {
+    if (!importAttempts.isCurrent(importAttemptId)) return false
+    const { userMessage } = classifyError(err)
+    set({ isLoading: false, error: userMessage })
+    return false
+  }
+}
 
 function clearedSensitiveOnboardingState(): Pick<
   OnboardingState,
@@ -297,41 +340,9 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
     }
   },
 
-  importWallet: async () => {
-    const importAttemptId = importAttempts.begin()
-    set({ isLoading: true, error: null })
-    try {
-      const { importedSeedPhrase, password, birthdayHeight, accountName, selectedNetworkFamilies } =
-        get()
-      await zcashWalletRuntimeClient.provisionPrimarySoftwareWallet({
-        mode: 'import',
-        mnemonic: importedSeedPhrase,
-        password,
-        accountName: normalizeAccountName(accountName),
-        ...(birthdayHeight === undefined ? {} : { birthdayHeight }),
-        ...(selectedNetworkFamilies === null ? {} : { selectedNetworkFamilies })
-      })
-      await rehydrateWalletStore()
+  importWallet: () => importExistingMnemonic(set, get, 'primary', null),
 
-      if (!importAttempts.isCurrent(importAttemptId)) {
-        return false
-      }
-      sendAnalyticsEvent(ANALYTICS_EVENTS.WALLET_CREATED, {
-        params: { method: 'import' },
-        extra: { has_birthday_height: get().birthdayHeight !== undefined }
-      })
-
-      set(clearedSensitiveOnboardingState())
-      return true
-    } catch (err) {
-      if (!importAttempts.isCurrent(importAttemptId)) {
-        return false
-      }
-      const { userMessage } = classifyError(err)
-      set({ isLoading: false, error: userMessage })
-      return false
-    }
-  },
+  importNearSoftwareAccounts: selection => importExistingMnemonic(set, get, 'primary', selection),
 
   validatePassword: () => {
     const { password, confirmPassword, agreedToTerms } = get()
@@ -411,37 +422,7 @@ export const useOnboardingStore = create<OnboardingState>((set, get) => ({
     }
   },
 
-  addImportedWallet: async () => {
-    const importAttemptId = importAttempts.begin()
-    set({ isLoading: true, error: null })
-    try {
-      const { importedSeedPhrase, birthdayHeight, accountName, selectedNetworkFamilies } = get()
-      await provisionAdditionalSoftwareWallet({
-        mode: 'import',
-        mnemonic: importedSeedPhrase,
-        accountName: normalizeAccountName(accountName),
-        ...(birthdayHeight === undefined ? {} : { birthdayHeight }),
-        ...(selectedNetworkFamilies === null ? {} : { selectedNetworkFamilies })
-      })
-      await rehydrateWalletStore()
+  addImportedWallet: () => importExistingMnemonic(set, get, 'add', null),
 
-      if (!importAttempts.isCurrent(importAttemptId)) {
-        return false
-      }
-      sendAnalyticsEvent(ANALYTICS_EVENTS.WALLET_CREATED, {
-        params: { method: 'import' },
-        extra: { has_birthday_height: birthdayHeight !== undefined }
-      })
-
-      set(clearedSensitiveOnboardingState())
-      return true
-    } catch (err) {
-      if (!importAttempts.isCurrent(importAttemptId)) {
-        return false
-      }
-      const { userMessage } = classifyError(err)
-      set({ isLoading: false, error: userMessage })
-      return false
-    }
-  }
+  addImportedNearAccounts: selection => importExistingMnemonic(set, get, 'add', selection)
 }))

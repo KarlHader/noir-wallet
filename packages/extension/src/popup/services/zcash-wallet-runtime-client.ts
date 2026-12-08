@@ -231,6 +231,10 @@ export const zcashWalletRuntimeClient = Object.freeze({
     readonly accountName: string
     readonly birthdayHeight?: number
     readonly selectedNetworkFamilies?: readonly AccountNetworkFamily[]
+    readonly nearSelection?: {
+      readonly accountIds: readonly string[]
+      readonly createNamed: boolean
+    }
   }): Promise<void> {
     await expectSuccess(
       {
@@ -242,7 +246,8 @@ export const zcashWalletRuntimeClient = Object.freeze({
         ...(input.birthdayHeight === undefined ? {} : { birthdayHeight: input.birthdayHeight }),
         ...(input.selectedNetworkFamilies === undefined
           ? {}
-          : { selectedNetworkFamilies: input.selectedNetworkFamilies })
+          : { selectedNetworkFamilies: input.selectedNetworkFamilies }),
+        ...(input.nearSelection === undefined ? {} : { nearSelection: input.nearSelection })
       },
       'Wallet setup failed'
     )

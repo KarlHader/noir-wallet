@@ -336,6 +336,21 @@ export function createLedgerMultichainHardwareCredential(input: {
   })
 }
 
+/** One exported NEAR account. The named account id is not copied into the credential. */
+export function ledgerNearOnlyCredential(value: unknown): LedgerMultichainHardwareCredential {
+  const credential = parseLedgerMultichainHardwareCredential(value)
+  const accounts = credential.accountExport.accounts.filter(account => account.family === 'near')
+  if (accounts.length !== 1) throw new Error('Ledger NEAR wallet requires one NEAR account')
+  return createLedgerMultichainHardwareCredential({
+    accounts,
+    deviceModel: credential.deviceModel,
+    deviceName: credential.deviceName,
+    ...(credential.ledgerSigningTransport === undefined
+      ? {}
+      : { ledgerSigningTransport: credential.ledgerSigningTransport })
+  })
+}
+
 export function findLedgerPublicAccount<F extends LedgerChainFamily>(
   credential: {
     readonly accountExport: {

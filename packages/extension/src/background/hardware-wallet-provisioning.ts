@@ -7,10 +7,13 @@ import {
   type KeystoneHardwareCredential
 } from '@/core/wallet/hardware-wallet-data'
 import {
+  ledgerNearOnlyCredential,
   parseLedgerMultichainHardwareCredential,
   type LedgerMultichainHardwareCredential,
   type LedgerPublicAccount
 } from '@/core/wallet/ledger-hardware-credential'
+import { planHardwareNearWallets } from '@/core/chains/near/near-multi-account'
+import { normalizeAccountName } from '@/core/wallet/account-name'
 import {
   assertRetainedDisabledLedgerAccounts,
   assertRetainedDisabledLedgerProjections
@@ -39,6 +42,14 @@ export interface ProvisionHardwareWalletInput {
   readonly birthdayHeight?: number
   readonly existingKeyDomainId?: string
   readonly anchorProof?: LedgerPublicAccount
+  /** Public-root hash material for an additional NEAR wallet. The main wallet omits it. */
+  readonly nearAccountId?: string
+  /** NEAR chain identity. Omitted from the hash and from the credential export. */
+  readonly boundNearAccountId?: string
+  /** Keystone snapshot keeps only the NEAR chain. */
+  readonly nearOnly?: boolean
+  /** Selected NEAR accounts. Wallet 1 binds the first; the rest are separate wallets. */
+  readonly nearAccountIds?: readonly string[]
 }
 
 async function activeLedgerAccountForZcash(
@@ -260,7 +271,11 @@ async function provisionLedgerMultichain(
     network: DEFAULT_NETWORK,
     ...(existingKeyDomainId === undefined ? {} : { existingKeyDomainId }),
     ...(anchorProof === undefined ? {} : { anchorProof }),
-    ...(zcashProjection === undefined ? {} : { zcashProjection })
+    ...(zcashProjection === undefined ? {} : { zcashProjection }),
+    ...(input.nearAccountId === undefined ? {} : { nearAccountId: input.nearAccountId }),
+    ...(input.boundNearAccountId === undefined
+      ? {}
+      : { boundNearAccountId: input.boundNearAccountId })
   })
   if (useWalletStore.getState().getWallet(result.keyDomainId)) {
     await SecureStorage.saveLedgerHardwareCredential(result.keyDomainId, credential, password)
@@ -421,7 +436,12 @@ export async function provisionHardwareWallet(
           credential: parseKeystoneHardwareCredential(credential),
           displayName: input.displayName,
           password,
-          network: DEFAULT_NETWORK
+          network: DEFAULT_NETWORK,
+          ...(input.nearAccountId === undefined ? {} : { nearAccountId: input.nearAccountId }),
+          ...(input.boundNearAccountId === undefined
+            ? {}
+            : { boundNearAccountId: input.boundNearAccountId }),
+          ...(input.nearOnly === undefined ? {} : { nearOnly: input.nearOnly })
         })
   if (isFirstWallet) {
     const descriptor = await credentialSession.unlock(password)
@@ -431,12 +451,60 @@ export async function provisionHardwareWallet(
   return result
 }
 
+/**
+ * The main wallet omits nearAccountId, so its public-root hash stays historical.
+ * Additional wallets are created after that provision returns, outside its queue.
+ */
+async function provisionHardwareWallets(
+  input: ProvisionHardwareWalletInput,
+  vendor: 'keystone' | 'ledger'
+) {
+  const nearAccountIds = input.nearAccountIds
+  const wallet = {
+    credential: input.credential,
+    displayName: input.displayName,
+    ...(input.password === undefined ? {} : { password: input.password }),
+    ...(input.birthdayHeight === undefined ? {} : { birthdayHeight: input.birthdayHeight }),
+    ...(input.existingKeyDomainId === undefined
+      ? {}
+      : { existingKeyDomainId: input.existingKeyDomainId }),
+    ...(input.anchorProof === undefined ? {} : { anchorProof: input.anchorProof })
+  }
+  if (!nearAccountIds?.length) return provisionHardwareWallet(wallet, vendor)
+  const plan = planHardwareNearWallets(nearAccountIds)
+  const primary = await provisionHardwareWallet(
+    { ...wallet, boundNearAccountId: plan.primaryAccountId },
+    vendor
+  )
+  for (const accountId of plan.additionalAccountIds) {
+    const displayName = normalizeAccountName(accountId)
+    await provisionHardwareWallet(
+      vendor === 'ledger'
+        ? {
+            credential: ledgerNearOnlyCredential(wallet.credential),
+            displayName,
+            nearAccountId: accountId,
+            boundNearAccountId: accountId
+          }
+        : {
+            credential: wallet.credential,
+            displayName,
+            nearAccountId: accountId,
+            boundNearAccountId: accountId,
+            nearOnly: true
+          },
+      vendor
+    )
+  }
+  return primary
+}
+
 export function provisionKeystoneHardware(input: ProvisionHardwareWalletInput) {
-  return provisionHardwareWallet(input, 'keystone')
+  return provisionHardwareWallets(input, 'keystone')
 }
 
 export async function provisionLedgerHardware(input: ProvisionHardwareWalletInput) {
-  const result = await provisionHardwareWallet(input, 'ledger')
+  const result = await provisionHardwareWallets(input, 'ledger')
   void chrome.runtime.sendMessage({ type: 'ACCOUNT_CONTEXT_CHANGED' }).catch(() => {})
   return result
 }

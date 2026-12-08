@@ -9,6 +9,8 @@ export interface ImportPrivateKeyWalletInput {
   readonly privateKey: string
   readonly chainFamily: 'eip155' | 'bip122' | 'solana' | 'near'
   readonly displayName: string
+  /** Included in the identity hash only when set. Omitted keeps the legacy preimage. */
+  readonly selectedNearAccountId?: string
 }
 
 export type PreviewPrivateKeyWalletInput = Pick<
@@ -67,7 +69,10 @@ export async function importPrivateKeyWallet(input: ImportPrivateKeyWalletInput)
     chainFamily: input.chainFamily,
     displayName: validateBoundedString(input.displayName, 128, 'Wallet name'),
     password,
-    network: DEFAULT_NETWORK
+    network: DEFAULT_NETWORK,
+    ...(input.selectedNearAccountId === undefined
+      ? {}
+      : { selectedNearAccountId: input.selectedNearAccountId })
   })
   const descriptor = await credentialSession.unlock(password)
   if (!descriptor) throw new Error('Imported Wallet could not join the active session')

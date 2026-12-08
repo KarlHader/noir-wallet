@@ -30,6 +30,11 @@ import { nextHardwareWalletName } from '@/lib/hardware-connect-options'
 import { PASSWORD_POLICY } from '@/config/wallet'
 import { getNewPasswordValidationError, isNewPasswordValid } from '@/core/wallet/password-policy'
 import { formatSortAddress } from '@/lib/format'
+import {
+  nearImplicitAccountIdFromPublicKey,
+  nearPublicKeyFromImplicitAccountId
+} from '@/core/chains/near'
+import { LedgerNearAccountStep } from '../../components/near/LedgerNearAccountStep'
 import { ANALYTICS_EVENTS, PAGE_IDS, sendAnalyticsEvent } from '@/lib/analytics'
 import keystoneLogo from '@/images/keystone-logo.webp'
 import { formatHardwareSigningError } from '@/lib/hardware-signing-error'
@@ -44,7 +49,7 @@ import {
   type KeystoneNetworkBundle
 } from '@/popup/services/keystone-chain-selection'
 
-type Step = 'networks' | 'guide' | 'scan' | 'configure' | 'success'
+type Step = 'networks' | 'guide' | 'scan' | 'near-accounts' | 'configure' | 'success'
 type ProjectedAccount =
   | ReturnType<typeof projectKeystoneMultiCoinAccounts>[number]
   | ReturnType<typeof projectKeystoneBitcoinAccounts>[number]
@@ -68,6 +73,26 @@ const chainIconAliases = Object.freeze({
 }) satisfies Readonly<Record<KeystoneChainSelection, string>>
 
 const networkBundles = buildKeystoneNetworkBundles(__ENABLED_CHAIN_FEATURE_FLAGS__)
+const KEYSTONE_NEAR_ACCOUNT_PATH = "m/44'/397'/0'"
+
+function keystoneNearDiscoveryAccount(accounts: readonly ProjectedAccount[]): {
+  readonly publicKey: string
+  readonly implicitAccountId: string
+} | null {
+  const near = accounts.find(
+    account => account.family === 'near' && account.derivationPath === KEYSTONE_NEAR_ACCOUNT_PATH
+  )
+  if (near?.family !== 'near') return null
+  try {
+    const publicKey = nearPublicKeyFromImplicitAccountId(near.identity)
+    return Object.freeze({
+      publicKey,
+      implicitAccountId: nearImplicitAccountIdFromPublicKey(publicKey)
+    })
+  } catch {
+    return null
+  }
+}
 
 /** Full-tab Keystone firmware selection and account connection flow. */
 export function KeystoneConnect() {
@@ -89,8 +114,10 @@ export function KeystoneConnect() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [isCreating, setIsCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [nearAccountIds, setNearAccountIds] = useState<readonly string[]>([])
 
   const retainedV1WalletCount = useWalletStore(state => state.wallets.length)
+  const network = useWalletStore(state => state.currentNetwork)
   const [hasStorageV2Wallet, setHasStorageV2Wallet] = useState(false)
   const [walletInventoryLoading, setWalletInventoryLoading] = useState(true)
   const [walletInventoryError, setWalletInventoryError] = useState(false)
@@ -161,7 +188,9 @@ export function KeystoneConnect() {
   )
 
   const handleBack = () => {
-    if (step === 'configure') setStep('scan')
+    if (step === 'configure')
+      setStep(keystoneNearDiscoveryAccount(projectedAccounts) ? 'near-accounts' : 'scan')
+    else if (step === 'near-accounts') setStep('scan')
     else if (step === 'scan') setStep('guide')
     else if (step === 'guide') setStep('networks')
     else if (step === 'networks') replace('/hardware/connect')
@@ -187,7 +216,8 @@ export function KeystoneConnect() {
       setProjectedAccounts(accounts)
       setAccountIndex(0)
       setScanError(null)
-      setStep('configure')
+      setNearAccountIds([])
+      setStep(keystoneNearDiscoveryAccount(accounts) ? 'near-accounts' : 'configure')
     } catch {
       setConnection(null)
       setProjectedAccounts([])
@@ -220,9 +250,11 @@ export function KeystoneConnect() {
   const passwordError = password ? getNewPasswordValidationError(password) : null
   const passwordValid =
     !isFirstWallet || (isNewPasswordValid(password) && password === confirmPassword)
+  const nearDiscovery = keystoneNearDiscoveryAccount(projectedAccounts)
   const canCreate =
     !!connection &&
     (connection.firmwareProfile === 'cypherpunk' || projectedAccounts.length > 0) &&
+    (!nearDiscovery || nearAccountIds.length > 0) &&
     !walletInventoryLoading &&
     !walletInventoryError &&
     walletName.trim().length > 0 &&
@@ -231,6 +263,9 @@ export function KeystoneConnect() {
 
   const handleCreate = async () => {
     if (!connection || !canCreate) return
+    // The named id stays out of this credential. Wallet 1 binds the first account, and
+    // each later account becomes its own NEAR Keystone wallet.
+    if (keystoneNearDiscoveryAccount(projectedAccounts) && nearAccountIds.length === 0) return
 
     setIsCreating(true)
     setCreateError(null)
@@ -260,7 +295,8 @@ export function KeystoneConnect() {
         await keystoneHardwareProvisioningClient.provision({
           credential,
           displayName: walletName.trim(),
-          ...(isFirstWallet ? { password } : {})
+          ...(isFirstWallet ? { password } : {}),
+          ...(nearAccountIds.length > 0 ? { nearAccountIds } : {})
         })
       }
       sendAnalyticsEvent(ANALYTICS_EVENTS.HW_CONNECTED, {
@@ -355,6 +391,18 @@ export function KeystoneConnect() {
           <QRScanner key={scannerKey} onScan={handleScan} />
           {scanError && <p className="text-xs text-danger text-center mt-3">{scanError}</p>}
         </div>
+      )}
+
+      {step === 'near-accounts' && nearDiscovery && (
+        <LedgerNearAccountStep
+          publicKey={nearDiscovery.publicKey}
+          implicitAccountId={nearDiscovery.implicitAccountId}
+          network={network}
+          onContinue={accountIds => {
+            setNearAccountIds(accountIds)
+            setStep('configure')
+          }}
+        />
       )}
 
       {step === 'configure' && connection && (

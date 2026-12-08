@@ -9,9 +9,9 @@ import { parseSolanaPublicKey } from '@/core/chains/solana'
 import type { Network } from '@/types'
 import type { DerivedEd25519NetworkAccount } from '@/infrastructure/keyring/network-account-metadata-coordinator'
 import {
-  applyNearNamedAccountDiscovery,
   createConfiguredNearRpcClient,
   discoverNearAccounts,
+  pinNearIdentity,
   type NearAccountDiscoveryResult
 } from '@/infrastructure/chains/near'
 import { BackgroundMultichainTransport } from '@/infrastructure/keyring/multichain/background-transport'
@@ -36,6 +36,11 @@ export interface DeriveSoftwareEd25519MetadataInput {
   readonly network: Network
   readonly solanaEnabled: boolean
   readonly nearEnabled: boolean
+  /**
+   * Stored as the NEAR identity when set.
+   * Unlock omits this field, so the implicit account remains the identity.
+   */
+  readonly boundNearAccountId?: string
 }
 
 function toMetadata(
@@ -194,15 +199,32 @@ export async function deriveSoftwareEd25519NetworkMetadata(
           rpcUrl: getNearNetworkConfig(input.network).rpcUrl
         })
       })
-    } catch (error) {
+    } catch {
+      // Failure reasons can include the request URL. Do not log the account id or public key.
       console.warn(
-        `${formatWalletLogPrefix('Wallet', input.keyDomainId)} NEAR named account discovery failed; using the implicit account`,
-        error
+        `${formatWalletLogPrefix('Wallet', input.keyDomainId)} NEAR named account discovery failed; using the implicit account`
       )
     }
-    // A failed lookup keeps the implicit account and marks discovery unavailable
-    // so a previously verified named account is not replaced.
-    near = applyNearNamedAccountDiscovery(near, discovered)
+    if (discovered !== null && discovered.implicitAccountId !== near.address) {
+      throw new Error('NEAR named account discovery does not match the derived implicit account')
+    }
+    const pinned = pinNearIdentity(near, input.boundNearAccountId)
+    const bound = input.boundNearAccountId !== undefined
+    // Discovery records implicitAddress and accountIds. The identity stays implicit
+    // unless the caller supplied boundNearAccountId.
+    near = Object.freeze({
+      ...near,
+      address: pinned.address,
+      ...(discovered === null && !bound
+        ? {}
+        : {
+            implicitAddress: pinned.implicitAddress,
+            accountIds: discovered !== null && !bound ? discovered.accountIds : pinned.accountIds
+          }),
+      namedAccountDiscovery: (discovered === null ? 'unavailable' : 'resolved') as
+        | 'unavailable'
+        | 'resolved'
+    })
   }
   return Object.freeze({
     ...(solana === undefined ? {} : { solana }),

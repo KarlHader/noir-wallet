@@ -56,6 +56,7 @@ import {
   handleShieldDappChainRequest,
   routeConfidentialFundingMessage
 } from './shield-runtime'
+import { routeNearNamedAccountMessage } from './near-account-messages'
 import { toShieldProviderErrorShape } from '@/core/dapp/shield-provider'
 import { evmDAppOperationStore } from './evm-dapp-operation-store'
 import { backgroundZcashWalletRuntime } from './zcash-wallet-runtime'
@@ -394,6 +395,11 @@ import {
   type SoftwareWalletProvisioningMode
 } from './software-wallet-provisioning'
 import { provisionKeystoneHardware, provisionLedgerHardware } from './hardware-wallet-provisioning'
+import {
+  importPrivateKeyNearAccounts,
+  importSoftwareNearAccounts,
+  nearSelectionFromMessage
+} from './near-multi-account-import'
 import {
   exportPrivateKey,
   importPrivateKeyWallet,
@@ -5170,6 +5176,10 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
     return true
   }
 
+  if (routeNearNamedAccountMessage(message, sender, sendResponse)) {
+    return true
+  }
+
   if (
     message.type === 'ESTIMATE_EVM_TRANSFER_FEE' ||
     message.type === 'ESTIMATE_EVM_CONTRACT_CALL_FEE' ||
@@ -5758,6 +5768,53 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
 
   if (message.type === 'PROVISION_PRIMARY_SOFTWARE_WALLET') {
     enqueueWalletSessionTransition(async () => {
+      if (message.nearSelection !== undefined) {
+        syncScheduler.pauseForTx()
+        try {
+          const imported = await accountContextTransition.runActiveOperation(() =>
+            importSoftwareNearAccounts(
+              {
+                flow: 'primary',
+                mode: message.mode as SoftwareWalletProvisioningMode,
+                mnemonic: message.mnemonic as string,
+                password: message.password as string,
+                accountName: message.accountName as string,
+                ...(message.birthdayHeight === undefined
+                  ? {}
+                  : { birthdayHeight: message.birthdayHeight as number }),
+                ...(message.selectedNetworkFamilies === undefined
+                  ? {}
+                  : {
+                      selectedNetworkFamilies: parseSelectedNetworkFamilies(
+                        message.selectedNetworkFamilies
+                      )
+                    }),
+                selection: nearSelectionFromMessage(message.nearSelection)
+              },
+              synchronizeCurrentSoftwareWalletNetworkMetadata
+            )
+          )
+          if (imported.reimportedAccountId) {
+            await finishReimportedAccountSwitch(
+              imported.primaryWalletId,
+              imported.reimportedAccountId
+            )
+          } else {
+            await handleSwitchWalletAccount(imported.primaryWalletId, imported.primaryAccountId)
+          }
+          return {
+            walletId: imported.primaryWalletId,
+            ...(imported.credentialStatus === undefined
+              ? {}
+              : { credentialStatus: imported.credentialStatus }),
+            ...(imported.reimportedAccountId === undefined
+              ? {}
+              : { reimportedAccountId: imported.reimportedAccountId })
+          }
+        } finally {
+          syncScheduler.resumeAfterTx()
+        }
+      }
       const { reimportedAccountId, ...result } = await accountContextTransition.runActiveOperation(
         () =>
           provisionPrimarySoftwareWallet(
@@ -5804,24 +5861,53 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
       try {
         const { reimportedAccountId, ...result } =
           await accountContextTransition.runActiveOperation(() =>
-            addSoftwareWallet(
-              {
-                mode: message.mode as SoftwareWalletProvisioningMode,
-                mnemonic: message.mnemonic as string,
-                accountName: message.accountName as string,
-                ...(message.birthdayHeight === undefined
-                  ? {}
-                  : { birthdayHeight: message.birthdayHeight as number }),
-                ...(message.selectedNetworkFamilies === undefined
-                  ? {}
-                  : {
-                      selectedNetworkFamilies: parseSelectedNetworkFamilies(
-                        message.selectedNetworkFamilies
-                      )
-                    })
-              },
-              synchronizeCurrentSoftwareWalletNetworkMetadata
-            )
+            message.nearSelection === undefined
+              ? addSoftwareWallet(
+                  {
+                    mode: message.mode as SoftwareWalletProvisioningMode,
+                    mnemonic: message.mnemonic as string,
+                    accountName: message.accountName as string,
+                    ...(message.birthdayHeight === undefined
+                      ? {}
+                      : { birthdayHeight: message.birthdayHeight as number }),
+                    ...(message.selectedNetworkFamilies === undefined
+                      ? {}
+                      : {
+                          selectedNetworkFamilies: parseSelectedNetworkFamilies(
+                            message.selectedNetworkFamilies
+                          )
+                        })
+                  },
+                  synchronizeCurrentSoftwareWalletNetworkMetadata
+                )
+              : importSoftwareNearAccounts(
+                  {
+                    flow: 'add',
+                    mode: message.mode as SoftwareWalletProvisioningMode,
+                    mnemonic: message.mnemonic as string,
+                    accountName: message.accountName as string,
+                    ...(message.birthdayHeight === undefined
+                      ? {}
+                      : { birthdayHeight: message.birthdayHeight as number }),
+                    ...(message.selectedNetworkFamilies === undefined
+                      ? {}
+                      : {
+                          selectedNetworkFamilies: parseSelectedNetworkFamilies(
+                            message.selectedNetworkFamilies
+                          )
+                        }),
+                    selection: nearSelectionFromMessage(message.nearSelection)
+                  },
+                  synchronizeCurrentSoftwareWalletNetworkMetadata
+                ).then(imported => ({
+                  walletId: imported.primaryWalletId,
+                  ...(imported.credentialStatus === undefined
+                    ? {}
+                    : { credentialStatus: imported.credentialStatus }),
+                  ...(imported.reimportedAccountId === undefined
+                    ? {}
+                    : { reimportedAccountId: imported.reimportedAccountId })
+                }))
           )
         if (reimportedAccountId) {
           await finishReimportedAccountSwitch(result.walletId, reimportedAccountId)
@@ -5896,7 +5982,8 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
         handleImportPrivateKeyWallet({
           privateKey: message.privateKey as string,
           chainFamily,
-          displayName: message.displayName as string
+          displayName: message.displayName as string,
+          ...(message.nearSelection === undefined ? {} : { nearSelection: message.nearSelection })
         })
       )
     )
@@ -6203,7 +6290,10 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
           ...(message.password === undefined ? {} : { password: message.password }),
           ...(message.birthdayHeight === undefined
             ? {}
-            : { birthdayHeight: message.birthdayHeight })
+            : { birthdayHeight: message.birthdayHeight }),
+          ...(message.nearAccountIds === undefined
+            ? {}
+            : { nearAccountIds: message.nearAccountIds as readonly string[] })
         })
       )
     )
@@ -6233,7 +6323,10 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
           ...(message.anchorProof === undefined ? {} : { anchorProof: message.anchorProof }),
           ...(message.birthdayHeight === undefined
             ? {}
-            : { birthdayHeight: message.birthdayHeight })
+            : { birthdayHeight: message.birthdayHeight }),
+          ...(message.nearAccountIds === undefined
+            ? {}
+            : { nearAccountIds: message.nearAccountIds as readonly string[] })
         })
       )
     )
@@ -8156,10 +8249,23 @@ async function handleImportPrivateKeyWallet(input: {
   readonly privateKey: string
   readonly chainFamily: 'eip155' | 'bip122' | 'solana' | 'near'
   readonly displayName: string
+  readonly nearSelection?: unknown
 }) {
   syncScheduler.pauseForTx()
   try {
     syncScheduler.abortSync()
+    if (input.nearSelection !== undefined) {
+      if (input.chainFamily !== 'near') {
+        throw new Error('NEAR account selection requires a NEAR private key')
+      }
+      const imported = await importPrivateKeyNearAccounts({
+        privateKey: input.privateKey,
+        displayName: input.displayName,
+        selection: nearSelectionFromMessage(input.nearSelection)
+      })
+      await synchronizeNativeActiveAccount(imported.primaryWalletId, imported.primaryAccountId)
+      return { keyDomainId: imported.primaryWalletId, accountId: imported.primaryAccountId }
+    }
     const result = await importPrivateKeyWallet(input)
     await synchronizeNativeActiveAccount(result.keyDomainId, result.accountId)
     return result

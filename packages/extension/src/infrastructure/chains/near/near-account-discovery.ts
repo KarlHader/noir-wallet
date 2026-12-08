@@ -3,6 +3,7 @@ import {
   parseNearAccountId,
   parseNearPublicKey
 } from '@/core/chains/near'
+import type { NearAccountCandidate } from '@/core/chains/near/near-account-selection'
 import { FetchResponseTooLargeError, fetchWithTimeout, jsonRequestInit } from '@/lib/fetch-utils'
 import type { Network } from '@/types'
 
@@ -16,6 +17,12 @@ export interface NearAccountDiscoveryResult {
   readonly implicitAccountId: string
   readonly primaryAccountId: string
   readonly accountIds: readonly string[]
+  readonly candidates: readonly NearAccountCandidate[]
+}
+
+export interface DiscoveredNearAccountBalance {
+  readonly accountId: string
+  readonly balanceRaw: string
 }
 
 export interface DiscoverNearAccountsInput {
@@ -52,6 +59,67 @@ function parseDiscoveryResponse(value: unknown, expectedPublicKey: string): read
   return Object.freeze(accountIds)
 }
 
+const YOCTO_BALANCE = /^(?:0|[1-9][0-9]*)$/
+
+function yoctoBalance(value: string): bigint {
+  if (!YOCTO_BALANCE.test(value)) throw new Error('NEAR account balance is invalid')
+  return BigInt(value)
+}
+
+/**
+ * Named accounts are ordered by balance for display.
+ * `primaryAccountId` is only the default selection: the highest-balance named
+ * account, or the implicit account when no named full-access account remains.
+ */
+export function shapeDiscoveredNearAccounts(input: {
+  readonly implicitAccountId: string
+  readonly implicitBalanceRaw: string
+  readonly named: readonly DiscoveredNearAccountBalance[]
+}): Pick<NearAccountDiscoveryResult, 'candidates' | 'primaryAccountId' | 'accountIds'> {
+  const implicitAccountId = parseNearAccountId(input.implicitAccountId, 'NEAR implicit account')
+  const named = input.named.map(candidate =>
+    Object.freeze({
+      accountId: parseNearAccountId(candidate.accountId, 'Discovered NEAR account ID'),
+      balanceRaw: yoctoBalance(candidate.balanceRaw).toString()
+    })
+  )
+  if (named.some(candidate => candidate.accountId === implicitAccountId)) {
+    throw new Error('NEAR named account discovery does not match the derived implicit account')
+  }
+  if (new Set(named.map(candidate => candidate.accountId)).size !== named.length) {
+    throw new Error('Duplicate NEAR account discovery result')
+  }
+  named.sort(
+    (left, right) =>
+      (left.balanceRaw === right.balanceRaw
+        ? 0
+        : BigInt(left.balanceRaw) > BigInt(right.balanceRaw)
+          ? -1
+          : 1) || left.accountId.localeCompare(right.accountId)
+  )
+  const implicitBalanceRaw = yoctoBalance(input.implicitBalanceRaw).toString()
+  const candidates = Object.freeze([
+    ...named.map(candidate =>
+      Object.freeze({
+        accountId: candidate.accountId,
+        kind: 'named' as const,
+        balanceRaw: candidate.balanceRaw
+      })
+    ),
+    Object.freeze({
+      accountId: implicitAccountId,
+      kind: 'implicit' as const,
+      balanceRaw: implicitBalanceRaw
+    })
+  ])
+  const namedAccountIds = named.map(candidate => candidate.accountId)
+  return Object.freeze({
+    candidates,
+    primaryAccountId: namedAccountIds[0] ?? implicitAccountId,
+    accountIds: Object.freeze([...namedAccountIds, implicitAccountId])
+  })
+}
+
 export async function discoverNearAccounts(
   input: DiscoverNearAccountsInput
 ): Promise<NearAccountDiscoveryResult> {
@@ -82,8 +150,8 @@ export async function discoverNearAccounts(
   }
   const discovered = parseDiscoveryResponse(await response.json(), publicKey)
   const namedCandidates = discovered.filter(accountId => accountId !== implicitAccountId)
-  const verified = (
-    await Promise.all(
+  const [verified, implicitAccount] = await Promise.all([
+    Promise.all(
       namedCandidates.map(async accountId => {
         const [account, accessKey] = await Promise.all([
           input.rpc.getAccount(accountId, input.signal),
@@ -101,21 +169,25 @@ export async function discoverNearAccounts(
         }
         return Object.freeze({
           accountId,
-          balance: BigInt(account.amountRaw) + BigInt(account.lockedRaw)
+          balanceRaw: (BigInt(account.amountRaw) + BigInt(account.lockedRaw)).toString()
         })
       })
-    )
-  ).filter(value => value !== null)
-  verified.sort(
-    (left, right) =>
-      (left.balance === right.balance ? 0 : left.balance > right.balance ? -1 : 1) ||
-      left.accountId.localeCompare(right.accountId)
-  )
-  const namedAccountIds = verified.map(value => value.accountId)
+    ),
+    input.rpc.getAccount(implicitAccountId, input.signal)
+  ])
+  const shaped = shapeDiscoveredNearAccounts({
+    implicitAccountId,
+    implicitBalanceRaw:
+      implicitAccount && implicitAccount.accountId === implicitAccountId
+        ? (BigInt(implicitAccount.amountRaw) + BigInt(implicitAccount.lockedRaw)).toString()
+        : '0',
+    named: verified.filter(value => value !== null)
+  })
   return Object.freeze({
     implicitAccountId,
-    primaryAccountId: namedAccountIds[0] ?? implicitAccountId,
-    accountIds: Object.freeze([...namedAccountIds, implicitAccountId])
+    primaryAccountId: shaped.primaryAccountId,
+    accountIds: shaped.accountIds,
+    candidates: shaped.candidates
   })
 }
 
