@@ -8,14 +8,8 @@ import {
 import { parseSolanaPublicKey } from '@/core/chains/solana'
 import type { Network } from '@/types'
 import type { DerivedEd25519NetworkAccount } from '@/infrastructure/keyring/network-account-metadata-coordinator'
-import {
-  createConfiguredNearRpcClient,
-  discoverNearAccounts,
-  pinNearIdentity,
-  type NearAccountDiscoveryResult
-} from '@/infrastructure/chains/near'
+import { pinNearIdentity } from '@/infrastructure/chains/near'
 import { BackgroundMultichainTransport } from '@/infrastructure/keyring/multichain/background-transport'
-import { formatWalletLogPrefix } from '@/lib/logger'
 import {
   assertExactKeys,
   readLiteral,
@@ -189,41 +183,13 @@ export async function deriveSoftwareEd25519NetworkMetadata(
     await commandClient.destroy()
   }
   if (near) {
-    let discovered: NearAccountDiscoveryResult | null = null
-    try {
-      discovered = await discoverNearAccounts({
-        network: input.network,
-        publicKey: near.publicKey,
-        rpc: createConfiguredNearRpcClient({
-          chainId: near.chainId,
-          rpcUrl: getNearNetworkConfig(input.network).rpcUrl
-        })
-      })
-    } catch {
-      // Failure reasons can include the request URL. Do not log the account id or public key.
-      console.warn(
-        `${formatWalletLogPrefix('Wallet', input.keyDomainId)} NEAR named account discovery failed; using the implicit account`
-      )
-    }
-    if (discovered !== null && discovered.implicitAccountId !== near.address) {
-      throw new Error('NEAR named account discovery does not match the derived implicit account')
-    }
     const pinned = pinNearIdentity(near, input.boundNearAccountId)
-    const bound = input.boundNearAccountId !== undefined
-    // Discovery records implicitAddress and accountIds. The identity stays implicit
-    // unless the caller supplied boundNearAccountId.
     near = Object.freeze({
       ...near,
       address: pinned.address,
-      ...(discovered === null && !bound
-        ? {}
-        : {
-            implicitAddress: pinned.implicitAddress,
-            accountIds: discovered !== null && !bound ? discovered.accountIds : pinned.accountIds
-          }),
-      namedAccountDiscovery: (discovered === null ? 'unavailable' : 'resolved') as
-        | 'unavailable'
-        | 'resolved'
+      implicitAddress: pinned.implicitAddress,
+      accountIds: pinned.accountIds,
+      namedAccountDiscovery: 'resolved'
     })
   }
   return Object.freeze({
