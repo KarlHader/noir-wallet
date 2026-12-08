@@ -3,7 +3,7 @@ import { getNearAccountRelayerOrigin } from '@/config/near-account-relayer'
 import { FetchResponseTooLargeError, fetchWithTimeout, jsonRequestInit } from '@/lib/fetch-utils'
 
 const RELAYER_PATH = '/v1/near/named-accounts'
-const RELAYER_TIMEOUT_MS = 15_000
+const RELAYER_TIMEOUT_MS = 30_000
 const RELAYER_MAX_BYTES = 4_096
 const PROOF_RECIPIENT = 'noir-near-account-relayer'
 

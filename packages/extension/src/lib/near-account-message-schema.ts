@@ -48,6 +48,12 @@ export const NEAR_NAMED_ACCOUNT_MESSAGE_SCHEMAS = Object.freeze({
       name: isNearAccountId
     })
   }),
+  NEAR_NAMED_ACCOUNT_CLAIM_STATUS: Object.freeze({
+    required: Object.freeze({
+      walletId: isWalletToken,
+      accountId: isWalletToken
+    })
+  }),
   NEAR_NAMED_ACCOUNT_MANUAL_CHECK: Object.freeze({
     required: Object.freeze({
       accountId: isNearAccountId,
@@ -59,5 +65,6 @@ export const NEAR_NAMED_ACCOUNT_MESSAGE_SCHEMAS = Object.freeze({
 export const NEAR_NAMED_ACCOUNT_MESSAGE_CONTEXTS = Object.freeze({
   NEAR_NAMED_ACCOUNT_CHECK: Object.freeze(['extension-page'] as const),
   NEAR_NAMED_ACCOUNT_CREATE: Object.freeze(['extension-page'] as const),
+  NEAR_NAMED_ACCOUNT_CLAIM_STATUS: Object.freeze(['extension-page'] as const),
   NEAR_NAMED_ACCOUNT_MANUAL_CHECK: Object.freeze(['extension-page'] as const)
 })

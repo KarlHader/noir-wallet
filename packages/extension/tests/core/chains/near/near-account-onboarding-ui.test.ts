@@ -7,6 +7,7 @@ import {
 } from '../../../../src/popup/services/near-account-preview'
 import {
   readNearNamedAccountCheck,
+  readNearNamedAccountClaimStatus,
   readNearNamedAccountCreate,
   readNearNamedAccountRouteState
 } from '../../../../src/popup/services/near-account-status'
@@ -110,7 +111,26 @@ test('keeps an unhandled named-account response from looking like a taken name',
     readNearNamedAccountCreate({ result: { status: 'already_created', accountId: 'a.near' } })
   ).toEqual({ status: 'created' })
   expect(readNearNamedAccountCreate({ success: true, status: 'pending' })).toEqual({
-    status: 'created'
+    status: 'pending'
+  })
+  expect(readNearNamedAccountCreate({ error: 'pending' })).toEqual({ status: 'pending' })
+  expect(
+    readNearNamedAccountCreate({ result: { status: 'pending', accountId: 'a.near' } })
+  ).toEqual({ status: 'pending' })
+  expect(
+    readNearNamedAccountClaimStatus({
+      result: { status: 'pending', accountId: 'latetower433.near' }
+    })
+  ).toEqual({ status: 'pending', accountId: 'latetower433.near' })
+  expect(
+    readNearNamedAccountClaimStatus({ result: { status: 'created', accountId: 'a.near' } })
+  ).toEqual({ status: 'created', accountId: 'a.near' })
+  expect(readNearNamedAccountClaimStatus({ result: { status: 'idle' } })).toEqual({
+    status: 'idle'
+  })
+  expect(readNearNamedAccountClaimStatus({ error: 'unavailable' })).toEqual({
+    status: 'issue',
+    issue: 'failed'
   })
   expect(
     readNearNamedAccountCreate({ success: false, status: 409, code: 'account_unavailable' })

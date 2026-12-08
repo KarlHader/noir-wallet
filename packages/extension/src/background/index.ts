@@ -57,6 +57,7 @@ import {
   routeConfidentialFundingMessage
 } from './shield-runtime'
 import { routeNearNamedAccountMessage } from './near-account-messages'
+import { resumeNearNamedAccountClaims } from './near-named-account'
 import { toShieldProviderErrorShape } from '@/core/dapp/shield-provider'
 import { evmDAppOperationStore } from './evm-dapp-operation-store'
 import { backgroundZcashWalletRuntime } from './zcash-wallet-runtime'
@@ -7661,6 +7662,7 @@ async function performWalletUnlock(password: string): Promise<any> {
           multichainSessionDAppHandler?.notifyAllSessionsChanged()
         ])
         if (unlockPath.restoreZcashRuntime) restoreZcashDAppPermissionsAfterUnlock()
+        void resumeNearNamedAccountClaims()
         return { success: true, credentialStatus: 'already-migrated', nativeV2Only: true }
       } catch (error) {
         console.warn(
@@ -7755,6 +7757,7 @@ async function performWalletUnlock(password: string): Promise<any> {
 
     await SecureStorage.saveLastActivityTime()
 
+    void resumeNearNamedAccountClaims()
     return { success: true, credentialStatus: credentials.status }
   } catch (error) {
     console.warn('Unlock error:', error)

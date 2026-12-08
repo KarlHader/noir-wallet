@@ -3,7 +3,7 @@ import { expect } from '@playwright/test'
 import { nearAccountRelayerOrigin } from '../../../src/config/near-account-relayer'
 
 test('uses the local testnet relayer in development', () => {
-  expect(nearAccountRelayerOrigin('testnet', 'development')).toBe('http://localhost:8787')
+  expect(nearAccountRelayerOrigin('testnet', 'development')).toBe('http://localhost:8789')
 })
 
 test('uses the hosted testnet relayer outside development', () => {

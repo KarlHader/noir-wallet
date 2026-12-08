@@ -4,6 +4,7 @@ import {
   checkManualNearAccount,
   checkNearNamedAccount,
   createNearNamedAccount,
+  getNearNamedAccountClaimStatus,
   NearNamedAccountRequestError,
   resumeNearNamedAccountClaims
 } from './near-named-account'
@@ -11,6 +12,7 @@ import {
 const NEAR_NAMED_ACCOUNT_MESSAGES = new Set([
   'NEAR_NAMED_ACCOUNT_CHECK',
   'NEAR_NAMED_ACCOUNT_CREATE',
+  'NEAR_NAMED_ACCOUNT_CLAIM_STATUS',
   'NEAR_NAMED_ACCOUNT_MANUAL_CHECK'
 ])
 
@@ -40,6 +42,12 @@ async function dispatch(
       walletId: requiredString(message.walletId),
       accountId: requiredString(message.accountId),
       name: requiredString(message.name)
+    })
+  }
+  if (message.type === 'NEAR_NAMED_ACCOUNT_CLAIM_STATUS') {
+    return getNearNamedAccountClaimStatus({
+      walletId: requiredString(message.walletId),
+      accountId: requiredString(message.accountId)
     })
   }
   if (message.type === 'NEAR_NAMED_ACCOUNT_MANUAL_CHECK') {

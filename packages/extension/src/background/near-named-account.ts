@@ -6,6 +6,7 @@ import {
   parseNearPublicKey
 } from '@/core/chains/near'
 import {
+  buildNamedAccountProofMessage,
   NAMED_ACCOUNT_PROOF_RECIPIENT,
   validateNamedAccountId
 } from '@/core/chains/near/named-account'
@@ -41,15 +42,17 @@ import { credentialSession } from './credential-session'
 import { createBackgroundNearDAppHandler } from './near-dapp'
 import {
   decidePendingNearNamedAccountClaim,
+  describeNearNamedAccountClaim,
+  NEAR_NAMED_ACCOUNT_MAX_POLLS,
+  NEAR_NAMED_ACCOUNT_POLL_INTERVAL_MS,
   type NearNamedAccountClaimObservation,
-  type NearNamedAccountClaimPhase
+  type NearNamedAccountClaimPhase,
+  type NearNamedAccountClaimStatus
 } from './near-named-account-claim'
 import { backgroundZcashWalletRuntime } from './zcash-wallet-runtime'
 
 const CLAIMS_KEY = 'near_named_account_pending_claims_v1'
-const CLAIM_TTL_MS = 90_000
-const POLL_INTERVAL_MS = 2_000
-const MAX_POLLS = 60
+const RELAYER_UNAVAILABLE = 'NEAR account relayer is unavailable'
 
 const claimWrites = new SerialTaskQueue()
 const namedAccountOperations = new Map<string, DedupPromise<NearNamedAccountCreateResult>>()
@@ -191,7 +194,7 @@ function sameClaimScope(
 }
 
 async function readClaims(): Promise<StoredNearNamedAccountClaim[]> {
-  const stored = await chrome.storage.session.get(CLAIMS_KEY)
+  const stored = await chrome.storage.local.get(CLAIMS_KEY)
   const value = stored[CLAIMS_KEY]
   if (!Array.isArray(value)) return []
   return value.filter(isStoredClaim)
@@ -201,7 +204,7 @@ async function writeClaims(
   claims: readonly StoredNearNamedAccountClaim[]
 ): Promise<StoredNearNamedAccountClaim[]> {
   const next = claims.map(claim => Object.freeze({ ...claim }))
-  await chrome.storage.session.set({ [CLAIMS_KEY]: next })
+  await chrome.storage.local.set({ [CLAIMS_KEY]: next })
   return next
 }
 
@@ -234,6 +237,13 @@ function deleteClaim(claim: StoredNearNamedAccountClaim): Promise<void> {
     await writeClaims(
       claims.filter(item => !sameClaimScope(item, claim.network, claim.walletId, claim.accountId))
     )
+  })
+}
+
+export function deleteNearNamedAccountClaimsForWallet(walletId: string): Promise<void> {
+  return claimWrites.run(async () => {
+    const claims = await readClaims()
+    await writeClaims(claims.filter(claim => claim.walletId !== walletId))
   })
 }
 
@@ -364,9 +374,7 @@ async function signNamedAccountProof(
   claim: StoredNearNamedAccountClaim
 ): Promise<{ readonly message: string; readonly nonce: string; readonly signature: string }> {
   const nonce = crypto.getRandomValues(new Uint8Array(32))
-  // The relayer requires numeric issuedAt. The shared helper still emits an ISO string.
-  const message = JSON.stringify({
-    action: 'near-named-account-create',
+  const message = buildNamedAccountProofMessage({
     network: claim.network,
     accountId: claim.namedAccountId,
     publicKey: claim.publicKey,
@@ -551,9 +559,7 @@ async function finishClaim(
   return { status, accountId: claim.namedAccountId }
 }
 
-async function submitClaim(
-  claim: StoredNearNamedAccountClaim
-): Promise<
+async function submitClaim(claim: StoredNearNamedAccountClaim): Promise<
   | {
       readonly kind: 'submitted'
       readonly claim: StoredNearNamedAccountClaim
@@ -573,12 +579,12 @@ async function submitClaim(
     throw new NearNamedAccountRequestError('implicit_required')
   }
   const proof = await signNamedAccountProof(identity, claim)
-  const submitted = await storeClaim({ ...claim, phase: 'submitted' })
+  let response: Awaited<ReturnType<typeof submitNearNamedAccount>>
   try {
-    const response = await submitNearNamedAccount({
-      network: submitted.network,
-      accountId: submitted.namedAccountId,
-      publicKey: submitted.publicKey,
+    response = await submitNearNamedAccount({
+      network: claim.network,
+      accountId: claim.namedAccountId,
+      publicKey: claim.publicKey,
       proof: {
         message: proof.message,
         nonce: proof.nonce,
@@ -586,30 +592,26 @@ async function submitClaim(
         signature: proof.signature
       }
     })
-    return {
-      kind: 'submitted',
-      claim: submitted,
-      relayerStatus: response.status === 'already_created' ? 'already_created' : 'created'
-    }
   } catch (error) {
-    const after = await observeClaim(submitted)
+    const after = await observeClaim(claim)
     if (after.account === 'present' && after.access === 'full-access') {
-      return { kind: 'finished', result: await finishClaim(submitted, 'already_created') }
+      return { kind: 'finished', result: await finishClaim(claim, 'already_created') }
     }
-    if (error instanceof NearAccountRelayerResponseError) {
-      await deleteClaim(submitted)
-      throw error
-    }
-    if (
-      !(error instanceof Error) ||
-      error.message === 'NEAR account relayer response is invalid' ||
-      error.message === 'NEAR account relayer proof is invalid' ||
-      error.message === 'NEAR account relayer network is invalid'
-    ) {
-      await deleteClaim(submitted)
+    if (error instanceof Error && error.message === RELAYER_UNAVAILABLE) {
       throw new NearNamedAccountRequestError('unavailable')
     }
-    return { kind: 'submitted', claim: submitted, relayerStatus: 'created' }
+    if (error instanceof NearAccountRelayerResponseError) {
+      await deleteClaim(claim)
+      throw error
+    }
+    await deleteClaim(claim)
+    throw new NearNamedAccountRequestError('unavailable')
+  }
+  const submitted = await storeClaim({ ...claim, phase: 'submitted' })
+  return {
+    kind: 'submitted',
+    claim: submitted,
+    relayerStatus: response.status === 'already_created' ? 'already_created' : 'created'
   }
 }
 
@@ -619,13 +621,14 @@ async function settleClaim(
 ): Promise<NearNamedAccountCreateResult> {
   let current = claim
   let relayerStatus: NearNamedAccountCreateResult['status'] = 'created'
-  for (let attempt = 0; attempt < MAX_POLLS; attempt += 1) {
-    const observation = await observeClaim(current)
+  let observation: NearNamedAccountClaimObservation = { account: 'unknown' }
+  for (let attempt = 0; attempt < NEAR_NAMED_ACCOUNT_MAX_POLLS; attempt += 1) {
+    observation = await observeClaim(current)
     const decision = decidePendingNearNamedAccountClaim({
       phase: current.phase,
       observation,
       recover,
-      expired: Date.now() - current.createdAt >= CLAIM_TTL_MS
+      ageMs: Date.now() - current.createdAt
     })
     if (decision === 'finish') {
       return accountContextTransition.runActiveOperation(() =>
@@ -647,9 +650,12 @@ async function settleClaim(
       relayerStatus = submitted.relayerStatus
       continue
     }
-    await waitForDelayOrAbort(POLL_INTERVAL_MS)
+    await waitForDelayOrAbort(NEAR_NAMED_ACCOUNT_POLL_INTERVAL_MS)
     const claims = await readClaims()
     current = readClaim(claims, current.network, current.walletId, current.accountId) ?? current
+  }
+  if (current.phase === 'submitted' && observation.account === 'unknown') {
+    throw new NearNamedAccountRequestError('unavailable')
   }
   await accountContextTransition.runActiveOperation(() => deleteClaim(current))
   throw new NearNamedAccountRequestError('unavailable')
@@ -714,7 +720,7 @@ async function prepareClaim(
       phase: existing.phase,
       observation: await observeClaim(existing),
       recover: false,
-      expired: Date.now() - existing.createdAt >= CLAIM_TTL_MS
+      ageMs: Date.now() - existing.createdAt
     })
     if (!sameIdentity && decision !== 'fail') throw new NearNamedAccountRequestError('pending')
     if (!sameIdentity || decision === 'fail') await deleteClaim(existing)
@@ -808,21 +814,78 @@ export async function createNearNamedAccount(input: {
   })
 }
 
-export async function resumeNearNamedAccountClaims(): Promise<void> {
+function parsedClaimKeyDomainId(walletId: string) {
+  try {
+    return parseKeyDomainId(walletId)
+  } catch {
+    return null
+  }
+}
+
+export async function getNearNamedAccountClaimStatus(input: {
+  readonly walletId: string
+  readonly accountId: string
+}): Promise<NearNamedAccountClaimStatus> {
   const network = await activeNetwork()
-  const claims = (await readClaims()).filter(claim => claim.network === network)
-  await Promise.all(
-    claims.map(claim =>
-      runNamedAccountOperation(
-        claimScope(claim.network, claim.walletId, claim.accountId),
-        claim.namedAccountId,
-        () => settleClaim(claim, true)
-      ).catch(error => {
-        console.warn(
-          '[NEAR named account] Pending claim recovery failed:',
-          error instanceof Error ? error.name : 'UnknownError'
-        )
-      })
+  const claim = readClaim(await readClaims(), network, input.walletId, input.accountId)
+  if (claim) {
+    return describeNearNamedAccountClaim({
+      network,
+      claimNamedAccountId: claim.namedAccountId
+    })
+  }
+  try {
+    const identity = await loadNearAccountIdentity(input.walletId, input.accountId, network)
+    return describeNearNamedAccountClaim({
+      network,
+      currentIdentity: identity.currentIdentity
+    })
+  } catch (error) {
+    if (error instanceof NearNamedAccountRequestError && error.code === 'locked') throw error
+    return { status: 'idle' }
+  }
+}
+
+export async function resumeNearNamedAccountClaims(): Promise<void> {
+  try {
+    const network = await activeNetwork()
+    const claims = (await readClaims()).filter(claim => claim.network === network)
+    let snapshot: Awaited<ReturnType<typeof readActiveStorageV2Snapshot>>
+    try {
+      snapshot = await readActiveStorageV2Snapshot(storage())
+    } catch {
+      return
+    }
+    if (!snapshot) return
+    const runnable: StoredNearNamedAccountClaim[] = []
+    for (const claim of claims) {
+      const keyDomainId = parsedClaimKeyDomainId(claim.walletId)
+      const present =
+        keyDomainId !== null && snapshot.keyDomains.some(item => item.id === keyDomainId)
+      if (!present) {
+        await deleteClaim(claim)
+        continue
+      }
+      runnable.push(claim)
+    }
+    await Promise.all(
+      runnable.map(claim =>
+        runNamedAccountOperation(
+          claimScope(claim.network, claim.walletId, claim.accountId),
+          claim.namedAccountId,
+          () => settleClaim(claim, true)
+        ).catch(error => {
+          console.warn(
+            '[NEAR named account] Pending claim recovery failed:',
+            error instanceof Error ? error.name : 'UnknownError'
+          )
+        })
+      )
     )
-  )
+  } catch (error) {
+    console.warn(
+      '[NEAR named account] Pending claim recovery failed:',
+      error instanceof Error ? error.name : 'UnknownError'
+    )
+  }
 }

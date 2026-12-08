@@ -202,3 +202,48 @@ export function privateKeyIdentityAccountId(input: {
   if (input.accountId !== input.implicitAccountId) return input.accountId
   return input.separateImplicitWallet ? input.implicitAccountId : undefined
 }
+
+export interface PrivateKeyNearIdentityDomain {
+  readonly keyDomainId: string
+  readonly identityValue?: string
+  readonly implicitAddress: string
+}
+
+/**
+ * A name claim keeps the original key domain id and replaces the implicit identity.
+ * Reimporting that name reuses the domain. Reimporting without an account id does not.
+ */
+export function resolvePrivateKeyNearKeyDomainId(input: {
+  readonly domains: readonly PrivateKeyNearIdentityDomain[]
+  readonly requestedAccountId?: string
+  readonly implicitAccountId: string
+  readonly legacyKeyDomainId: string
+  readonly scopedKeyDomainId: string
+}): string {
+  if (input.requestedAccountId !== undefined) {
+    const named = input.domains.find(
+      domain =>
+        domain.implicitAddress === input.implicitAccountId &&
+        domain.identityValue === input.requestedAccountId
+    )
+    return named?.keyDomainId ?? input.scopedKeyDomainId
+  }
+
+  const legacy = input.domains.find(domain => domain.keyDomainId === input.legacyKeyDomainId)
+  if (
+    legacy === undefined ||
+    (legacy.implicitAddress === input.implicitAccountId &&
+      (legacy.identityValue === undefined ||
+        legacy.identityValue.length === 0 ||
+        legacy.identityValue === input.implicitAccountId))
+  ) {
+    return input.legacyKeyDomainId
+  }
+
+  const companion = input.domains.find(
+    domain =>
+      domain.implicitAddress === input.implicitAccountId &&
+      domain.identityValue === input.implicitAccountId
+  )
+  return companion?.keyDomainId ?? input.scopedKeyDomainId
+}

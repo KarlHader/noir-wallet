@@ -55,3 +55,19 @@ test('check payload is only the desired account id', () => {
     accountId: 'latetower433.near'
   })
 })
+
+test('asks for a stored claim without sending the desired name', async () => {
+  const sent: unknown[] = []
+  const client = createNearAccountClient(async message => {
+    sent.push(message)
+    return { result: { status: 'idle' } }
+  })
+  await client.claimStatus({ walletId: 'wallet-1', accountId: 'account-1' })
+  expect(sent).toEqual([
+    {
+      type: 'NEAR_NAMED_ACCOUNT_CLAIM_STATUS',
+      walletId: 'wallet-1',
+      accountId: 'account-1'
+    }
+  ])
+})

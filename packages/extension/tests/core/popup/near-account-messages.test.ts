@@ -30,6 +30,7 @@ const requiredKeys = [
   'continueImplicit',
   'checkFailed',
   'createFailed',
+  'stillCreating',
   'walletNameRequired'
 ] as const
 

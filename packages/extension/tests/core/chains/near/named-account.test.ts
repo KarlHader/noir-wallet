@@ -76,22 +76,46 @@ test('generates prefixes that validate on mainnet and testnet', () => {
   }
 })
 
-test('builds the named-account proof with fixed keys and no extra whitespace', () => {
+test('builds the named-account proof with fixed keys and a numeric issuedAt', () => {
   const message = buildNamedAccountProofMessage({
     network: 'mainnet',
     accountId: 'latetower433.near',
     publicKey: 'ed25519:example',
-    issuedAt: '2026-12-08T00:00:00.000Z'
+    issuedAt: 1765119600
   })
   expect(message).toBe(
-    '{"action":"near-named-account-create","network":"mainnet","accountId":"latetower433.near","publicKey":"ed25519:example","issuedAt":"2026-12-08T00:00:00.000Z"}'
+    '{"action":"near-named-account-create","network":"mainnet","accountId":"latetower433.near","publicKey":"ed25519:example","issuedAt":1765119600}'
   )
   expect(message.includes(' ')).toBe(false)
-  expect(Object.keys(JSON.parse(message))).toEqual([
+  const parsed: unknown = JSON.parse(message)
+  expect(parsed).toEqual({
+    action: 'near-named-account-create',
+    network: 'mainnet',
+    accountId: 'latetower433.near',
+    publicKey: 'ed25519:example',
+    issuedAt: 1765119600
+  })
+  expect(Object.keys(parsed as Record<string, unknown>)).toEqual([
     'action',
     'network',
     'accountId',
     'publicKey',
     'issuedAt'
   ])
+  expect(typeof (parsed as { issuedAt: unknown }).issuedAt).toBe('number')
+})
+
+test('rejects an ISO string or a fractional issuedAt', () => {
+  const fields = {
+    network: 'mainnet' as const,
+    accountId: 'latetower433.near',
+    publicKey: 'ed25519:example'
+  }
+  expect(() =>
+    buildNamedAccountProofMessage({
+      ...fields,
+      issuedAt: '2026-12-08T00:00:00.000Z' as unknown as number
+    })
+  ).toThrow()
+  expect(() => buildNamedAccountProofMessage({ ...fields, issuedAt: 1.5 })).toThrow()
 })

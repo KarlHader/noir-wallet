@@ -96,7 +96,8 @@ export interface NamedAccountProofMessageInput {
   readonly network: NearNamedAccountNetwork
   readonly accountId: string
   readonly publicKey: string
-  readonly issuedAt: string
+  /** Unix time in whole seconds. Serialized JSON must keep this as a number. */
+  readonly issuedAt: number
 }
 
 function namedAccountSuffix(network: NearNamedAccountNetwork): 'near' | 'testnet' {
@@ -178,17 +179,17 @@ export function generateNamedAccountPrefix(): string {
 /**
  * Compact JSON the account key signs. Callers validate the account id first.
  * Key order is action, network, accountId, publicKey, issuedAt.
+ * issuedAt is Unix seconds and must serialize as a JSON number. This helper does not read the clock.
  */
 export function buildNamedAccountProofMessage(input: NamedAccountProofMessageInput): string {
   if (input.network !== 'mainnet' && input.network !== 'testnet') {
     throw new Error('NEAR named account proof network is invalid')
   }
-  if (
-    typeof input.accountId !== 'string' ||
-    typeof input.publicKey !== 'string' ||
-    typeof input.issuedAt !== 'string'
-  ) {
+  if (typeof input.accountId !== 'string' || typeof input.publicKey !== 'string') {
     throw new Error('NEAR named account proof fields must be strings')
+  }
+  if (!Number.isSafeInteger(input.issuedAt)) {
+    throw new Error('NEAR named account proof issuedAt must be a safe integer')
   }
   return JSON.stringify({
     action: NAMED_ACCOUNT_PROOF_ACTION,

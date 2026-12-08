@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { getNearNetworkConfig } from '../../../src/config/networks.ts'
-import { PrivateKeyProvisioningCoordinator } from '../../../src/infrastructure/keyring/private-key-provisioning-coordinator.ts'
+import {
+  importedPrivateKeyIdentityMaterial,
+  PrivateKeyProvisioningCoordinator
+} from '../../../src/infrastructure/keyring/private-key-provisioning-coordinator.ts'
 import { InMemoryCredentialRepository } from '../../../src/infrastructure/persistence/repositories/in-memory-credential-repository.ts'
 
 const PASSWORD = 'synthetic-near-private-key-password'
@@ -97,8 +100,28 @@ function fixture(discover) {
   }
 }
 
-function nearBinding(snapshot) {
-  const account = snapshot.chainAccounts.find(item => item.scope.chainId === CHAIN_ID)
+function digest(value) {
+  return crypto.subtle
+    .digest('SHA-256', new TextEncoder().encode(value))
+    .then(buffer =>
+      [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+    )
+}
+
+function privateKeyDomainId(accountId) {
+  const derived = [{ chainId: CHAIN_ID, address: IMPLICIT, publicKey: PUBLIC_KEY }]
+  const material =
+    accountId === undefined
+      ? importedPrivateKeyIdentityMaterial({ chainFamily: 'near' }, derived)
+      : importedPrivateKeyIdentityMaterial({ chainFamily: 'near' }, derived, accountId)
+  return digest(material).then(hash => `wallet:private-key-v2:${hash}`)
+}
+
+function nearBinding(snapshot, keyDomainId) {
+  const account = snapshot.chainAccounts.find(
+    item => item.scope.chainId === CHAIN_ID && item.scope.keyDomainId === keyDomainId
+  )
+  if (!account) throw new Error(`missing NEAR chain account for ${keyDomainId}`)
   return {
     signerId: account.identity.value,
     addresses: snapshot.addresses
@@ -125,14 +148,19 @@ test('omitting a selected NEAR account id keeps the implicit identity', async ()
   })
 
   assert.equal(imported.status, 'committed')
-  assert.equal(imported.keyDomainId, fallback.keyDomainId)
-  assert.equal(bound.keyDomainId, imported.keyDomainId)
-  assert.deepEqual(nearBinding(await named.snapshot()), {
+  assert.equal(imported.keyDomainId, await privateKeyDomainId())
+  assert.equal(fallback.keyDomainId, imported.keyDomainId)
+  assert.equal(bound.keyDomainId, await privateKeyDomainId(NAMED))
+  assert.notEqual(bound.keyDomainId, imported.keyDomainId)
+  assert.deepEqual(nearBinding(await named.snapshot(), imported.keyDomainId), {
     signerId: IMPLICIT,
     addresses: [{ value: IMPLICIT, preferred: true, purpose: 'identity' }]
   })
-  assert.equal(nearBinding(await implicit.snapshot()).signerId, IMPLICIT)
-  assert.deepEqual(nearBinding(await selected.snapshot()), {
+  assert.equal(
+    nearBinding(await implicit.snapshot(), fallback.keyDomainId).signerId,
+    IMPLICIT
+  )
+  assert.deepEqual(nearBinding(await selected.snapshot(), bound.keyDomainId), {
     signerId: NAMED,
     addresses: [
       { value: NAMED, preferred: true, purpose: 'identity' },
@@ -184,9 +212,9 @@ test('reconcileImplicitNearAccounts returns the same snapshot', async () => {
     if (fail) throw new Error('NEAR account discovery failed with HTTP 503')
     return namedDiscovery()
   })
-  await state.coordinator.provision(state.input)
+  const importedWallet = await state.coordinator.provision(state.input)
   const imported = await state.snapshot()
-  assert.equal(nearBinding(imported).signerId, IMPLICIT)
+  assert.equal(nearBinding(imported, importedWallet.keyDomainId).signerId, IMPLICIT)
 
   const unchanged = await state.coordinator.reconcileImplicitNearAccounts('mainnet')
   assert.deepEqual(unchanged, { status: 'unchanged', upgradedAccounts: 0 })
@@ -198,16 +226,19 @@ test('reconcileImplicitNearAccounts returns the same snapshot', async () => {
   assert.deepEqual(await state.snapshot(), imported)
 
   const named = fixture(async () => namedDiscovery())
-  await named.coordinator.provision({ ...named.input, selectedNearAccountId: NAMED })
+  const namedWallet = await named.coordinator.provision({
+    ...named.input,
+    selectedNearAccountId: NAMED
+  })
   const bound = await named.snapshot()
-  assert.equal(nearBinding(bound).signerId, NAMED)
+  assert.equal(nearBinding(bound, namedWallet.keyDomainId).signerId, NAMED)
   const kept = await named.coordinator.reconcileImplicitNearAccounts('mainnet')
   assert.deepEqual(kept, { status: 'unchanged', upgradedAccounts: 0 })
   assert.deepEqual(await named.snapshot(), bound)
   assert.deepEqual(await state.snapshot(), imported)
 })
 
-test('reimporting an implicit NEAR private key keeps the wallet id and implicit identity', async () => {
+test('importing a named NEAR account beside an implicit private key commits a second wallet', async () => {
   const state = fixture(async () => {
     throw new Error('NEAR account discovery failed with HTTP 503')
   })
@@ -220,8 +251,69 @@ test('reimporting an implicit NEAR private key keeps the wallet id and implicit 
   })
   retry.derive = state.coordinator.derive
   const second = await retry.provision({ ...state.input, selectedNearAccountId: NAMED })
-  assert.equal(second.status, 'already-committed')
-  assert.equal(second.keyDomainId, first.keyDomainId)
-  assert.equal(second.accountId, first.accountId)
-  assert.equal(nearBinding(await state.snapshot()).signerId, IMPLICIT)
+  const snapshot = await state.snapshot()
+
+  assert.equal(second.status, 'committed')
+  assert.equal(first.keyDomainId, await privateKeyDomainId())
+  assert.equal(second.keyDomainId, await privateKeyDomainId(NAMED))
+  assert.notEqual(second.keyDomainId, first.keyDomainId)
+  assert.notEqual(second.accountId, first.accountId)
+  assert.equal(nearBinding(snapshot, first.keyDomainId).signerId, IMPLICIT)
+  assert.equal(nearBinding(snapshot, second.keyDomainId).signerId, NAMED)
+})
+
+test('reimporting a claimed NEAR name reuses the wallet and an implicit import opens a companion', async () => {
+  const state = fixture(async () => {
+    throw new Error('NEAR account discovery failed with HTTP 503')
+  })
+  const first = await state.coordinator.provision(state.input)
+  await state.coordinator.rebindNearIdentity({
+    network: 'mainnet',
+    walletId: first.keyDomainId,
+    accountId: first.accountId,
+    namedAccountId: NAMED,
+    implicitAddress: IMPLICIT,
+    publicKey: PUBLIC_KEY
+  })
+  const claimed = await state.coordinator.provision({
+    ...state.input,
+    selectedNearAccountId: NAMED
+  })
+  let snapshot = await state.snapshot()
+
+  assert.equal(claimed.status, 'already-committed')
+  assert.equal(claimed.keyDomainId, first.keyDomainId)
+  assert.equal(claimed.accountId, first.accountId)
+  assert.equal(first.keyDomainId, await privateKeyDomainId())
+  assert.deepEqual(nearBinding(snapshot, first.keyDomainId), {
+    signerId: NAMED,
+    addresses: [
+      { value: NAMED, preferred: true, purpose: 'identity' },
+      { value: IMPLICIT, preferred: false, purpose: 'receive' }
+    ]
+  })
+
+  const companion = await state.coordinator.provision(state.input)
+  snapshot = await state.snapshot()
+  const companionMaterial = importedPrivateKeyIdentityMaterial(
+    { chainFamily: 'near' },
+    [{ chainId: CHAIN_ID, address: IMPLICIT, publicKey: PUBLIC_KEY }],
+    IMPLICIT
+  )
+
+  assert.equal(companion.status, 'committed')
+  assert.equal(JSON.parse(companionMaterial)[3], IMPLICIT)
+  assert.equal(companion.keyDomainId, `wallet:private-key-v2:${await digest(companionMaterial)}`)
+  assert.notEqual(companion.keyDomainId, first.keyDomainId)
+  assert.deepEqual(nearBinding(snapshot, first.keyDomainId), {
+    signerId: NAMED,
+    addresses: [
+      { value: NAMED, preferred: true, purpose: 'identity' },
+      { value: IMPLICIT, preferred: false, purpose: 'receive' }
+    ]
+  })
+  assert.deepEqual(nearBinding(snapshot, companion.keyDomainId), {
+    signerId: IMPLICIT,
+    addresses: [{ value: IMPLICIT, preferred: true, purpose: 'identity' }]
+  })
 })

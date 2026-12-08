@@ -53,6 +53,7 @@ import { syncScheduler } from './sync-scheduler'
 import { transactionMonitor } from './transaction-monitor'
 import { zcashTxMonitor } from './zcash-tx-monitor'
 import { credentialSession } from './credential-session'
+import { deleteNearNamedAccountClaimsForWallet } from './near-named-account'
 import { OffscreenCompatibilityWorkerPort } from './offscreen-compatibility-worker'
 import { accountContextTransition } from './account-context-transition'
 import { ChromeConfidentialFundingStore } from './confidential-funding-store'
@@ -502,6 +503,7 @@ export class WalletCleanupCoordinator {
             wallet.accounts.map(item => item.id)
           )
           await this.credentialRemoval.removeWallet(walletId)
+          await deleteNearNamedAccountClaimsForWallet(walletId)
         } else {
           const removed = await backgroundZcashWalletRuntime.removeAccountAuthoritatively(
             walletId,
@@ -582,6 +584,7 @@ export class WalletCleanupCoordinator {
           )
           await backgroundZcashWalletRuntime.removeWalletAuthoritatively(walletId)
           await this.credentialRemoval.removeWallet(walletId)
+          await deleteNearNamedAccountClaimsForWallet(walletId)
           await this.refreshCredentialSessionAfterWalletRemoval(sessionPassword)
           await this.resumeAfterMutation(previous, false)
           await completeWalletMetadataDeletion(walletId)
@@ -863,6 +866,7 @@ export class WalletCleanupCoordinator {
             await backgroundZcashWalletRuntime.removeWalletAuthoritatively(walletId, accountIds)
           }
           await this.credentialRemoval.removeWallet(walletId)
+          await deleteNearNamedAccountClaimsForWallet(walletId)
           await this.refreshCredentialSessionAfterWalletRemoval(password)
           await this.resumeAfterMutation(previous, false)
           await this.notifyAccountSwitched()

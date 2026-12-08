@@ -45,5 +45,10 @@ export const nearAccountMessages = {
     '계정을 만들지 못했습니다.',
     '無法建立這個帳戶。'
   ],
+  stillCreating: [
+    'This name is still being created.',
+    '이 이름은 아직 생성 중입니다.',
+    '這個名稱仍在建立中。'
+  ],
   walletNameRequired: ['Enter a wallet name.', '지갑 이름을 입력하세요.', '請輸入錢包名稱。']
 } as const satisfies MessageCatalog

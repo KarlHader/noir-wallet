@@ -30,8 +30,22 @@ export interface NearNamedAccountCreatePayload {
   readonly name: string
 }
 
+export interface NearNamedAccountClaimStatusInput {
+  readonly walletId: string
+  readonly accountId: string
+}
+
+export interface NearNamedAccountClaimStatusPayload {
+  readonly type: 'NEAR_NAMED_ACCOUNT_CLAIM_STATUS'
+  readonly walletId: string
+  readonly accountId: string
+}
+
 export type NearAccountRuntimeSend = (
-  message: NearNamedAccountCheckPayload | NearNamedAccountCreatePayload
+  message:
+    | NearNamedAccountCheckPayload
+    | NearNamedAccountCreatePayload
+    | NearNamedAccountClaimStatusPayload
 ) => Promise<unknown>
 
 function singleToken(value: string, label: string, maxLength: number): string {
@@ -78,9 +92,22 @@ export function buildNearNamedAccountCreatePayload(
   })
 }
 
+/** Stored claim for one wallet account. This does not check whether a name is free. */
+export function buildNearNamedAccountClaimStatusPayload(
+  input: NearNamedAccountClaimStatusInput
+): NearNamedAccountClaimStatusPayload {
+  rejectSecretFields(input)
+  return Object.freeze({
+    type: 'NEAR_NAMED_ACCOUNT_CLAIM_STATUS',
+    walletId: singleToken(input.walletId, 'Wallet id', RUNTIME_TOKEN_MAX_LENGTH),
+    accountId: singleToken(input.accountId, 'Account id', RUNTIME_TOKEN_MAX_LENGTH)
+  })
+}
+
 export interface NearAccountClient {
   readonly checkNamedAccount: (accountId: string, signal?: AbortSignal) => Promise<unknown>
   readonly createNamedAccount: (input: NearNamedAccountCreateInput) => Promise<unknown>
+  readonly claimStatus: (input: NearNamedAccountClaimStatusInput) => Promise<unknown>
 }
 
 function abortError(): DOMException {
@@ -119,6 +146,9 @@ export function createNearAccountClient(send: NearAccountRuntimeSend): NearAccou
     },
     createNamedAccount(input: NearNamedAccountCreateInput): Promise<unknown> {
       return send(buildNearNamedAccountCreatePayload(input))
+    },
+    claimStatus(input: NearNamedAccountClaimStatusInput): Promise<unknown> {
+      return send(buildNearNamedAccountClaimStatusPayload(input))
     }
   })
 }

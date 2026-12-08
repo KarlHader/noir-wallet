@@ -137,7 +137,7 @@ test('posts the named-account proof without credentials or extra fields', async 
     accountId: ACCOUNT_ID,
     publicKey: PUBLIC_KEY,
     proof,
-    origin: 'http://127.0.0.1:8787/',
+    origin: 'http://127.0.0.1:8789/',
     fetchImpl: (async (input, init) => {
       calls.push({ url: String(input), init: init ?? {} })
       return new Response(
@@ -152,7 +152,7 @@ test('posts the named-account proof without credentials or extra fields', async 
   })
   expect(result.status).toBe('created')
   expect(calls).toHaveLength(1)
-  expect(calls[0].url).toBe('http://127.0.0.1:8787/v1/near/named-accounts')
+  expect(calls[0].url).toBe('http://127.0.0.1:8789/v1/near/named-accounts')
   expect(calls[0].init.credentials).toBe('omit')
   expect(calls[0].init.cache).toBe('no-store')
   expect(calls[0].init.method).toBe('POST')

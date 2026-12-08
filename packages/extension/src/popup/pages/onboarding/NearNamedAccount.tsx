@@ -16,6 +16,7 @@ import { nearAccountMessages } from '@/popup/i18n/near-account-messages'
 import { nearAccountClient } from '@/popup/services/near-account-client'
 import {
   readNearNamedAccountCheck,
+  readNearNamedAccountClaimStatus,
   readNearNamedAccountCreate,
   readNearNamedAccountRouteState,
   type NearAccountTransportIssue
@@ -24,6 +25,7 @@ import { useOnboardingStore } from '@/store/onboarding-store'
 import { rehydrateWalletStore, useWalletStore } from '@/store/wallet-store'
 
 const CHECK_DELAY_MS = 400
+const CLAIM_STATUS_POLL_MS = 2_000
 
 type Availability =
   | { readonly kind: 'idle' }
@@ -65,14 +67,96 @@ export function NearNamedAccount() {
   const [createIssue, setCreateIssue] = useState<NearAccountTransportIssue | null>(null)
   const [checkNonce, setCheckNonce] = useState(0)
   const [submitting, setSubmitting] = useState(false)
+  const [claimResolved, setClaimResolved] = useState(false)
+  const [pendingAccountId, setPendingAccountId] = useState<string | null>(null)
+  const [claimFailed, setClaimFailed] = useState(false)
   const prefixRef = useRef(prefix)
   prefixRef.current = prefix
+
+  const leave = () => {
+    if (done === 'home') replace('/')
+    else navigate('/onboarding/congratulations')
+  }
+  const leaveRef = useRef(leave)
+  leaveRef.current = leave
 
   useEffect(() => {
     void rehydrateWalletStore().catch(() => undefined)
   }, [])
 
   useEffect(() => {
+    let cancelled = false
+    const wallet = useWalletStore.getState()
+    const walletId = route.walletId ?? wallet.currentWalletId
+    const accountId = route.accountId ?? wallet.currentAccountId
+    if (!walletId || !accountId) {
+      setClaimResolved(true)
+      return
+    }
+    void (async () => {
+      try {
+        const response = await nearAccountClient.claimStatus({ walletId, accountId })
+        if (cancelled) return
+        const result = readNearNamedAccountClaimStatus(response)
+        if (result.status === 'created') {
+          leaveRef.current()
+          return
+        }
+        if (result.status === 'pending') {
+          setPendingAccountId(result.accountId)
+          setPrefix(normalizePrefix(result.accountId, suffix))
+          setClaimFailed(false)
+        }
+      } catch {
+        // A missed status read leaves the create form usable.
+      } finally {
+        if (!cancelled) setClaimResolved(true)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [route.accountId, route.walletId, suffix])
+
+  useEffect(() => {
+    if (!pendingAccountId) return
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      void (async () => {
+        const wallet = useWalletStore.getState()
+        const walletId = route.walletId ?? wallet.currentWalletId
+        const accountId = route.accountId ?? wallet.currentAccountId
+        if (!walletId || !accountId) return
+        try {
+          const response = await nearAccountClient.claimStatus({ walletId, accountId })
+          if (cancelled) return
+          const result = readNearNamedAccountClaimStatus(response)
+          if (result.status === 'created') {
+            leaveRef.current()
+            return
+          }
+          if (result.status === 'pending') {
+            setPendingAccountId(result.accountId)
+            setPrefix(normalizePrefix(result.accountId, suffix))
+            return
+          }
+          if (result.status === 'idle') {
+            setPendingAccountId(null)
+            setClaimFailed(true)
+          }
+        } catch {
+          // Keep the stored name on screen and try again on the next tick.
+        }
+      })()
+    }, CLAIM_STATUS_POLL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [pendingAccountId, route.accountId, route.walletId, suffix])
+
+  useEffect(() => {
+    if (!claimResolved || pendingAccountId) return
     const accountId = `${prefix}.${suffix}`
     const controller = new AbortController()
     setAvailability({ kind: 'idle' })
@@ -108,12 +192,7 @@ export function NearNamedAccount() {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [prefix, suffix, network, checkNonce])
-
-  const leave = () => {
-    if (done === 'home') replace('/')
-    else navigate('/onboarding/congratulations')
-  }
+  }, [prefix, suffix, network, checkNonce, claimResolved, pendingAccountId])
 
   const issueText = (
     issue: NearAccountTransportIssue,
@@ -125,7 +204,7 @@ export function NearNamedAccount() {
   }
 
   const createAccount = async () => {
-    if (availability.kind !== 'available' || submitting) return
+    if (availability.kind !== 'available' || submitting || pendingAccountId) return
     const nearName = availability.accountId
     const wallet = useWalletStore.getState()
     const walletId = route.walletId ?? wallet.currentWalletId
@@ -136,6 +215,7 @@ export function NearNamedAccount() {
     }
     setSubmitting(true)
     setCreateIssue(null)
+    setClaimFailed(false)
     try {
       const response = await nearAccountClient.createNamedAccount({
         walletId,
@@ -145,6 +225,12 @@ export function NearNamedAccount() {
       const result = readNearNamedAccountCreate(response)
       if (result.status === 'created') {
         leave()
+        return
+      }
+      if (result.status === 'pending') {
+        setPendingAccountId(nearName)
+        setPrefix(normalizePrefix(nearName, suffix))
+        setClaimFailed(false)
         return
       }
       if (`${prefixRef.current}.${suffix}` !== nearName) return
@@ -161,6 +247,8 @@ export function NearNamedAccount() {
   }
 
   const refresh = () => {
+    if (pendingAccountId) return
+    setClaimFailed(false)
     try {
       setPrefix(generateNamedAccountPrefix())
     } catch {
@@ -175,14 +263,17 @@ export function NearNamedAccount() {
         <div className="flex h-12 items-center gap-2 rounded-full border border-white/15 bg-card px-4 focus-within:ring-2 focus-within:ring-ring/50">
           <input
             value={prefix}
-            onChange={event => setPrefix(normalizePrefix(event.target.value, suffix))}
+            onChange={event => {
+              setClaimFailed(false)
+              setPrefix(normalizePrefix(event.target.value, suffix))
+            }}
             aria-label={t('createAccount')}
             aria-describedby="near-named-account-status"
             spellCheck={false}
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="none"
-            disabled={submitting}
+            disabled={submitting || !claimResolved || pendingAccountId !== null}
             maxLength={NEAR_NAMED_ACCOUNT_MAX_LENGTH}
             className="min-w-0 flex-1 bg-transparent font-mono text-sm text-foreground outline-none disabled:opacity-50"
           />
@@ -191,7 +282,7 @@ export function NearNamedAccount() {
             type="button"
             aria-label={t('refresh')}
             onClick={refresh}
-            disabled={submitting}
+            disabled={submitting || !claimResolved || pendingAccountId !== null}
             className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50"
           >
             <Icon icon="lucide:refresh-cw" width={16} height={16} />
@@ -213,6 +304,17 @@ export function NearNamedAccount() {
             <span className="text-danger">{t('invalid')}</span>
           ) : null}
         </p>
+        {pendingAccountId ? (
+          <InlineError className="mt-3" message={t('stillCreating')} role="status" />
+        ) : null}
+        {claimFailed && !pendingAccountId ? (
+          <InlineError
+            className="mt-3"
+            message={t('createFailed')}
+            retryLabel={t('retry')}
+            onRetry={() => void createAccount()}
+          />
+        ) : null}
         {checkIssue ? (
           <InlineError
             className="mt-3"
@@ -237,7 +339,12 @@ export function NearNamedAccount() {
           type="button"
           size="wallet"
           className="w-full"
-          disabled={availability.kind !== 'available' || submitting}
+          disabled={
+            !claimResolved ||
+            pendingAccountId !== null ||
+            availability.kind !== 'available' ||
+            submitting
+          }
           isLoading={submitting}
           onClick={() => void createAccount()}
         >

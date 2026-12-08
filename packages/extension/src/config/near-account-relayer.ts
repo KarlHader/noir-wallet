@@ -2,7 +2,7 @@ export type NearAccountRelayerNetwork = 'mainnet' | 'testnet'
 
 const MAINNET_RELAYER_ORIGIN = 'https://near-relayer.zknoir.com'
 const TESTNET_RELAYER_ORIGIN = 'https://near-relayer-testnet.zknoir.com'
-const DEVELOPMENT_TESTNET_RELAYER_ORIGIN = 'http://localhost:8789'
+const DEVELOPMENT_RELAYER_ORIGIN = 'http://localhost:8789'
 
 function assertNetwork(network: NearAccountRelayerNetwork): void {
   if (network !== 'mainnet' && network !== 'testnet') {
@@ -20,8 +20,8 @@ export function nearAccountRelayerOrigin(
   channel: string
 ): string {
   assertNetwork(network)
+  if (channel === 'development') return DEVELOPMENT_RELAYER_ORIGIN
   if (network === 'mainnet') return MAINNET_RELAYER_ORIGIN
-  if (channel === 'development') return DEVELOPMENT_TESTNET_RELAYER_ORIGIN
   return TESTNET_RELAYER_ORIGIN
 }
 

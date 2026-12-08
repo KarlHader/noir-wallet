@@ -18,6 +18,10 @@ import {
   parseNearPublicKey
 } from '@/core/chains/near'
 import {
+  resolvePrivateKeyNearKeyDomainId,
+  type PrivateKeyNearIdentityDomain
+} from '@/core/chains/near/near-multi-account'
+import {
   createConfiguredNearRpcClient,
   discoverNearAccounts,
   pinNearIdentity,
@@ -186,6 +190,52 @@ export function importedPrivateKeyIdentityMaterial(
   ]
   if (nearAccountId !== undefined) preimage.push(nearAccountId)
   return JSON.stringify(preimage)
+}
+
+const IMPLICIT_NEAR_ACCOUNT_ID = /^[0-9a-f]{64}$/
+
+function requireDerivedNearAccount(derived: readonly DerivedPublicAccount[]): DerivedPublicAccount {
+  const nearAccounts = derived.filter(item => item.addressScheme === 'near')
+  const account = nearAccounts[0]
+  if (nearAccounts.length !== 1 || account === undefined) {
+    throw new Error('Imported NEAR private-key account is invalid')
+  }
+  if (account.address !== nearImplicitAccountIdFromPublicKey(account.publicKey)) {
+    throw new Error('Imported NEAR private-key account is invalid')
+  }
+  return account
+}
+
+function privateKeyNearIdentityDomains(
+  snapshot: StorageV2Snapshot | null
+): readonly PrivateKeyNearIdentityDomain[] {
+  if (snapshot === null) return Object.freeze([])
+  const domains: PrivateKeyNearIdentityDomain[] = []
+  for (const keyDomain of snapshot.keyDomains) {
+    if (keyDomain.source.kind !== 'private-key') continue
+    if (keyDomain.source.chainFamily !== 'near') continue
+    for (const chainAccount of snapshot.chainAccounts) {
+      if (chainAccount.scope.keyDomainId !== keyDomain.id) continue
+      const implicitAddress = snapshot.addresses.find(
+        address =>
+          address.chainAccountId === chainAccount.id &&
+          address.scheme === 'near' &&
+          IMPLICIT_NEAR_ACCOUNT_ID.test(address.value)
+      )?.value
+      if (implicitAddress === undefined) continue
+      domains.push(
+        Object.freeze({
+          keyDomainId: keyDomain.id,
+          implicitAddress,
+          ...(chainAccount.identity.kind === 'account-identifier'
+            ? { identityValue: chainAccount.identity.value }
+            : {})
+        })
+      )
+      break
+    }
+  }
+  return Object.freeze(domains)
 }
 
 function encodeVault(value: RawEncryptedVault): Uint8Array {
@@ -778,15 +828,37 @@ export class PrivateKeyProvisioningCoordinator {
   private async run(input: PrivateKeyProvisioningInput): Promise<PrivateKeyProvisioningResult> {
     validateInput(input)
     const { vault, derived, scope } = await this.derive(input)
-    const identityHash = await sha256(
-      importedPrivateKeyIdentityMaterial(scope, derived, input.selectedNearAccountId)
-    )
-    const keyDomainId = parseKeyDomainId(`wallet:private-key-v2:${identityHash}`)
     const activePointer = await this.options.storageRepository.getActivePointer()
     const source = activePointer
       ? await this.options.storageRepository.getSnapshot(activePointer.generationId)
       : null
     if (activePointer && !source) throw new Error('Active Storage V2 generation is missing')
+    let identityHash: string
+    let keyDomainId: ReturnType<typeof parseKeyDomainId>
+    if (scope.chainFamily === 'near') {
+      const implicitAccountId = requireDerivedNearAccount(derived).address
+      const legacyHash = await sha256(importedPrivateKeyIdentityMaterial(scope, derived))
+      const legacyKeyDomainId = `wallet:private-key-v2:${legacyHash}`
+      const scopedAccountId = input.selectedNearAccountId ?? implicitAccountId
+      const scopedHash = await sha256(
+        importedPrivateKeyIdentityMaterial(scope, derived, scopedAccountId)
+      )
+      const scopedKeyDomainId = `wallet:private-key-v2:${scopedHash}`
+      const resolved = resolvePrivateKeyNearKeyDomainId({
+        domains: privateKeyNearIdentityDomains(source),
+        requestedAccountId: input.selectedNearAccountId,
+        implicitAccountId,
+        legacyKeyDomainId,
+        scopedKeyDomainId
+      })
+      identityHash = resolved === scopedKeyDomainId ? scopedHash : legacyHash
+      keyDomainId = parseKeyDomainId(resolved)
+    } else {
+      identityHash = await sha256(
+        importedPrivateKeyIdentityMaterial(scope, derived, input.selectedNearAccountId)
+      )
+      keyDomainId = parseKeyDomainId(`wallet:private-key-v2:${identityHash}`)
+    }
     const existing = source?.keyDomains.find(item => item.id === keyDomainId)
     if (source && existing) {
       if (
@@ -1004,21 +1076,13 @@ export class PrivateKeyProvisioningCoordinator {
     derived: readonly DerivedPublicAccount[]
   ): Promise<NearAccountDiscoveryResult | null> {
     if (scope.chainFamily !== 'near') return null
-    const nearAccounts = derived.filter(item => item.addressScheme === 'near')
-    const account = nearAccounts[0]
-    if (nearAccounts.length !== 1 || account === undefined) {
-      throw new Error('Imported NEAR private-key account is invalid')
-    }
-    const implicitAccountId = nearImplicitAccountIdFromPublicKey(account.publicKey)
-    if (account.address !== implicitAccountId) {
-      throw new Error('Imported NEAR private-key account is invalid')
-    }
+    const account = requireDerivedNearAccount(derived)
     try {
       const discovered = await this.discoverNearAccounts({
         network,
         publicKey: account.publicKey
       })
-      if (discovered.implicitAccountId !== implicitAccountId) {
+      if (discovered.implicitAccountId !== account.address) {
         throw new Error('Imported NEAR private-key account is invalid')
       }
       return discovered

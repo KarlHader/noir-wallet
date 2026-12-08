@@ -8,7 +8,14 @@ export type NearNamedAccountCheckResult =
 
 export type NearNamedAccountCreateResult =
   | { readonly status: 'created' }
+  | { readonly status: 'pending' }
   | { readonly status: 'taken' }
+  | { readonly status: 'issue'; readonly issue: NearAccountTransportIssue }
+
+export type NearNamedAccountClaimStatusResult =
+  | { readonly status: 'pending'; readonly accountId: string }
+  | { readonly status: 'created'; readonly accountId: string }
+  | { readonly status: 'idle' }
   | { readonly status: 'issue'; readonly issue: NearAccountTransportIssue }
 
 export interface NearNamedAccountRouteState {
@@ -77,7 +84,7 @@ export function readNearNamedAccountCheck(response: unknown): NearNamedAccountCh
 
 /**
  * Interprets NEAR_NAMED_ACCOUNT_CREATE.
- * Pending is accepted: the page only starts the message, and background finishes the claim.
+ * created and already_created leave the page. pending stays on the page.
  */
 export function readNearNamedAccountCreate(response: unknown): NearNamedAccountCreateResult {
   const row = isRecord(response) ? response : null
@@ -92,15 +99,30 @@ export function readNearNamedAccountCreate(response: unknown): NearNamedAccountC
   }
   const status = typeof body.status === 'string' ? body.status : ''
   const error = typeof row.error === 'string' ? row.error : ''
+  if (status === 'pending' || error === 'pending') return { status: 'pending' }
   if (
     status === 'created' ||
     status === 'already_created' ||
-    status === 'pending' ||
-    error === 'pending' ||
     (body.success === true && body.error === undefined && status === '')
   ) {
     return { status: 'created' }
   }
+  return { status: 'issue', issue: 'failed' }
+}
+
+/** Interprets NEAR_NAMED_ACCOUNT_CLAIM_STATUS. An error is not a finished account. */
+export function readNearNamedAccountClaimStatus(
+  response: unknown
+): NearNamedAccountClaimStatusResult {
+  const row = isRecord(response) ? response : null
+  if (!row || typeof row.error === 'string') return { status: 'issue', issue: 'failed' }
+  const body = responseBody(row)
+  const status = typeof body.status === 'string' ? body.status : ''
+  const accountId = typeof body.accountId === 'string' ? body.accountId : ''
+  if ((status === 'pending' || status === 'created') && accountId.length > 0) {
+    return { status, accountId }
+  }
+  if (status === 'idle') return { status: 'idle' }
   return { status: 'issue', issue: 'failed' }
 }
 
