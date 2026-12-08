@@ -57,6 +57,8 @@ export interface AddSoftwareWalletInput {
   readonly accountName: string
   readonly birthdayHeight?: number
   readonly selectedNetworkFamilies?: readonly AccountNetworkFamily[]
+  readonly nearAccountId?: string
+  readonly nearImplicitIdentityOnly?: boolean
 }
 
 export interface AddSoftwareWalletResult {
@@ -72,6 +74,8 @@ export interface ProvisionPrimarySoftwareWalletInput {
   readonly accountName: string
   readonly birthdayHeight?: number
   readonly selectedNetworkFamilies?: readonly AccountNetworkFamily[]
+  readonly nearAccountId?: string
+  readonly nearImplicitIdentityOnly?: boolean
 }
 
 export interface SoftwareWalletAddressPreview {
@@ -351,7 +355,9 @@ export async function provisionPrimarySoftwareWallet(
       accountName,
       birthdayHeight,
       selectedNetworkFamilies,
-      input.mode === 'create' ? 'created' : 'imported'
+      input.mode === 'create' ? 'created' : 'imported',
+      input.nearAccountId,
+      input.nearImplicitIdentityOnly === true
     )
 
     const credentials = await credentialLifecycle.synchronizeRetainedV1(input.password)
@@ -400,20 +406,25 @@ export async function addSoftwareWallet(
   syncScheduler.abortSync()
   try {
     await ensureBackgroundPassword(password)
+    const nearImplicitIdentityOnly = input.nearImplicitIdentityOnly === true
     const { walletId, reimportedAccountId }: { walletId: string; reimportedAccountId?: string } =
       input.mode === 'create'
         ? await backgroundZcashWalletRuntime.addNewWallet(
             mnemonic,
             undefined,
             accountName,
-            selectedNetworkFamilies
+            selectedNetworkFamilies,
+            input.nearAccountId,
+            nearImplicitIdentityOnly
           )
         : await backgroundZcashWalletRuntime.addImportedWallet(
             mnemonic,
             undefined,
             birthdayHeight,
             accountName,
-            selectedNetworkFamilies
+            selectedNetworkFamilies,
+            input.nearAccountId,
+            nearImplicitIdentityOnly
           )
 
     const credentials = await credentialLifecycle.synchronizeRetainedV1(password)
@@ -439,6 +450,12 @@ export async function addSoftwareWallet(
     await synchronizeNetworkMetadata?.()
 
     if (selectedNetworkFamilies?.includes('zcash') !== false) syncScheduler.onRequestSync()
+    if (
+      (input.nearAccountId !== undefined || input.nearImplicitIdentityOnly === true) &&
+      useWalletStore.getState().currentWalletId !== walletId
+    ) {
+      await backgroundZcashWalletRuntime.switchWallet(walletId)
+    }
     return Object.freeze({
       walletId,
       credentialStatus: credentials.status,

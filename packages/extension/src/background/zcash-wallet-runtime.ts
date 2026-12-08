@@ -1593,7 +1593,8 @@ export class BackgroundZcashWalletRuntime {
   private async selectReimportedAccount(
     seedPhrase: string,
     password: string,
-    nearAccountId?: string
+    nearAccountId?: string,
+    nearImplicitIdentityOnly = false
   ): Promise<{ walletId: string; accountId: string } | undefined> {
     const passwordGeneration = this.passwordGeneration
     const network = this.store.currentNetwork
@@ -1609,13 +1610,15 @@ export class BackgroundZcashWalletRuntime {
         !nearImportDedupMatches({
           secretsMatch: existingSeedPhrase === seedPhrase,
           existingNearAccountId: softwareNearAccountId(wallet.accounts),
-          requestedNearAccountId: nearAccountId
+          requestedNearAccountId: nearAccountId,
+          implicitIdentityOnly: nearImplicitIdentityOnly
         })
       ) {
         continue
       }
-      // The same phrase and NEAR account reuse this wallet without switching the active account.
-      if (nearAccountId !== undefined) {
+      // A requested NEAR account, or a createNamed implicit wallet, is reused
+      // without the legacy seed-only switch. Wallet 1 activates that wallet.
+      if (nearAccountId !== undefined || nearImplicitIdentityOnly) {
         const account =
           wallet.accounts.find(item => item.derivationIndex === 0) ?? wallet.accounts[0]
         if (!account) continue
@@ -1645,7 +1648,9 @@ export class BackgroundZcashWalletRuntime {
     accountName: string = 'Account 1',
     birthdayHeight?: number,
     selectedNetworkFamilies?: readonly AccountNetworkFamily[],
-    secretPhraseOrigin: 'created' | 'imported' = 'imported'
+    secretPhraseOrigin: 'created' | 'imported' = 'imported',
+    nearAccountId?: string,
+    nearImplicitIdentityOnly = false
   ): Promise<string | undefined> {
     if (!this.isInitialized) {
       throw new Error('Zcash wallet runtime not initialized')
@@ -1657,8 +1662,19 @@ export class BackgroundZcashWalletRuntime {
       throw new Error('Invalid seed phrase')
     }
 
-    const reimported = await this.selectReimportedAccount(normalizedSeedPhrase, password)
-    if (reimported) return reimported.accountId
+    const scopedNearMatch = nearAccountId !== undefined || nearImplicitIdentityOnly
+    const reimported = await this.selectReimportedAccount(
+      normalizedSeedPhrase,
+      password,
+      nearAccountId,
+      nearImplicitIdentityOnly
+    )
+    if (reimported) {
+      if (scopedNearMatch && this.store.currentWalletId !== reimported.walletId) {
+        await this.switchWallet(reimported.walletId)
+      }
+      return reimported.accountId
+    }
 
     const preImportWalletId = this.store.currentWalletId
     if (preImportWalletId) {
@@ -1667,17 +1683,25 @@ export class BackgroundZcashWalletRuntime {
       this.onSyncAbortRequested?.()
     }
 
+    const appendWallet = scopedNearMatch && this.store.wallets.length > 0
     const wallet = await this.internalCreateWalletItem(
       normalizedSeedPhrase,
       password,
       secretPhraseOrigin,
       accountName,
-      'Wallet 1',
+      appendWallet ? `Wallet ${Date.now()}` : 'Wallet 1',
       true,
       selectedNetworkFamilies?.includes('zcash') === false, // skipInit
       birthdayHeight,
-      selectedNetworkFamilies
+      selectedNetworkFamilies,
+      nearImplicitIdentityOnly ? undefined : nearAccountId
     )
+
+    if (appendWallet) {
+      await this.addWalletToList(wallet)
+      await this.switchWallet(wallet.id)
+      return undefined
+    }
 
     await this.setPrimaryWalletState(wallet, password)
   }
@@ -3784,7 +3808,8 @@ export class BackgroundZcashWalletRuntime {
     walletName?: string,
     accountName: string = 'Account 1',
     selectedNetworkFamilies?: readonly AccountNetworkFamily[],
-    nearAccountId?: string
+    nearAccountId?: string,
+    nearImplicitIdentityOnly = false
   ): Promise<{ walletId: string; seedPhrase: string }> {
     if (!this.password) {
       throw new Error('Password not set')
@@ -3809,12 +3834,15 @@ export class BackgroundZcashWalletRuntime {
         !nearImportDedupMatches({
           secretsMatch: existingSeedPhrase === seedString,
           existingNearAccountId: softwareNearAccountId(existingWallet.accounts),
-          requestedNearAccountId: nearAccountId
+          requestedNearAccountId: nearAccountId,
+          implicitIdentityOnly: nearImplicitIdentityOnly
         })
       ) {
         continue
       }
-      if (nearAccountId === undefined) await this.switchWallet(existingWallet.id)
+      if (nearAccountId === undefined && !nearImplicitIdentityOnly) {
+        await this.switchWallet(existingWallet.id)
+      }
       return { walletId: existingWallet.id, seedPhrase: seedString }
     }
 
@@ -3860,7 +3888,7 @@ export class BackgroundZcashWalletRuntime {
       true, // skipInit
       birthdayHeight,
       selectedNetworkFamilies,
-      nearAccountId
+      nearImplicitIdentityOnly ? undefined : nearAccountId
     )
 
     await this.addWalletToList(wallet)
@@ -3874,7 +3902,8 @@ export class BackgroundZcashWalletRuntime {
     birthdayHeight?: number,
     accountName: string = 'Account 1',
     selectedNetworkFamilies?: readonly AccountNetworkFamily[],
-    nearAccountId?: string
+    nearAccountId?: string,
+    nearImplicitIdentityOnly = false
   ): Promise<{ walletId: string; reimportedAccountId?: string }> {
     const password = this.password
     const passwordGeneration = this.passwordGeneration
@@ -3897,7 +3926,8 @@ export class BackgroundZcashWalletRuntime {
     const reimported = await this.selectReimportedAccount(
       normalizedSeedPhrase,
       password,
-      nearAccountId
+      nearAccountId,
+      nearImplicitIdentityOnly
     )
     if (reimported)
       return { walletId: reimported.walletId, reimportedAccountId: reimported.accountId }
@@ -3919,7 +3949,7 @@ export class BackgroundZcashWalletRuntime {
       true, // skipInit
       birthdayHeight,
       selectedNetworkFamilies,
-      nearAccountId
+      nearImplicitIdentityOnly ? undefined : nearAccountId
     )
 
     await this.addWalletToList(wallet)

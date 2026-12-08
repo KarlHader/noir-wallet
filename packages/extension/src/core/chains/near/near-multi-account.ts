@@ -119,6 +119,8 @@ export function nearNamedAccountRouteState(input: {
   })
 }
 
+const IMPLICIT_NEAR_ACCOUNT_ID = /^[0-9a-f]{64}$/
+
 export function softwareNearAccountId(
   accounts: readonly { readonly derivationIndex: number; readonly nearAccountId?: string }[]
 ): string | undefined {
@@ -126,18 +128,65 @@ export function softwareNearAccountId(
   return account?.nearAccountId
 }
 
+export interface SoftwareNearWallet1Lookup {
+  readonly nearAccountId?: string
+  readonly nearImplicitIdentityOnly: boolean
+}
+
+/**
+ * Wallet 1 is the first selected account.
+ * createNamed reuses a wallet only when its stored identity is still implicit.
+ */
+export function softwareNearWallet1Lookup(
+  selection: NearMultiAccountSelection
+): SoftwareNearWallet1Lookup {
+  const accountIds = assertNearMultiAccountSelection(selection)
+  if (selection.createNamed) return Object.freeze({ nearImplicitIdentityOnly: true })
+  const nearAccountId = accountIds[0]
+  if (nearAccountId === undefined) throw new Error('Select a NEAR account')
+  return Object.freeze({ nearAccountId, nearImplicitIdentityOnly: false })
+}
+
 /**
  * Same secret reuses a wallet. A requested NEAR account id also has to match.
  * Omitting the id keeps the previous seed-only match.
+ * implicitIdentityOnly matches only an unset identity or a 64-hex implicit account.
  */
 export function nearImportDedupMatches(input: {
   readonly secretsMatch: boolean
   readonly existingNearAccountId?: string
   readonly requestedNearAccountId?: string
+  readonly implicitIdentityOnly?: boolean
 }): boolean {
   if (!input.secretsMatch) return false
+  if (input.implicitIdentityOnly === true) {
+    return (
+      input.existingNearAccountId === undefined ||
+      IMPLICIT_NEAR_ACCOUNT_ID.test(input.existingNearAccountId)
+    )
+  }
   if (input.requestedNearAccountId === undefined) return true
   return input.existingNearAccountId === input.requestedNearAccountId
+}
+
+/**
+ * A stored account id is not replaced by a different one.
+ * Claiming a name may move an implicit account onto that new name.
+ */
+export function canBindSoftwareNearAccount(input: {
+  readonly existingNearAccountId?: string
+  readonly requestedNearAccountId: string
+  readonly allowImplicitClaim?: boolean
+}): boolean {
+  if (
+    input.existingNearAccountId === undefined ||
+    input.existingNearAccountId === input.requestedNearAccountId
+  ) {
+    return true
+  }
+  return (
+    input.allowImplicitClaim === true && IMPLICIT_NEAR_ACCOUNT_ID.test(input.existingNearAccountId)
+  )
 }
 
 /**

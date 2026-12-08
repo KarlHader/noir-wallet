@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isAccountNetworkEnabled } from '../../../../src/core/wallet/account-network-selection'
 import {
+  canBindSoftwareNearAccount,
   nearImportDedupMatches,
   nearImportSelectionForFamilies,
   nearNamedAccountRouteState,
   planHardwareNearWallets,
   planNearMultiAccountImport,
-  privateKeyIdentityAccountId
+  privateKeyIdentityAccountId,
+  softwareNearWallet1Lookup,
+  type NearMultiAccountSelection
 } from '../../../../src/core/chains/near/near-multi-account'
 import { hidesNearShieldActions } from '../../../../src/core/chains/near/near-shared-shield'
 import { importedPrivateKeyIdentityMaterial } from '../../../../src/infrastructure/keyring/private-key-provisioning-coordinator'
@@ -75,6 +78,239 @@ test('omitted NEAR account id keeps seed-only software reimport', () => {
     true
   )
   assert.equal(nearImportDedupMatches({ secretsMatch: false }), false)
+})
+
+interface SimulatedNearWallet {
+  readonly id: string
+  nearAccountId?: string
+}
+
+function importSameMnemonic(
+  wallets: readonly SimulatedNearWallet[],
+  selection: NearMultiAccountSelection,
+  implicitAccountId: string,
+  allocateId: () => string
+): SimulatedNearWallet[] {
+  const lookup = softwareNearWallet1Lookup(selection)
+  const plan = planNearMultiAccountImport(selection, implicitAccountId)
+  const next = wallets.map(wallet => ({ ...wallet }))
+  const primary = next.find(wallet =>
+    nearImportDedupMatches({
+      secretsMatch: true,
+      existingNearAccountId: wallet.nearAccountId,
+      requestedNearAccountId: lookup.nearAccountId,
+      implicitIdentityOnly: lookup.nearImplicitIdentityOnly
+    })
+  )
+  const wallet1 = primary ?? {
+    id: allocateId(),
+    ...(lookup.nearAccountId === undefined ? {} : { nearAccountId: lookup.nearAccountId })
+  }
+  if (!primary) next.push(wallet1)
+  if (plan.primaryAccountId !== null) {
+    if (
+      !canBindSoftwareNearAccount({
+        existingNearAccountId: wallet1.nearAccountId,
+        requestedNearAccountId: plan.primaryAccountId
+      })
+    ) {
+      throw new Error('NEAR account is already bound to a different account')
+    }
+    if (wallet1.nearAccountId === undefined) wallet1.nearAccountId = plan.primaryAccountId
+  }
+  for (const accountId of plan.immediateAdditionalAccountIds) {
+    const existing = next.find(wallet =>
+      nearImportDedupMatches({
+        secretsMatch: true,
+        existingNearAccountId: wallet.nearAccountId,
+        requestedNearAccountId: accountId
+      })
+    )
+    if (
+      existing &&
+      !canBindSoftwareNearAccount({
+        existingNearAccountId: existing.nearAccountId,
+        requestedNearAccountId: accountId
+      })
+    ) {
+      throw new Error('NEAR account is already bound to a different account')
+    }
+    if (!existing) next.push({ id: allocateId(), nearAccountId: accountId })
+  }
+  return next
+}
+
+test('createNamed wallet lookup matches only an implicit identity', () => {
+  assert.deepEqual(softwareNearWallet1Lookup({ accountIds: ['alice.near'], createNamed: false }), {
+    nearAccountId: 'alice.near',
+    nearImplicitIdentityOnly: false
+  })
+  assert.deepEqual(softwareNearWallet1Lookup({ accountIds: [], createNamed: true }), {
+    nearImplicitIdentityOnly: true
+  })
+  assert.equal(
+    nearImportDedupMatches({
+      secretsMatch: true,
+      existingNearAccountId: 'alice.near',
+      implicitIdentityOnly: true
+    }),
+    false
+  )
+  assert.equal(
+    nearImportDedupMatches({
+      secretsMatch: true,
+      implicitIdentityOnly: true
+    }),
+    true
+  )
+  assert.equal(
+    nearImportDedupMatches({
+      secretsMatch: true,
+      existingNearAccountId: implicit,
+      implicitIdentityOnly: true
+    }),
+    true
+  )
+  assert.equal(
+    nearImportDedupMatches({
+      secretsMatch: false,
+      implicitIdentityOnly: true
+    }),
+    false
+  )
+})
+
+test('software NEAR rebind keeps a different account and allows an implicit claim', () => {
+  assert.equal(
+    canBindSoftwareNearAccount({
+      existingNearAccountId: 'alice.near',
+      requestedNearAccountId: 'bob.near'
+    }),
+    false
+  )
+  assert.equal(
+    canBindSoftwareNearAccount({
+      existingNearAccountId: 'alice.near',
+      requestedNearAccountId: 'bob.near',
+      allowImplicitClaim: true
+    }),
+    false
+  )
+  assert.equal(
+    canBindSoftwareNearAccount({
+      existingNearAccountId: implicit,
+      requestedNearAccountId: 'alice.near'
+    }),
+    false
+  )
+  assert.equal(
+    canBindSoftwareNearAccount({
+      existingNearAccountId: implicit,
+      requestedNearAccountId: 'alice.near',
+      allowImplicitClaim: true
+    }),
+    true
+  )
+  assert.equal(
+    canBindSoftwareNearAccount({
+      existingNearAccountId: 'alice.near',
+      requestedNearAccountId: 'alice.near'
+    }),
+    true
+  )
+  assert.equal(canBindSoftwareNearAccount({ requestedNearAccountId: 'alice.near' }), true)
+  assert.equal(
+    canBindSoftwareNearAccount({
+      existingNearAccountId: implicit,
+      requestedNearAccountId: implicit
+    }),
+    true
+  )
+})
+
+test('importing another NEAR account does not rewrite wallet 1', () => {
+  let nextId = 1
+  const allocateId = () => `w${nextId++}`
+  const select = (accountIds: readonly string[]): NearMultiAccountSelection => ({
+    accountIds,
+    createNamed: false
+  })
+  let wallets = importSameMnemonic([], select(['alice.near']), implicit, allocateId)
+  assert.deepEqual(
+    wallets.map(wallet => wallet.nearAccountId),
+    ['alice.near']
+  )
+  const aliceId = wallets[0]?.id
+  assert.ok(aliceId)
+
+  wallets = importSameMnemonic(wallets, select(['bob.near']), implicit, allocateId)
+  const bobId = wallets[1]?.id
+  assert.ok(bobId)
+  assert.deepEqual(
+    wallets.map(wallet => ({ id: wallet.id, nearAccountId: wallet.nearAccountId })),
+    [
+      { id: aliceId, nearAccountId: 'alice.near' },
+      { id: bobId, nearAccountId: 'bob.near' }
+    ]
+  )
+
+  wallets = importSameMnemonic(wallets, select(['bob.near', 'alice.near']), implicit, allocateId)
+  assert.deepEqual(
+    wallets.map(wallet => wallet.id),
+    [aliceId, bobId]
+  )
+  assert.equal(wallets.find(wallet => wallet.id === aliceId)?.nearAccountId, 'alice.near')
+  assert.equal(wallets.find(wallet => wallet.id === bobId)?.nearAccountId, 'bob.near')
+
+  wallets = importSameMnemonic(wallets, select(['alice.near']), implicit, allocateId)
+  assert.deepEqual(
+    wallets.map(wallet => wallet.id),
+    [aliceId, bobId]
+  )
+
+  wallets = wallets.filter(wallet => wallet.id !== aliceId)
+  wallets = importSameMnemonic(wallets, select(['alice.near']), implicit, allocateId)
+  assert.equal(wallets.find(wallet => wallet.id === bobId)?.nearAccountId, 'bob.near')
+  const recreatedAlice = wallets.find(wallet => wallet.nearAccountId === 'alice.near')
+  assert.ok(recreatedAlice)
+  assert.notEqual(recreatedAlice.id, aliceId)
+  assert.equal(wallets.length, 2)
+
+  const beforeBobImport = wallets.map(wallet => ({ ...wallet }))
+  wallets = importSameMnemonic(wallets, select(['bob.near']), implicit, allocateId)
+  assert.deepEqual(wallets, beforeBobImport)
+})
+
+test('createNamed reuses an implicit wallet and leaves a named wallet unchanged', () => {
+  let nextId = 1
+  const allocateId = () => `w${nextId++}`
+  let wallets = importSameMnemonic(
+    [],
+    { accountIds: ['alice.near'], createNamed: false },
+    implicit,
+    allocateId
+  )
+  wallets = importSameMnemonic(wallets, { accountIds: [], createNamed: true }, implicit, allocateId)
+  assert.equal(wallets.length, 2)
+  assert.equal(wallets[0]?.nearAccountId, 'alice.near')
+  assert.equal(wallets[1]?.nearAccountId, undefined)
+
+  const reusedUnset = importSameMnemonic(
+    wallets,
+    { accountIds: [], createNamed: true },
+    implicit,
+    allocateId
+  )
+  assert.deepEqual(reusedUnset, wallets)
+
+  const storedImplicit = [
+    { id: 'named', nearAccountId: 'alice.near' },
+    { id: 'implicit-wallet', nearAccountId: implicit }
+  ]
+  assert.deepEqual(
+    importSameMnemonic(storedImplicit, { accountIds: [], createNamed: true }, implicit, allocateId),
+    storedImplicit
+  )
 })
 
 test('omitted NEAR account id keeps the private-key identity hash preimage', async () => {

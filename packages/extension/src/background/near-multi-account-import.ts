@@ -6,8 +6,10 @@ import { isZcashHardwareKeySource } from '@/core/wallet/hardware-wallet-data'
 import { SecureStorage } from '@/core/wallet/secure-storage'
 import {
   assertNearMultiAccountSelection,
+  canBindSoftwareNearAccount,
   planNearMultiAccountImport,
   privateKeyIdentityAccountId,
+  softwareNearWallet1Lookup,
   type NearMultiAccountPlan,
   type NearMultiAccountSelection
 } from '@/core/chains/near/near-multi-account'
@@ -140,12 +142,34 @@ async function ensureSoftwareCredential(
   if (!(await credentialIsUnlocked(walletId))) throw new Error('Credential is not unlocked')
 }
 
+function assertSoftwareNearAccountBindable(
+  existingNearAccountId: string | undefined,
+  requestedNearAccountId: string,
+  allowImplicitClaim = false
+): void {
+  if (
+    !canBindSoftwareNearAccount({
+      existingNearAccountId,
+      requestedNearAccountId,
+      allowImplicitClaim
+    })
+  ) {
+    throw new Error('NEAR account is already bound to a different account')
+  }
+}
+
 async function rememberSoftwareNearAccountId(
   walletId: string,
-  nearAccountId: string
+  nearAccountId: string,
+  options?: { readonly allowImplicitClaim?: boolean }
 ): Promise<void> {
   const account = primaryStorageAccount(walletId)
   const canonical = parseNearAccountId(nearAccountId, 'NEAR account ID')
+  assertSoftwareNearAccountBindable(
+    account.nearAccountId,
+    canonical,
+    options?.allowImplicitClaim === true
+  )
   if (account.nearAccountId === canonical) return
   useWalletStore.getState().updateAccountInWallets(walletId, account.id, {
     nearAccountId: canonical
@@ -196,10 +220,18 @@ async function writeSoftwareNearIdentity(walletId: string, nearAccountId: string
 async function bindSoftwareNearIdentity(
   walletId: string,
   nearAccountId: string,
-  refreshed: { current: boolean }
+  refreshed: { current: boolean },
+  options?: { readonly allowImplicitClaim?: boolean }
 ): Promise<void> {
+  const account = primaryStorageAccount(walletId)
+  const canonical = parseNearAccountId(nearAccountId, 'NEAR account ID')
+  assertSoftwareNearAccountBindable(
+    account.nearAccountId,
+    canonical,
+    options?.allowImplicitClaim === true
+  )
   await ensureSoftwareCredential(walletId, refreshed)
-  await writeSoftwareNearIdentity(walletId, nearAccountId)
+  await writeSoftwareNearIdentity(walletId, canonical)
 }
 
 async function readSoftwareImplicitAccountId(
@@ -371,11 +403,12 @@ async function openAdditionalSoftwareWallets(input: {
 }
 
 /**
- * Wallet 1 reuses the existing software provision and keeps the selected chains.
- * The remaining accounts are NEAR-only wallets at derivation index 0.
- * Their default name is the account id. The same mnemonic and account id collapse
- * onto one wallet. Claiming a name and keeping the implicit account waits to open
- * that second implicit wallet until the claim settles.
+ * Wallet 1 keeps the selected chains. It is reused only when the mnemonic and
+ * target NEAR account match. createNamed reuses a wallet only while that
+ * identity is still implicit. The remaining accounts are NEAR-only wallets at
+ * derivation index 0. Their default name is the account id. Claiming a name and
+ * keeping the implicit account waits to open that second implicit wallet until
+ * the claim settles.
  */
 export async function importSoftwareNearAccounts(
   input: SoftwareNearMultiAccountImportInput,
@@ -387,7 +420,7 @@ export async function importSoftwareNearAccounts(
   if (input.mode !== 'create' && input.mode !== 'import') {
     throw new Error('Invalid NEAR wallet import')
   }
-  assertNearMultiAccountSelection(input.selection)
+  const wallet1 = softwareNearWallet1Lookup(input.selection)
   const shared = {
     mode: input.mode,
     mnemonic: input.mnemonic,
@@ -395,7 +428,9 @@ export async function importSoftwareNearAccounts(
     ...(input.birthdayHeight === undefined ? {} : { birthdayHeight: input.birthdayHeight }),
     ...(input.selectedNetworkFamilies === undefined
       ? {}
-      : { selectedNetworkFamilies: input.selectedNetworkFamilies })
+      : { selectedNetworkFamilies: input.selectedNetworkFamilies }),
+    ...(wallet1.nearAccountId === undefined ? {} : { nearAccountId: wallet1.nearAccountId }),
+    ...(wallet1.nearImplicitIdentityOnly ? { nearImplicitIdentityOnly: true } : {})
   }
   const provisioned =
     input.flow === 'primary'
@@ -603,8 +638,12 @@ export async function settleNearMultiAccountClaim(input: {
   }
   if (pending.kind === 'software') {
     const refreshed = { current: false }
-    await rememberSoftwareNearAccountId(pending.primaryWalletId, namedAccountId)
-    await bindSoftwareNearIdentity(pending.primaryWalletId, namedAccountId, refreshed)
+    await rememberSoftwareNearAccountId(pending.primaryWalletId, namedAccountId, {
+      allowImplicitClaim: true
+    })
+    await bindSoftwareNearIdentity(pending.primaryWalletId, namedAccountId, refreshed, {
+      allowImplicitClaim: true
+    })
     const mnemonic = await loadSoftwareMnemonic(pending.primaryWalletId)
     const created = await createSoftwareNearWallet({
       mnemonic,
